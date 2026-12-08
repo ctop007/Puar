@@ -1,0 +1,514 @@
+{
+  "renderer": "librsvg 2.63.2 / sharp 0.35.5",
+  "canvas": [
+    1440,
+    810
+  ],
+  "decoded": 2232,
+  "finalBoards": 232,
+  "pairsChecked": 1116,
+  "changedBoardImagesByPass": [
+    200,
+    134,
+    176,
+    136,
+    118,
+    174,
+    74,
+    52,
+    46,
+    54,
+    60,
+    64,
+    18,
+    6,
+    12,
+    20,
+    6,
+    8
+  ],
+  "identicalFinalImages": [
+    [
+      "D01-04.svg",
+      "D01-01-alt.svg"
+    ],
+    [
+      "D01-01.svg",
+      "D01-04-alt.svg"
+    ],
+    [
+      "D02-03.svg",
+      "D05-08.svg"
+    ],
+    [
+      "D02-03-alt.svg",
+      "D05-08-alt.svg"
+    ],
+    [
+      "D05-03.svg",
+      "D05-09.svg"
+    ],
+    [
+      "D05-03-alt.svg",
+      "D05-09-alt.svg"
+    ]
+  ],
+  "d05AgainstClosedDesktop": {
+    "D05-01.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-01-alt.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-02.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-03.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-04.svg": {
+      "box": [
+        913,
+        227,
+        222,
+        87
+      ],
+      "changedPixels": 19314,
+      "outsidePixels": 0
+    },
+    "D05-05.svg": {
+      "box": [
+        151,
+        470,
+        716,
+        178
+      ],
+      "changedPixels": 127448,
+      "outsidePixels": 0
+    },
+    "D05-02-alt.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-03-alt.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-04-alt.svg": {
+      "box": [
+        913,
+        227,
+        222,
+        87
+      ],
+      "changedPixels": 19314,
+      "outsidePixels": 0
+    },
+    "D05-05-alt.svg": {
+      "box": [
+        151,
+        470,
+        716,
+        178
+      ],
+      "changedPixels": 127448,
+      "outsidePixels": 0
+    },
+    "D05-06.svg": {
+      "box": [
+        507,
+        536,
+        356,
+        92
+      ],
+      "changedPixels": 32752,
+      "outsidePixels": 0
+    },
+    "D05-07.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-09.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-06-alt.svg": {
+      "box": [
+        507,
+        536,
+        356,
+        92
+      ],
+      "changedPixels": 32752,
+      "outsidePixels": 0
+    },
+    "D05-07-alt.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-10.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-11.svg": {
+      "box": [
+        158,
+        201,
+        1104,
+        432
+      ],
+      "changedPixels": 476928,
+      "outsidePixels": 0
+    },
+    "D05-09-alt.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    },
+    "D05-11-alt.svg": {
+      "box": [
+        158,
+        201,
+        1104,
+        432
+      ],
+      "changedPixels": 476928,
+      "outsidePixels": 0
+    },
+    "D05-10-alt.svg": {
+      "box": [
+        151,
+        234,
+        716,
+        208
+      ],
+      "changedPixels": 148928,
+      "outsidePixels": 0
+    }
+  },
+  "contextRegions": [
+    {
+      "from": "D07-07",
+      "to": "D07-08",
+      "box": [
+        0,
+        0,
+        1440,
+        810
+      ],
+      "hidden": "clipboard-clear-sheet",
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-11",
+      "to": "D07-12",
+      "box": [
+        0,
+        0,
+        1440,
+        810
+      ],
+      "hidden": "clipboard-popover",
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-11",
+      "to": "D07-13",
+      "box": [
+        0,
+        0,
+        1440,
+        810
+      ],
+      "hidden": "clipboard-popover",
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-07-alt",
+      "to": "D07-08-alt",
+      "box": [
+        0,
+        0,
+        1440,
+        810
+      ],
+      "hidden": "clipboard-clear-sheet",
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-11-alt",
+      "to": "D07-12-alt",
+      "box": [
+        0,
+        0,
+        1440,
+        810
+      ],
+      "hidden": "clipboard-popover",
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-11-alt",
+      "to": "D07-13-alt",
+      "box": [
+        0,
+        0,
+        1440,
+        810
+      ],
+      "hidden": "clipboard-popover",
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-11",
+      "to": "D07-12",
+      "directory": "review/passes/R6/",
+      "box": [
+        0,
+        0,
+        1440,
+        408
+      ],
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-11",
+      "to": "D07-13",
+      "directory": "review/passes/R6/",
+      "box": [
+        0,
+        0,
+        1440,
+        408
+      ],
+      "differencePixels": 0
+    },
+    {
+      "from": "D09-02",
+      "to": "D09-03",
+      "directory": "boards/spec/",
+      "box": [
+        101,
+        184,
+        638,
+        358
+      ],
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-11-alt",
+      "to": "D07-12-alt",
+      "directory": "review/passes/R6/",
+      "box": [
+        0,
+        0,
+        1440,
+        408
+      ],
+      "differencePixels": 0
+    },
+    {
+      "from": "D07-11-alt",
+      "to": "D07-13-alt",
+      "directory": "review/passes/R6/",
+      "box": [
+        0,
+        0,
+        1440,
+        408
+      ],
+      "differencePixels": 0
+    },
+    {
+      "from": "D09-02-alt",
+      "to": "D09-03-alt",
+      "directory": "boards/spec/",
+      "box": [
+        101,
+        184,
+        638,
+        358
+      ],
+      "differencePixels": 0
+    }
+  ],
+  "clipboardAnchors": [
+    {
+      "board": "D07-01",
+      "anchor": [
+        400,
+        375,
+        401
+      ],
+      "frame": {
+        "x": 382,
+        "y": 413,
+        "w": 418,
+        "h": 331
+      },
+      "side": "below",
+      "paintedMenuPixels": 170817,
+      "paintedLocatorPixels": 52,
+      "paintedSelectionPixels": 16938
+    },
+    {
+      "board": "D07-14",
+      "anchor": [
+        1327,
+        704,
+        729
+      ],
+      "frame": {
+        "x": 1006,
+        "y": 361,
+        "w": 418,
+        "h": 331
+      },
+      "side": "above",
+      "paintedMenuPixels": 80356,
+      "paintedLocatorPixels": 50,
+      "paintedSelectionPixels": 16938
+    },
+    {
+      "board": "D07-15",
+      "anchor": [
+        912,
+        314,
+        314
+      ],
+      "frame": {
+        "x": 932,
+        "y": 326,
+        "w": 418,
+        "h": 331
+      },
+      "side": "below",
+      "paintedMenuPixels": 133543,
+      "paintedLocatorPixels": 285,
+      "paintedSelectionPixels": 16938
+    },
+    {
+      "board": "D07-01-alt",
+      "anchor": [
+        400,
+        375,
+        401
+      ],
+      "frame": {
+        "x": 382,
+        "y": 413,
+        "w": 418,
+        "h": 331
+      },
+      "side": "below",
+      "paintedMenuPixels": 163188,
+      "paintedLocatorPixels": 52,
+      "paintedSelectionPixels": 16958
+    },
+    {
+      "board": "D07-14-alt",
+      "anchor": [
+        1327,
+        704,
+        729
+      ],
+      "frame": {
+        "x": 1006,
+        "y": 361,
+        "w": 418,
+        "h": 331
+      },
+      "side": "above",
+      "paintedMenuPixels": 74929,
+      "paintedLocatorPixels": 50,
+      "paintedSelectionPixels": 16958
+    },
+    {
+      "board": "D07-15-alt",
+      "anchor": [
+        912,
+        314,
+        314
+      ],
+      "frame": {
+        "x": 932,
+        "y": 326,
+        "w": 418,
+        "h": 331
+      },
+      "side": "below",
+      "paintedMenuPixels": 126561,
+      "paintedLocatorPixels": 294,
+      "paintedSelectionPixels": 16958
+    }
+  ]
+}

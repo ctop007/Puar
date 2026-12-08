@@ -1,0 +1,211 @@
+import SwiftUI
+
+enum RelayQuantity {
+    static func bytes(_ value: Double) -> String {
+        guard value.isFinite, value > 0 else { return "0 B" }
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var index = 0, amount = value
+        while amount >= 1000 && index < units.count - 1 { amount /= 1000; index += 1 }
+        return amount.formatted(.number.precision(.fractionLength(amount < 10 && index > 0 ? 1 : 0))) + " " + units[index]
+    }
+
+    static func speed(_ value: Double) -> String { bytes(value) + "/s" }
+}
+
+struct MenuRelayDashboard: View {
+    @ObservedObject var relay: ProxyController
+    let configure: () -> Void
+    let openWorkspace: () -> Void
+    let resize: () -> Void
+    @State private var expanded = false
+    private let down = Color(red: 0.40, green: 0.91, blue: 0.88)
+    private let up = Color(red: 0.75, green: 0.69, blue: 1)
+
+    private var nodeMap: [String: RelayNode] {
+        Dictionary(relay.library.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var connectionLabel: String {
+        if relay.starting { return "正在连接" }
+        guard relay.active else { return "未连接" }
+        if relay.route == .direct { return "直连" }
+        return relay.selectedNode.flatMap { nodeMap[$0]?.name } ?? "等待节点"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            telemetry
+            VStack(alignment: .leading, spacing: 6) {
+                Text("接入方式").font(HandworkStyle.rowTitle)
+                HandworkSegmentedPicker(options: [
+                    .init(value: RelayAccess.local, title: "本地"), .init(value: .system, title: "系统代理"), .init(value: .tun, title: "TUN")
+                ], selection: Binding(get: { relay.access }, set: relay.changeAccess), title: "接入方式")
+                    .disabled(relay.starting || relay.applying)
+                if relay.active && relay.access == .local {
+                    HStack(spacing: 8) {
+                        Image(systemName: "info.circle").accessibilityHidden(true)
+                        Text("仅本地端口生效"); Spacer(minLength: 0)
+                        Button("启用系统代理") { relay.changeAccess(.system) }
+                        Button("启用 TUN") { relay.changeAccess(.tun) }
+                    }
+                    .font(HandworkStyle.caption).buttonStyle(.link).disabled(relay.applying)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(HandworkTone.info.fill, in: HandworkStyle.shape(HandworkStyle.Radius.field))
+                }
+                if let error = relay.accessError { HandworkStatusBanner(tone: .danger, message: error) }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("路由模式").font(HandworkStyle.rowTitle)
+                HandworkSegmentedPicker(options: RelayRoute.allCases.map { .init(value: $0, title: $0.rawValue) },
+                                        selection: Binding(get: { relay.route }, set: relay.changeRoute), title: "路由模式")
+                    .disabled(relay.applying || relay.starting)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.stack.3d.up").foregroundStyle(HandworkStyle.inkAccent)
+                    Picker("节点组", selection: Binding(get: { relay.library.selectedGroupID }, set: relay.selectGroup)) {
+                        ForEach(relay.library.groups) { group in Text(verbatim: group.name).tag(group.id) }
+                    }
+                    .labelsHidden().accessibilityLabel("切换节点组").pickerStyle(.menu)
+                    .disabled(relay.starting || relay.applying)
+                    Spacer(minLength: 1)
+                    Button(action: configure) {
+                        Image(systemName: "slider.horizontal.3").frame(width: 24, height: 24)
+                    }.buttonStyle(HandworkGhostIconButtonStyle()).accessibilityLabel("配置智能路由").help("配置智能路由")
+                }
+                .padding(.horizontal, 11).frame(height: 35)
+
+                let ids = relay.library.queue
+                let nodes = nodeMap
+                if ids.isEmpty {
+                    HandworkDivider()
+                    Button("添加代理节点…", action: openWorkspace)
+                        .buttonStyle(.plain).foregroundStyle(HandworkStyle.inkAccent).padding(12)
+                } else {
+                    ForEach(expanded ? ids[...] : ids.prefix(3), id: \.self) { id in
+                        if let node = nodes[id] {
+                            HandworkDivider()
+                            healthRow(node)
+                        }
+                    }
+                    if ids.count > 3 {
+                        Button(expanded ? "收起节点" : "查看全部 \(ids.count) 个节点") { expanded.toggle(); resize() }
+                            .font(HandworkStyle.caption).buttonStyle(.plain)
+                            .foregroundStyle(HandworkStyle.inkAccent).padding(10)
+                    }
+                }
+            }
+            .background(HandworkStyle.surface, in: HandworkStyle.shape(11))
+            if !relay.active && relay.status != relay.accessError && !["已断开", "未连接"].contains(relay.status) {
+                Text(verbatim: relay.status).font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(action: openWorkspace) {
+                HStack { Text("打开网络代理"); Spacer(); Image(systemName: "arrow.up.right") }
+            }.buttonStyle(HandworkSecondaryButtonStyle())
+        }
+        .onAppear { relay.load(); resize() }
+        .onChange(of: relay.library.queue) { expanded = false; resize() }
+        .onChange(of: relay.status) { resize() }
+        .onChange(of: relay.access) { resize() }
+    }
+
+    private var telemetry: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Circle().fill(relay.active ? down : .white.opacity(0.45)).frame(width: 6, height: 6)
+                Text(verbatim: connectionLabel).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Spacer()
+                Toggle("启用代理", isOn: Binding(get: { relay.active || relay.starting },
+                                              set: { enabled in if enabled { relay.start() } else { relay.stop() } }))
+                    .labelsHidden().toggleStyle(HandworkSwitchToggleStyle()).controlSize(.mini)
+                    .disabled(relay.applying || (!relay.active && relay.needsRecovery))
+                    .accessibilityLabel("启用代理")
+            }
+            HStack(spacing: 10) {
+                rate("下载", icon: "arrow.down", color: down, bytes: relay.traffic.downloadRate)
+                rate("上传", icon: "arrow.up", color: up, bytes: relay.traffic.uploadRate)
+            }
+            RelayRatePlot(samples: relay.trafficHistory, down: down, up: up).frame(height: 42)
+                .accessibilityHidden(true)
+            HStack {
+                Text("本次流量")
+                Spacer()
+                Text(relay.traffic.available
+                     ? "↓ " + RelayQuantity.bytes(Double(relay.traffic.downloadTotal)) + "   ↑ " + RelayQuantity.bytes(Double(relay.traffic.uploadTotal))
+                     : "—")
+            }.font(.system(size: 10.5).monospacedDigit()).foregroundStyle(.white.opacity(0.76))
+        }
+        .padding(13).foregroundStyle(.white)
+        .background(LinearGradient(colors: [Color(red: 0.09, green: 0.16, blue: 0.21),
+                                            Color(red: 0.13, green: 0.13, blue: 0.23)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), in: HandworkStyle.shape(13))
+    }
+
+    private func rate(_ label: String, icon: String, color: Color, bytes: Double) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(label, systemImage: icon).foregroundStyle(color).font(.system(size: 10.5, weight: .medium))
+            Text(relay.traffic.available ? RelayQuantity.speed(bytes) : "—")
+                .font(.system(size: 19, weight: .semibold, design: .rounded)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.8)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func healthRow(_ node: RelayNode) -> some View {
+        let current = node.id == relay.selectedNode
+        let delay = relay.nodeLatencies[node.id]
+        let frozen = relay.frozenUntil[node.id].map { $0 > Date() } ?? false
+        let health = frozen ? "冻结" : delay?.label ?? "待测"
+        return HStack(spacing: 7) {
+            Image(systemName: current ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(current ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
+            Text(verbatim: node.name).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 2)
+            Text(health).monospacedDigit()
+                .foregroundStyle(frozen || delay == .controllerUnavailable ? HandworkStyle.warningInk : HandworkStyle.textSecondary)
+        }.font(HandworkStyle.caption).padding(.horizontal, 11).frame(height: 29)
+         .accessibilityElement(children: .combine).accessibilityValue(current ? "使用中" : "")
+    }
+}
+
+private struct RelayRatePlot: View {
+    let samples: [RelayTraffic]
+    let down: Color
+    let up: Color
+
+    var body: some View {
+        Canvas { context, size in
+            for step in 0...2 {
+                let y = (size.height - 1) * CGFloat(step) / 2
+                var grid = Path()
+                grid.move(to: CGPoint(x: 0, y: y)); grid.addLine(to: CGPoint(x: size.width, y: y))
+                context.stroke(grid, with: .color(.white.opacity(0.13)), style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+            }
+            let peak = max(1, samples.filter(\.available).map { max($0.downloadRate, $0.uploadRate) }.max() ?? 0)
+            func trace(_ getRate: (RelayTraffic) -> Double, color: Color) {
+                var path = Path()
+                var inSegment = false
+                for (i, sample) in samples.enumerated() {
+                    guard sample.available else { inSegment = false; continue }
+                    let x = size.width * CGFloat(60 - samples.count + i) / 59
+                    let y = 1 + (size.height - 2) * (1 - getRate(sample) / peak)
+                    let point = CGPoint(x: x, y: y)
+                    if inSegment { path.addLine(to: point) } else { path.move(to: point) }
+                    inSegment = true
+                }
+                context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+            }
+            trace(\.downloadRate, color: down)
+            trace(\.uploadRate, color: up)
+        }
+    }
+}
+
+struct MenuRelaySpeed: View {
+    @ObservedObject var relay: ProxyController
+    var body: some View {
+        Text(relay.traffic.available ? "↓ " + RelayQuantity.speed(relay.traffic.downloadRate)
+             + "  ↑ " + RelayQuantity.speed(relay.traffic.uploadRate) : "已连接")
+            .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(HandworkStyle.inkAccent)
+    }
+}

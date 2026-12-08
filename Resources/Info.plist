@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Puar</string>
+<key>CFBundleIdentifier</key><string>com.shoubian.toolbox</string>
+<key>CFBundleName</key><string>Puar</string>
+<key>CFBundleDisplayName</key><string>Puar</string>
+<key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+<key>CFBundleLocalizations</key><array><string>zh-Hans</string><string>en</string></array>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.8.0</string>
+<key>CFBundleVersion</key><string>21</string>
+<key>CFBundleURLTypes</key><array><dict>
+<key>CFBundleURLName</key><string>com.shoubian.toolbox.finder-request</string>
+<key>CFBundleURLSchemes</key><array><string>puar-finder</string></array>
+</dict></array>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>LSUIElement</key><false/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSMicrophoneUsageDescription</key><string>选择麦克风录音时，Puar 使用麦克风生成你要保存的录制文件。</string>
+<key>NSScreenCaptureUsageDescription</key><string>框选截图、屏幕翻译或开始录屏时，Puar 读取所选屏幕内容。</string>
+<key>NSAudioCaptureUsageDescription</key><string>录制时选择系统声音后，Puar 将其写入录制文件。</string>
+<key>NSDownloadsFolderUsageDescription</key><string>录制结束或手机局域网快传完成后，Puar 将文件自动保存到下载文件夹。</string>
+<key>NSLocalNetworkUsageDescription</key><string>启用局域网快传时，Puar 在同一局域网内广播本机并接收手机发送的文件。</string>
+</dict></plist>

@@ -1,0 +1,192 @@
+import AppKit
+import ApplicationServices
+import Carbon
+
+struct ClipScreen {
+    let frame: CGRect
+    let visible: CGRect
+    let quartz: CGRect
+
+    static var connected: [Self] {
+        NSScreen.screens.compactMap { screen in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+            return Self(frame: screen.frame, visible: screen.visibleFrame, quartz: CGDisplayBounds(id.uint32Value))
+        }
+    }
+
+    func appKitRect(_ rect: CGRect) -> CGRect {
+        // 两个接口均使用桌面逻辑坐标，与帧缓冲区的像素数无关。
+        let sx = frame.width / quartz.width
+        let sy = frame.height / quartz.height
+        return CGRect(x: frame.minX + (rect.minX - quartz.minX) * sx,
+                      y: frame.maxY - (rect.maxY - quartz.minY) * sy,
+                      width: rect.width * sx, height: rect.height * sy)
+    }
+}
+
+struct ClipAnchor {
+    let rect: CGRect
+    let screen: ClipScreen
+    let atCaret: Bool
+
+    static func resolve(caret: CGRect?, selectionLength: Int?, pointer: CGPoint, screens: [ClipScreen]) -> Self? {
+        if selectionLength == 0, let caret, caret.origin.x.isFinite, caret.origin.y.isFinite,
+           (2...180).contains(caret.size.height), (0...12).contains(caret.size.width),
+           let screen = screens.first(where: { $0.quartz.contains(CGPoint(x: caret.midX, y: caret.midY)) }) {
+            let rect = screen.appKitRect(caret)
+            if screen.visible.contains(CGPoint(x: rect.midX, y: rect.midY)) {
+                return Self(rect: rect, screen: screen, atCaret: true)
+            }
+        }
+        guard let screen = screens.first(where: { $0.frame.contains(pointer) }) ?? screens.min(by: {
+            distance(pointer, to: $0.frame) < distance(pointer, to: $1.frame)
+        }) else { return nil }
+        return Self(rect: CGRect(origin: pointer, size: .zero), screen: screen, atCaret: false)
+    }
+
+    private static func distance(_ p: CGPoint, to r: CGRect) -> CGFloat {
+        hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY))
+    }
+
+    func panelFrame(height: CGFloat) -> CGRect {
+        let bounds = screen.visible.insetBy(dx: 4, dy: 4)
+        let width = min(382, bounds.width)
+        let preferredX: CGFloat
+        if atCaret {
+            preferredX = rect.minX - 12
+        } else if rect.minX + 20 + width <= bounds.maxX {
+            preferredX = rect.minX + 20
+        } else {
+            preferredX = rect.minX - 12 - width
+        }
+        let x = min(max(preferredX, bounds.minX), bounds.maxX - width)
+        let gap: CGFloat = atCaret ? 5 : 9
+        // 可见区域较窄时，面板在水平方向上可能与鼠标箭头重叠。
+        // 在指针热点下方为向下延伸的箭杆留出空间。
+        let spansPointer = !atCaret && x < rect.minX + 20 && x + width > rect.minX
+        let belowGap: CGFloat = spansPointer ? 24 : gap
+        let below = max(0, rect.minY - belowGap - bounds.minY)
+        let above = max(0, bounds.maxY - rect.maxY - gap)
+        let opensBelow = below >= height || below >= above
+        let h = max(1, min(height, opensBelow ? below : above, bounds.height))
+        let y = opensBelow ? rect.minY - belowGap - h : rect.maxY + gap
+        return CGRect(x: x, y: min(max(y, bounds.minY), bounds.maxY - h), width: width, height: h)
+    }
+}
+
+enum ClipAX {
+    static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    static func focus(pid: pid_t) -> AXUIElement? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        guard let value = attribute(app, kAXFocusedUIElementAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let element = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(element, 0.08)
+        return element
+    }
+
+    static func secure(_ element: AXUIElement) -> Bool {
+        (attribute(element, kAXSubroleAttribute) as? String) == kAXSecureTextFieldSubrole
+    }
+
+    static func selection(_ element: AXUIElement) -> CFRange? {
+        guard !secure(element), let value = attribute(element, kAXSelectedTextRangeAttribute),
+              CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 else { return nil }
+        return range
+    }
+
+    static func editable(_ element: AXUIElement) -> Bool {
+        if let explicit = attribute(element, "AXEditable") as? Bool { return explicit }
+        let role = attribute(element, kAXRoleAttribute) as? String
+        guard [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return false }
+        var writable = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success && writable.boolValue
+    }
+
+    static func caret(_ element: AXUIElement, range: CFRange) -> CGRect? {
+        guard range.length == 0 else { return nil }
+        guard let zero = bounds(element, range: range) else { return nil }
+        guard zero.width == 0, zero.height > 0 else { return zero }
+        // 部分 NSTextView 返回的零宽矩形比实际绘制的插入点高一行。
+        // 只比较横向边缘与插入点相接的辅助功能字符矩形。
+        // 换行符、无法查询的范围和其他显示行上的字符均不能作为校正依据。
+        let indices = [range.location, range.location - 1].filter { $0 >= 0 }
+        var correction: CGRect?
+        for index in indices {
+            guard let glyph = bounds(element, range: CFRange(location: index, length: 1)),
+                  let rect = corroboratedCaret(zero, glyph: glyph) else { continue }
+            if rect == zero { return zero }
+            if let insertionLine = lineNumber(element, at: range.location), let glyphLine = lineNumber(element, at: index),
+               insertionLine != glyphLine { continue }
+            correction = rect
+        }
+        return correction ?? zero
+    }
+
+    static func corroboratedCaret(_ zero: CGRect, glyph: CGRect) -> CGRect? {
+        guard zero.width == 0, zero.height >= 2, glyph.width > 0, abs(zero.height - glyph.height) <= 1.5,
+              min(abs(zero.minX - glyph.minX), abs(zero.minX - glyph.maxX)) <= 1.5 else { return nil }
+        if abs(zero.minY - glyph.minY) <= 1.5 { return zero }
+        guard abs(zero.maxY - glyph.minY) <= 1.5 else { return nil }
+        return CGRect(x: zero.minX, y: glyph.minY, width: 0, height: glyph.height)
+    }
+
+    private static func lineNumber(_ element: AXUIElement, at index: CFIndex) -> Int? {
+        var result: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, kAXLineForIndexParameterizedAttribute as CFString,
+                NSNumber(value: index), &result) == .success else { return nil }
+        return (result as? NSNumber)?.intValue
+    }
+
+    static func bounds(_ element: AXUIElement, range: CFRange) -> CGRect? {
+        var range = range
+        guard let parameter = AXValueCreate(.cfRange, &range) else { return nil }
+        var result: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, kAXBoundsForRangeParameterizedAttribute as CFString, parameter, &result) == .success,
+              let result, CFGetTypeID(result) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        return AXValueGetValue(result as! AXValue, .cgRect, &rect) ? rect : nil
+    }
+}
+
+struct ClipInvocation {
+    let app: NSRunningApplication?
+    let element: AXUIElement?
+    let range: CFRange?
+    let anchor: ClipAnchor
+    let canTargetPaste: Bool
+
+    private static var canSendPaste: Bool {
+        AXIsProcessTrusted() && CGPreflightPostEventAccess() && !IsSecureEventInputEnabled()
+    }
+
+    static func capture() -> Self? {
+        let app = NSWorkspace.shared.frontmostApplication
+        let pointer = NSEvent.mouseLocation
+        return capture(app: app, pointer: pointer, screens: ClipScreen.connected)
+    }
+
+    static func capture(app: NSRunningApplication?, pointer: CGPoint, screens: [ClipScreen]) -> Self? {
+        let element = app.flatMap { ClipAX.focus(pid: $0.processIdentifier) }
+        let range = element.flatMap(ClipAX.selection)
+        let editable = range != nil && element.map(ClipAX.editable) == true
+        let rect = editable ? element.flatMap { el in range.flatMap { ClipAX.caret(el, range: $0) } } : nil
+        guard let anchor = ClipAnchor.resolve(caret: rect, selectionLength: range?.length, pointer: pointer, screens: screens) else { return nil }
+        return Self(app: app, element: element, range: range, anchor: anchor, canTargetPaste: editable && canSendPaste)
+    }
+
+    func validPasteTarget() -> Bool {
+        guard canTargetPaste, Self.canSendPaste, let app, !app.isTerminated, app.isActive, let element, let range,
+              let now = ClipAX.focus(pid: app.processIdentifier), CFEqual(element, now), ClipAX.editable(now),
+              let current = ClipAX.selection(now) else { return false }
+        return current.location == range.location && current.length == range.length
+    }
+}

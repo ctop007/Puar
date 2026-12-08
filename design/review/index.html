@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>画板审校 · 手作</title>
+<link rel="stylesheet" href="review.css">
+<script defer src="review-data.js"></script><script defer src="review.js"></script>
+</head>
+<body><main>
+<header><h1>画板审校</h1><a id="back" href="../gallery/index.html">返回图册</a></header>
+<div class="controls">
+<label>画板 <select id="page"></select></label>
+<label>审校版本 <select id="pass"></select></label>
+<label>外观 <select id="theme"><option value="light">亮色</option><option value="dark">深色</option></select></label>
+</div>
+<figure><a id="original" aria-label="打开原始尺寸画板"><img id="board" width="1440" height="810" alt=""></a><figcaption id="decision" aria-live="polite"></figcaption></figure>
+<details><summary>本轮高保真探索</summary><div class="studies">
+<figure><a href="clipboard-caret-study.png"><img src="clipboard-caret-study.png" loading="lazy" alt="会议链接输入点下方展开一列剪贴记录的构图探索"></a><figcaption>弹窗紧邻邮件中的插入点，保留周围正文。D07 规范稿将回车动作校正为默认复制并返回，直接粘贴需单独开启。</figcaption></figure>
+<figure><a href="native-study.png"><img src="native-study.png" loading="lazy" alt="菜单栏、录制控制与剪贴板的生成探索稿"></a><figcaption>采用菜单分组、录制计时和列表预览的布局。快捷键、按钮名称及示例数据已在规范稿中单独校对。</figcaption></figure>
+<figure><a href="overlay-study.png"><img src="overlay-study.png" loading="lazy" alt="Safari 英文网页上的原位翻译生成探索稿"></a><figcaption>采用完整桌面和单一选区。规范稿校正了生成图中的中文字形，并柔化选区内原文以消除重影。</figcaption></figure>
+<figure><a href="clipboard-shelf-study.png"><img src="clipboard-shelf-study.png" loading="lazy" alt="快捷键呼出的桌面底部剪贴卡片横排"></a><figcaption>早期方案曾在屏幕底部横排显示记录。本轮 D07 可在输入点旁展开。</figcaption></figure>
+</div></details>
+<details><summary>公开界面参考</summary>
+<ul>
+<li>截图、贴图和录屏的选区与操作位置。<a href="https://www.better365.cn/ishot.html">iShot 产品图</a> · <a href="https://bobtranslate.com/guide/quickstart/translate.html">Bob 翻译指南</a></li>
+<li>触发处菜单、收藏分组和键盘取用。<a href="https://pasteapp.io/">Paste</a> · <a href="https://github.com/Clipy/Clipy/blob/16a7b4a5fe05ac881a7e12e3d8b9aea96a2c537f/Clipy/Sources/Managers/MenuManager.swift#L105-L144">Clipy 菜单定位源码</a> · <a href="https://maccy.app/">Maccy</a> · <a href="https://manual.raycast.com/clipboard-history">Raycast</a></li>
+<li>勾选待办、回看已完成事项，以及在列表里选中一条笔记后阅读正文。<a href="https://ipcdn-web.apple.com/assets/v2/web/4bee45b6-9aaa-474e-bd91-e70b90d174b0">Mac 提醒事项截图</a> · <a href="https://ipcdn-web.apple.com/assets/v2/web/0c6c59e8-b207-4135-9d7a-b1057d0f6d28">Mac 备忘录截图</a></li>
+<li>订阅导入、更新与队列顺序。<a href="https://www.clashverge.dev/guide/profile.html">Clash Verge Rev</a> · <a href="https://nyanpasu.org/tutorial/profiles-and-subscriptions/">Clash Nyanpasu</a> · <a href="https://wiki.metacubex.one/config/proxy-groups/fallback/">Mihomo</a></li>
+</ul>
+</details>
+<footer><a href="before-studio.zip" download>最初规范稿备份</a><a href="before-interaction.zip" download>本轮修订前的完整图册</a></footer>
+</main></body></html>

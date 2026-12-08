@@ -1,0 +1,6 @@
+"CFBundleDisplayName" = "Puar";
+"CFBundleName" = "Puar";
+"NSMicrophoneUsageDescription" = "Puar uses the microphone when you choose to record microphone audio.";
+"NSScreenCaptureUsageDescription" = "Puar reads the selected screen area for screenshots, translation, and recording.";
+"NSAudioCaptureUsageDescription" = "Puar includes system audio when you select it for a recording.";
+"NSDownloadsFolderUsageDescription" = "Puar saves completed recordings to Downloads.";

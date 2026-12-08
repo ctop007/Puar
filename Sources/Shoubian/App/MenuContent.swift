@@ -1,0 +1,699 @@
+import AppKit
+import SwiftUI
+
+private struct MenuInput: NSViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    var move: ((Int) -> Void)?
+    var focusRequest = 0
+    let submit: () -> Void
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: MenuInput
+        init(_ parent:MenuInput) { self.parent = parent }
+        func controlTextDidChange(_ obj:Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+        func control(_ control:NSControl,textView:NSTextView,doCommandBy selector:Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
+            if let move = parent.move {
+                if selector == #selector(NSResponder.moveDown(_:)) { move(1); return true }
+                if selector == #selector(NSResponder.moveUp(_:)) { move(-1); return true }
+            }
+            guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+            parent.submit(); return true
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeNSView(context:Context) -> NSTextField {
+        let field = InputField(string:text); field.placeholderString = placeholder
+        field.setAccessibilityLabel(placeholder); field.delegate = context.coordinator
+        field.isBezeled = false; field.drawsBackground = false; field.focusRingType = .none
+        field.font = .systemFont(ofSize: 13)
+        field.textColor = HandworkStyle.nsTextPrimary
+        field.usesSingleLineMode = true
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return field
+    }
+    func updateNSView(_ view:NSTextField,context:Context) {
+        if focusRequest != context.coordinator.parent.focusRequest { (view as? InputField)?.requestFocus() }
+        context.coordinator.parent = self
+        if (view.currentEditor() as? NSTextView)?.hasMarkedText() != true, view.stringValue != text { view.stringValue = text }
+    }
+    final class InputField: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            requestFocus()
+        }
+        func requestFocus() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window, window.isKeyWindow else { return }
+                window.makeFirstResponder(self)
+            }
+        }
+    }
+}
+
+struct MenuContent: View {
+    @ObservedObject var model: MenuPanel
+    @ObservedObject var app: AppDelegate
+    @ObservedObject var keys: Shortcuts
+    @ObservedObject var desk: OrganizerController
+    let width: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var focusRequest = 0
+
+    private let toolboxActions: [ToolAction] = [
+        .capture, .clipboard, .selectionTranslation, .regionTranslation, .regionOCR,
+        .recording, .audioRecording, .translate, .pins, .todo, .notes, .transfer
+    ]
+    private var searching: Bool { model.editing == "搜索" }
+    private var hasTasks: Bool { app.enabled(.todo) }
+    private var tasksSelected: Bool { hasTasks && model.collapsed }
+    private var pending: [DeskItem] { desk.items.filter { $0.kind == .todo && $0.completed == nil } }
+    private var results: [MenuCommand] {
+        let terms = model.query.split(whereSeparator: \.isWhitespace)
+        let layouts: [ToolAction]
+        if !terms.isEmpty, let target = model.prior, app.windows.ignored[target.bundleIdentifier ?? ""] == nil {
+            let multipleScreens = NSScreen.screens.count > 1
+            layouts = WindowCommand.allCases.filter { !$0.changesDisplay || multipleScreens }.map(ToolAction.window)
+        } else {
+            layouts = []
+        }
+        let commands = (toolboxActions + [.proxy, .brightness] + layouts).filter(app.enabled).map(MenuCommand.tool)
+            + (hasTasks ? [.quickTask] : []) + [.workspace, .settings]
+        return commands.filter { $0.matches(terms) }
+    }
+
+    var body: some View {
+        let panelShape = HandworkStyle.shape(HandworkStyle.Radius.panel)
+        VStack(spacing: 0) {
+            VStack(spacing: 11) {
+                if model.editing == "窗口管理" {
+                    WindowCommandMenu(model: model, manager: app.windows, keys: keys)
+                        .labelStyle(MenuBackLabelStyle())
+                } else if model.editing == "网络代理", app.enabled(.proxy) {
+                    backButton("网络代理")
+                    MenuRelayDashboard(relay: app.workspaceRelay, configure: {
+                        model.close(restore: false)
+                        app.showSettings(page: "智能路由")
+                    }, openWorkspace: {
+                        model.close(restore: false)
+                        app.showWorkspace(.proxy)
+                    }, resize: model.resizeToContent)
+                } else if searching {
+                    searchView
+                } else if model.editing == "待办", model.returnsToSearch, hasTasks {
+                    backButton("快速记待办")
+                    taskSection(expanded: true)
+                } else {
+                    header
+                    if hasTasks { tabs }
+                    if !tasksSelected && app.enabled(.brightness) {
+                        BrightnessView(model: app.brightness, compact: true, resized: model.resizeToContent)
+                    }
+                    if app.recordActive { recordingControls }
+                    if tasksSelected {
+                        taskSection(expanded: true)
+                    } else {
+                        toolsView
+                        if hasTasks { taskSection(expanded: false) }
+                    }
+                }
+            }
+            .padding(14)
+            if searching {
+                if !results.isEmpty {
+                    HandworkDivider()
+                    HStack(spacing: 6) {
+                        HandworkKeycap(text: "↑↓")
+                        Text("选择")
+                        Spacer()
+                        Button(action: runSelectedCommand) {
+                            HStack(spacing: 6) { Text("执行"); HandworkKeycap(text: "↩") }
+                                .padding(.horizontal, 4).frame(minHeight: 26)
+                        }
+                        .buttonStyle(MenuFeedbackStyle())
+                        .accessibilityLabel("执行选中的命令")
+                    }
+                    .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                    .padding(.horizontal, 14).padding(.vertical, 5)
+                }
+            } else {
+                HandworkDivider()
+                footer
+            }
+        }
+        .frame(width: width)
+        .fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(HandworkStyle.textPrimary)
+        .tint(HandworkStyle.accent)
+        .background {
+            if reduceTransparency {
+                panelShape.fill(HandworkStyle.canvas)
+            } else {
+                panelShape.fill(.regularMaterial)
+                panelShape.fill(LinearGradient(colors: [HandworkStyle.surfaceElevated.opacity(0.89), HandworkStyle.canvas.opacity(0.80)],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+        }
+        .clipShape(panelShape)
+        .overlay { panelShape.strokeBorder(HandworkStyle.strokeStrong, lineWidth: HandworkStyle.hairline(scale)).allowsHitTesting(false) }
+        .onChange(of: model.query) { model.resizeToContent() }
+        .onChange(of: model.error) { model.resizeToContent() }
+        .onChange(of: desk.items) { model.resizeToContent() }
+        .onChange(of: desk.undoID) { model.resizeToContent() }
+        .onChange(of: app.disabled) { model.resizeToContent() }
+        .onChange(of: keys.errors) { model.resizeToContent() }
+        .onChange(of: app.recordActive) { model.resizeToContent() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            HandworkBrandMark(size: 31)
+            Text(PuarBrand.name).font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 4)
+            MenuHoverButton { model.begin("搜索") } label: { hovered in
+                Label("搜索", systemImage: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                    .padding(.horizontal, 9).frame(height: 27)
+                    .background(hovered ? HandworkStyle.softAccent : HandworkStyle.surface, in: Capsule())
+                    .overlay { Capsule().strokeBorder(HandworkStyle.strokeStrong, lineWidth: HandworkStyle.hairline(scale)) }
+            }.accessibilityLabel("搜索命令").help("搜索命令")
+        }
+    }
+
+    private func backButton(_ title: String) -> some View {
+        Button(action: model.escape) { Label(title, systemImage: "chevron.left") }
+            .labelStyle(MenuBackLabelStyle()).buttonStyle(.plain)
+            .accessibilityLabel(model.backLabel)
+    }
+
+    private var tabs: some View {
+        let track = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let fill = scheme == .dark ? Color.black.opacity(0.20) : HandworkStyle.stroke.opacity(0.60)
+        return HStack(spacing: 2) {
+            tab("工具箱", icon: "square.grid.2x2", selected: !tasksSelected) { model.selectTasks(false) }
+            tab("待办清单", icon: "checklist", selected: tasksSelected, count: pending.count) { model.selectTasks(true) }
+        }
+        .padding(3)
+        .background(track.fill(fill))
+        .overlay { track.strokeBorder(HandworkStyle.stroke, lineWidth: 0.5).allowsHitTesting(false) }
+    }
+
+    private func tab(_ title: String, icon: String, selected: Bool, count: Int? = nil, action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let raised = scheme == .dark ? HandworkStyle.surface.mix(with: HandworkStyle.stroke, by: 0.42) : HandworkStyle.surface
+        return MenuHoverButton(action: action) { hovered in
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 12, weight: .medium))
+                Text(title).font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                if let count, count > 0 {
+                    Text(String(count)).font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
+                        .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 16)
+                        .background(selected ? HandworkStyle.softAccent : HandworkStyle.surface.opacity(0.65), in: Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 29)
+            .foregroundStyle(selected || hovered ? HandworkStyle.inkAccent : .secondary)
+            .background {
+                if selected {
+                    shape.fill(raised)
+                        .overlay { shape.strokeBorder(HandworkStyle.stroke.opacity(0.7), lineWidth: 0.5) }
+                }
+            }
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(count.map { "\($0) 项未完成" } ?? "")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    @ViewBuilder private var toolsView: some View {
+        let tools = toolboxActions.filter(app.enabled)
+        let hasWindows = app.enabled(.window(.left))
+        if !tools.isEmpty || hasWindows {
+            VStack(spacing: 0) {
+                ForEach(Array(stride(from: 0, to: tools.count, by: 2)), id: \.self) { start in
+                    if start > 0 { rule }
+                    HStack(spacing: 0) {
+                        toolCell(tools[start])
+                        if start + 1 < tools.count {
+                            HandworkDivider(vertical: true).frame(height: 15)
+                            toolCell(tools[start + 1])
+                        } else if hasWindows {
+                            HandworkDivider(vertical: true).frame(height: 15)
+                            windowLayoutsButton
+                        }
+                    }
+                }
+                if hasWindows && tools.count.isMultiple(of: 2) {
+                    if !tools.isEmpty { rule }
+                    windowLayoutsButton
+                }
+            }
+            .padding(3)
+            .modifier(MenuCard())
+        }
+        if app.enabled(.proxy) {
+            MenuHoverButton { model.begin("网络代理") } label: { hovered in
+                HStack(spacing: 7) {
+                    Image(systemName: "waveform.path.ecg").foregroundStyle(HandworkStyle.inkAccent)
+                    Text("网络代理").font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    if app.relayActive, let relay = app.existingRelay {
+                        MenuRelaySpeed(relay: relay)
+                    } else {
+                        Text(app.relayStarting ? "正在连接" : "未连接")
+                            .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                    }
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 11).frame(height: 34)
+                .modifier(MenuCard(fill: hovered ? HandworkStyle.softAccent : HandworkStyle.surface))
+            }.accessibilityLabel("网络代理").help("代理状态与控制")
+        }
+        if tools.isEmpty && !hasWindows && !app.enabled(.brightness) && !app.enabled(.proxy) {
+            HandworkEmptyState(symbol: "square.grid.2x2", title: "暂无已启用的工具", actionTitle: "管理模块") {
+                model.close(restore: false)
+                app.showSettings(page: "模块")
+            }
+        }
+    }
+
+    private var windowLayoutsButton: some View {
+        MenuHoverButton { model.begin("窗口管理") } label: { hovered in
+            toolRow("窗口管理", symbol: "rectangle.split.2x1", hovered: hovered) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel("窗口管理")
+    }
+
+    private var rule: some View {
+        HandworkDivider().padding(.horizontal, 9)
+    }
+
+    private func toolCell(_ tool: ToolAction, selected: Bool = false) -> some View {
+        let proxy = tool == .proxy ? ProxyActivity(app) : nil
+        let title = searching ? WorkspaceCommand.tool(tool).title : tool.title
+        return MenuHoverButton { invoke(tool) } label: { hovered in
+            toolRow(title, symbol: tool.symbol, hovered: hovered, selected: selected) {
+                if let proxy { proxy.dot }
+                shortcutBadge(for: tool)
+            }
+        }
+        .accessibilityLabel(title).accessibilityValue(proxy?.label ?? "")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityHint(keys.errors[tool] ?? keys.workspaceShortcut(for: tool) ?? "")
+        .help(toolHelp(tool, status: proxy?.label))
+    }
+
+    private func toolRow<Trailing: View>(_ title: String, symbol: String, hovered: Bool, selected: Bool = false,
+                                         @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+                .foregroundStyle(hovered || selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary).frame(width: 16)
+            Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            trailing()
+        }
+        .padding(.horizontal, 7)
+        .frame(maxWidth: .infinity, minHeight: 32)
+        .background(selected ? HandworkStyle.softAccent : (hovered ? HandworkStyle.canvas : .clear), in: HandworkStyle.shape(8))
+        .overlay(alignment: .leading) {
+            if selected {
+                Capsule().fill(HandworkStyle.accent).frame(width: 2, height: 13)
+                    .padding(.leading, 2).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+    }
+
+    @ViewBuilder private func shortcutBadge(for tool: ToolAction) -> some View {
+        if let shortcut = keys.workspaceShortcut(for: tool) {
+            HandworkKeycap(text: shortcut)
+        } else if keys.errors[tool] != nil {
+            Image(systemName: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    private func toolHelp(_ tool: ToolAction, status: String? = nil) -> String {
+        [tool.title, status, keys.workspaceShortcut(for: tool), keys.errors[tool]].compactMap { $0 }.joined(separator: "  ")
+    }
+
+    private var searchView: some View {
+        let commands = results
+        let rowHeight: CGFloat = 33
+        return VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(HandworkStyle.inkAccent).accessibilityHidden(true)
+                MenuInput(placeholder: "搜索命令", text: $model.query, move: { direction in
+                    model.moveSearch(direction, count: results.count)
+                }, focusRequest: focusRequest, submit: runSelectedCommand)
+                if !model.query.isEmpty {
+                    iconButton("清除搜索", "xmark.circle.fill") {
+                        model.query = ""
+                        focusRequest += 1
+                    }
+                }
+                Button(action: model.escape) { HandworkKeycap(text: "esc") }
+                    .buttonStyle(.plain).accessibilityLabel("关闭搜索").help("关闭搜索")
+            }
+            .padding(.horizontal, 11).frame(height: 39)
+            .background(HandworkStyle.surface, in: HandworkStyle.shape(HandworkStyle.Radius.field))
+            .overlay {
+                HandworkStyle.shape(HandworkStyle.Radius.field)
+                    .strokeBorder(HandworkStyle.accent.opacity(0.72), lineWidth: 1.2).allowsHitTesting(false)
+            }
+            if commands.isEmpty {
+                HandworkEmptyState(symbol: "magnifyingglass", title: "没有匹配的命令")
+            } else {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(commands.enumerated()), id: \.element) { index, command in
+                                searchRow(command, selected: index == model.searchIndex).frame(height: rowHeight).id(command)
+                            }
+                        }
+                    }
+                    .frame(height: CGFloat(min(commands.count, model.searchRowCapacity(rowHeight: rowHeight))) * rowHeight)
+                    .onChange(of: model.searchIndex) {
+                        if commands.indices.contains(model.searchIndex) { reader.scrollTo(commands[model.searchIndex]) }
+                    }
+                    .onChange(of: commands) {
+                        if let first = commands.first { reader.scrollTo(first, anchor: .top) }
+                    }
+                }
+                .padding(4).modifier(MenuCard())
+            }
+        }
+    }
+
+    @ViewBuilder private func searchRow(_ command: MenuCommand, selected: Bool) -> some View {
+        if case .tool(let tool) = command {
+            toolCell(tool, selected: selected)
+        } else {
+            MenuHoverButton { invoke(command) } label: { hovered in
+                toolRow(command.title, symbol: command.symbol, hovered: hovered, selected: selected) { EmptyView() }
+            }
+            .accessibilityLabel(command.title)
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
+        }
+    }
+
+    private func runSelectedCommand() {
+        let matches = results
+        guard !model.hasMarkedText, matches.indices.contains(model.searchIndex) else { return }
+        invoke(matches[model.searchIndex])
+    }
+
+    private func invoke(_ command: MenuCommand) {
+        switch command {
+        case .tool(let tool): invoke(tool)
+        case .quickTask: model.begin("待办")
+        case .workspace: model.showMain()
+        case .settings:
+            model.close(restore: false)
+            app.showSettings()
+        }
+    }
+
+    private func taskSection(expanded: Bool) -> some View {
+        let tasks = expanded ? Array(pending.prefix(8)) : desk.recent
+        return VStack(alignment: .leading, spacing: 3) {
+            if model.editing == "待办" {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus").foregroundStyle(HandworkStyle.inkAccent)
+                    MenuInput(placeholder: "写一条待办，回车保存", text: $model.quick, focusRequest: focusRequest, submit: saveTask)
+                        .frame(minHeight: 22)
+                    iconButton("保存待办", "return", action: saveTask)
+                        .disabled(model.quick.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.leading, 8).padding(.trailing, 2).frame(height: 30)
+                .background(HandworkStyle.softAccent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Button { model.begin("待办") } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: model.quick.isEmpty ? "plus.circle" : "pencil.circle").foregroundStyle(HandworkStyle.inkAccent)
+                        Text(model.quick.isEmpty ? "快速记待办" : model.quick)
+                            .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        Spacer()
+                    }.padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(MenuFeedbackStyle())
+                .accessibilityLabel(model.quick.isEmpty ? "快速记待办" : "继续编辑待办")
+                .accessibilityValue(model.quick)
+            }
+            ForEach(tasks) { item in
+                taskRow(item, expanded: expanded)
+            }
+            if expanded && tasks.isEmpty {
+                Text("没有未完成的待办").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+            }
+            if let id = desk.undoID, let completed = desk.items.first(where: { $0.id == id && $0.completed != nil }) {
+                let outline = Capsule(style: .circular)
+                MenuHoverButton {
+                    model.error = ""
+                    desk.complete(id)
+                    if desk.undoID == id { model.error = desk.message }
+                } label: { hovered in
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle")
+                        Text("已完成").fontWeight(.medium)
+                        Text(completed.title).lineLimit(1).foregroundStyle(HandworkStyle.textSecondary)
+                        Spacer(minLength: 2)
+                        Image(systemName: "arrow.uturn.backward")
+                        Text("撤销").fontWeight(.semibold)
+                    }
+                    .font(.system(size: 11.5)).foregroundStyle(HandworkStyle.inkAccent)
+                    .padding(.horizontal, 10).frame(height: 25)
+                    .background(HandworkStyle.softAccent, in: outline)
+                    .overlay { outline.strokeBorder(HandworkStyle.accent.opacity(hovered ? 0.65 : 0.18)) }
+                }
+                .padding(.horizontal, 4)
+                .accessibilityLabel("撤销完成")
+                .accessibilityValue(completed.title)
+            }
+            if expanded {
+                HandworkDivider()
+                Button { invoke(.todo) } label: {
+                    HStack {
+                        Text("查看全部待办").font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.caption)
+                    }.foregroundStyle(HandworkStyle.inkAccent).padding(.horizontal, 8).frame(height: 28)
+                }
+                .buttonStyle(MenuFeedbackStyle())
+            }
+            if !model.error.isEmpty {
+                Text(model.error).foregroundStyle(HandworkStyle.dangerInk).font(.caption).padding(.horizontal, 8)
+            }
+        }
+        .padding(5)
+        .modifier(MenuCard())
+    }
+
+    private func taskRow(_ item: DeskItem, expanded: Bool) -> some View {
+        let height: CGFloat = expanded ? 32 : 26
+        return HStack(spacing: 0) {
+            MenuHoverButton {
+                model.error = ""
+                desk.complete(item.id)
+                if desk.items.first(where: { $0.id == item.id })?.completed == nil { model.error = desk.message }
+            } label: { hovered in
+                Image(systemName: hovered ? "checkmark.circle" : "circle")
+                    .font(.system(size: 14)).foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                    .frame(width: 30, height: height)
+            }
+            .accessibilityLabel("完成" + item.title).help("标记为完成")
+
+            MenuHoverButton {
+                model.close(restore: false)
+                app.openOrganizer("待办", selection: item.id)
+            } label: { hovered in
+                HStack(spacing: 4) {
+                    Text(verbatim: item.title).font(.system(size: 12.5)).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if expanded, let date = item.scheduled {
+                        Text(date, format: .dateTime.month().day().hour().minute())
+                            .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                }
+                .padding(.trailing, 8).frame(height: height)
+                .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
+                .background(hovered ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(7))
+            }
+            .accessibilityLabel("查看" + item.title).help("查看待办详情")
+            .accessibilityValue(expanded ? item.scheduled.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "" : "")
+        }
+    }
+
+    private var recordingControls: some View {
+        let recorder = app.workspaceRecorder
+        let canPause = recorder.stage == .running || recorder.stage == .paused
+        let countdown = recorder.stage == .countdown
+        let stopTitle = countdown ? "取消录制" : "停止并保存"
+        let tone: HandworkTone = app.recordPaused ? .warning : .danger
+        return HStack(spacing: 6) {
+            Image(systemName: recorder.mode == .audio ? "waveform" : "record.circle")
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(tone.ink)
+                .frame(width: 27, height: 27).background(tone.fill, in: Circle()).accessibilityHidden(true)
+            Text(app.recordLabel).font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            if canPause {
+                iconButton(app.recordPaused ? "继续录制" : "暂停录制",
+                           app.recordPaused ? "play.fill" : "pause.fill", action: app.pauseRecording)
+            }
+            MenuHoverButton {
+                model.close(restore: false)
+                app.stopRecording()
+            } label: { hovered in
+                Label(stopTitle, systemImage: countdown ? "xmark" : "stop.fill")
+                    .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(HandworkStyle.dangerInk)
+                    .padding(.horizontal, 8).frame(height: 26)
+                    .background(HandworkStyle.dangerSoft, in: HandworkStyle.shape(7))
+                    .overlay {
+                        HandworkStyle.shape(7).strokeBorder(HandworkStyle.danger.opacity(hovered ? 0.58 : 0.18),
+                                                           lineWidth: HandworkStyle.hairline(scale))
+                    }
+            }.accessibilityLabel(stopTitle)
+        }.padding(6).modifier(MenuCard())
+    }
+
+    private var footer: some View {
+        HStack(spacing: 4) {
+            MenuHoverButton(action: model.showMain) { hovered in
+                HStack(spacing: 6) {
+                    Image(systemName: "macwindow").font(.system(size: 14, weight: .medium))
+                    Text("打开主界面")
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                .padding(.horizontal, 7).frame(height: 29)
+                .background(hovered ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(7))
+            }.accessibilityLabel("打开主界面").help("打开主界面")
+            Spacer()
+            iconButton("设置", "gearshape") {
+                model.close(restore: false)
+                app.showSettings()
+            }
+            HandworkDivider(vertical: true).frame(height: 13)
+            iconButton("退出", "power", tint: HandworkStyle.dangerInk) { model.close(); NSApp.terminate(nil) }
+        }
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(HandworkStyle.surface.opacity(0.52))
+    }
+
+    private func iconButton(_ name: String, _ symbol: String, tint: Color = HandworkStyle.inkAccent,
+                            action: @escaping () -> Void) -> some View {
+        MenuHoverButton(action: action) { hovered in
+            Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+                .foregroundStyle(hovered ? tint : .secondary)
+                .frame(width: 28, height: 28)
+                .background(hovered ? tint.opacity(0.13) : .clear,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .accessibilityLabel(name).help(name)
+    }
+
+    private func invoke(_ action: ToolAction) {
+        guard app.enabled(action) else { return }
+        if action == .proxy { model.begin("网络代理"); return }
+        let target = model.prior
+        model.close(restore: action != .recording && action != .audioRecording)
+        if case .window(let command) = action { app.windows.perform(command, on: target) }
+        else if action == .selectionTranslation { app.translateSelection(in: target) }
+        else { app.invoke(action) }
+    }
+
+    private func saveTask() {
+        guard !model.hasMarkedText else { return }
+        let title = model.quick.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        if desk.save(DeskItem(kind: .todo, title: title)) {
+            model.quick = ""; model.error = ""
+            focusRequest += 1
+        } else { model.error = desk.message }
+    }
+}
+
+private struct MenuCard: ViewModifier {
+    var fill = HandworkStyle.surface
+    @Environment(\.displayScale) private var scale
+    func body(content: Content) -> some View {
+        let shape = HandworkStyle.shape(HandworkStyle.Radius.card)
+        content.background(fill, in: shape)
+            .overlay { shape.strokeBorder(HandworkStyle.strokeStrong, lineWidth: HandworkStyle.hairline(scale)).allowsHitTesting(false) }
+    }
+}
+
+private struct MenuHoverButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: (Bool) -> Label
+    @State private var hovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button(action: action) { label(hovered).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+    }
+}
+
+private struct MenuBackLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        BackLabel(configuration: configuration)
+    }
+
+    private struct BackLabel: View {
+        let configuration: LabelStyleConfiguration
+        @State private var hovered = false
+
+        var body: some View {
+            HStack(spacing: 9) {
+                configuration.icon.font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(HandworkStyle.inkAccent)
+                    .frame(width: 27, height: 27)
+                    .background(hovered ? HandworkStyle.softAccent : HandworkStyle.surface,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(hovered ? HandworkStyle.accent : HandworkStyle.stroke)
+                    }
+                configuration.title.font(.system(size: 15, weight: .semibold))
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+        }
+    }
+}
+
+private struct MenuFeedbackStyle: ButtonStyle {
+    var radius: CGFloat = 6
+    func makeBody(configuration: Configuration) -> some View {
+        Feedback(configuration: configuration, radius: radius)
+    }
+
+    private struct Feedback: View {
+        let configuration: Configuration
+        let radius: CGFloat
+        @State private var hovered = false
+        var body: some View {
+            configuration.label.overlay {
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(HandworkStyle.accent.opacity(configuration.isPressed ? 0.18 : (hovered ? 0.09 : 0)))
+                    .allowsHitTesting(false)
+            }
+            .onHover { hovered = $0 }
+        }
+    }
+}

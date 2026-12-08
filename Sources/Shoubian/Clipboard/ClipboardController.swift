@@ -1,0 +1,510 @@
+import AppKit
+import ApplicationServices
+import Carbon
+import Combine
+import SwiftUI
+
+enum ClipPref {
+    static let history = "clipboard.history"
+    static let paused = "clipboard.paused"
+    static let paste = "clipboard.directPaste"
+    static let days = "clipboard.days"
+    static let limit = "clipboard.limit"
+    static let presentation = "clipboard.presentation"
+    static let edge = "clipboard.edge"
+    static let excluded = "clipboard.exclusions"
+    static func register(_ defaults: UserDefaults) {
+        defaults.register(defaults: [history: false, paused: false, paste: false,
+            days: 7, limit: 200, excluded: "", presentation: ClipPresentation.caret.rawValue, edge: ClipPanelEdge.bottom.rawValue])
+    }
+}
+
+@MainActor
+final class ClipboardController: NSObject, ObservableObject {
+    typealias Transfer = (String, @escaping () -> Void) -> Void
+    var onTranslate: Transfer?
+    var onTodo: Transfer?
+    var openPreferences: (() -> Void)?
+    var openSnippetLibrary: (() -> Void)?
+    @Published var showingSnippetLibrary = false
+    @Published fileprivate(set) var history: [ClipItem] = []
+    @Published private(set) var snippetLibrary = SnippetLibrary()
+    var snippets: [ClipItem] { snippetLibrary.items }
+    @Published var status = ""
+    private var popup: ClipPopup?
+    private var idlePopup: ClipPopup?
+    private var settings: NSWindow?
+    private var editor: NSWindow?
+    private var invocation: ClipInvocation?
+    private var generation = UUID()
+    private var copyRequest = UUID()
+    private let storage: ClipStorageQueue
+    private let defaults: UserDefaults
+    private let pasteboard: NSPasteboard
+    private var timer: Timer?
+    private var change = 0
+    private var readingSelection = false
+    private var idleTicks = 0
+    private var suspended = Set<String>()
+    private var monitoring = false
+    private var stopped = false
+    private var featureEnabled = true
+    private var lastSweep = Date.distantPast
+    private var observations: [AnyCancellable] = []
+
+    init(defaults: UserDefaults = .standard, pasteboard: NSPasteboard = .general, database: URL? = nil) {
+        self.defaults = defaults
+        self.pasteboard = pasteboard
+        storage = ClipStorageQueue(url: database ?? ClipRepository.defaultURL)
+        super.init()
+        ClipPref.register(defaults)
+        wireLifecycle()
+        reconfigure()
+    }
+
+    var presentation: ClipPresentation {
+        ClipPresentation(rawValue: defaults.string(forKey: ClipPref.presentation) ?? "") ?? .caret
+    }
+    var edge: ClipPanelEdge {
+        ClipPanelEdge(rawValue: defaults.string(forKey: ClipPref.edge) ?? "") ?? .bottom
+    }
+
+    func setPresentation(_ style: ClipPresentation, edge newEdge: ClipPanelEdge? = nil) {
+        objectWillChange.send()
+        defaults.set(style.rawValue, forKey: ClipPref.presentation)
+        if let newEdge { defaults.set(newEdge.rawValue, forKey: ClipPref.edge) }
+        popup?.applyPresentation()
+    }
+
+    var historyEnabled: Bool { defaults.bool(forKey: ClipPref.history) }
+    var paused: Bool { defaults.bool(forKey: ClipPref.paused) }
+    var directPaste: Bool { defaults.bool(forKey: ClipPref.paste) }
+    var days: Int { max(1, defaults.integer(forKey: ClipPref.days)) }
+    var limit: Int { max(1, defaults.integer(forKey: ClipPref.limit)) }
+    var customExclusions: [String] {
+        ClipCapturePolicy.customExclusions(in: defaults.string(forKey: ClipPref.excluded) ?? "")
+    }
+
+    func resetInteractionPreferences() {
+        objectWillChange.send()
+        for key in [ClipPref.history, ClipPref.paste, ClipPref.paused, ClipPref.presentation, ClipPref.edge] { defaults.removeObject(forKey: key) }
+        reconfigure()
+    }
+
+    func setPreference(_ value: Any, key: String) {
+        objectWillChange.send()
+        defaults.set(value, forKey: key)
+        reconfigure()
+        refresh()
+    }
+
+    private func observe(_ name: Notification.Name, center: NotificationCenter, _ action: @escaping @MainActor () -> Void) {
+        let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { action() }
+        }
+        observations.append(AnyCancellable { center.removeObserver(token) })
+    }
+    private func wireLifecycle() {
+        let center = NSWorkspace.shared.notificationCenter
+        for (name, reason, pause) in [
+            (NSWorkspace.willSleepNotification, "sleep", true), (NSWorkspace.didWakeNotification, "sleep", false),
+            (NSWorkspace.screensDidSleepNotification, "display", true), (NSWorkspace.screensDidWakeNotification, "display", false),
+            (NSWorkspace.sessionDidResignActiveNotification, "session", true), (NSWorkspace.sessionDidBecomeActiveNotification, "session", false)
+        ] {
+            observe(name, center: center) { [weak self] in self?.suspend(reason, value: pause) }
+        }
+        for (name, pause) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            observe(Notification.Name(name), center: DistributedNotificationCenter.default()) { [weak self] in
+                self?.suspend("lock", value: pause)
+            }
+        }
+        observe(NSApplication.didChangeScreenParametersNotification, center: .default) { [weak self] in self?.dismiss(returnFocus: false) }
+        observe(NSWorkspace.activeSpaceDidChangeNotification, center: center) { [weak self] in self?.dismiss(returnFocus: false) }
+    }
+
+    private func suspend(_ reason: String, value: Bool) {
+        if value { suspended.insert(reason); dismiss(returnFocus: false) } else { suspended.remove(reason) }
+        reconfigure()
+    }
+
+    func setFeatureEnabled(_ enabled: Bool) {
+        featureEnabled = enabled
+        if !enabled { dismiss(returnFocus: false); settings?.orderOut(nil) }
+        reconfigure()
+    }
+
+    private func reconfigure() {
+        let active = !stopped && featureEnabled && historyEnabled && !paused && suspended.isEmpty
+        guard active != monitoring else { return }
+        timer?.invalidate()
+        timer = nil
+        monitoring = active
+        if active {
+            change = pasteboard.changeCount // 只采集启用或唤醒之后新复制的内容。
+            idleTicks = 0
+            schedule()
+        }
+    }
+
+    private func schedule() {
+        guard monitoring else { return }
+        let next = Timer(timeInterval: idleTicks > 25 ? 1.2 : 0.45, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll(); self?.schedule() }
+        }
+        next.tolerance = 0.08
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
+
+    func beginSelectionCopy() {
+        poll()
+        readingSelection = true
+    }
+
+    func endSelectionCopy(restoredChange: Int?) {
+        if let restoredChange { change = restoredChange }
+        readingSelection = false
+    }
+
+    func poll() {
+        guard monitoring, !readingSelection else { return }
+        if Date().timeIntervalSince(lastSweep) >= 3600 { refresh() }
+        let snapshot = pasteboard.changeCount
+        guard snapshot != change else { idleTicks = min(idleTicks + 1, 30); return }
+        change = snapshot
+        idleTicks = 0
+        let front = NSWorkspace.shared.frontmostApplication
+        let types = pasteboard.types?.map(\.rawValue) ?? []
+        let declared = ImagePasteboard.sourceType
+        let excluded = Set(customExclusions.map { $0.lowercased() })
+        let secure = IsSecureEventInputEnabled() || front.flatMap { ClipAX.focus(pid: $0.processIdentifier) }.map(ClipAX.secure) == true
+        guard ClipCapturePolicy.permits(types: types, reportedSource: nil, frontApp: front?.bundleIdentifier, exclusions: excluded, secureInput: secure) else { return }
+        let sourceID = types.contains(declared.rawValue) ? pasteboard.string(forType: declared) : nil
+        guard ClipCapturePolicy.permits(types: types, reportedSource: sourceID, frontApp: front?.bundleIdentifier, exclusions: excluded, secureInput: false) else { return }
+        let name = sourceID.flatMap { id in NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName } ?? sourceID ?? front?.localizedName ?? ""
+        let days = days, limit = limit
+        let now = Date()
+        if types.contains(NSPasteboard.PasteboardType.string.rawValue), let text = pasteboard.string(forType: .string),
+           !text.isEmpty, text.utf8.count <= 65536 {
+            guard pasteboard.changeCount == snapshot else { return }
+            mutate { try $0.record(text, source: name, now: now, days: days, limit: limit) }
+        } else if let type = pasteboard.availableType(from: [.png, .tiff, .init("public.jpeg")]),
+                  let data = pasteboard.data(forType: type), data.count <= ClipImage.maxInputBytes,
+                  pasteboard.changeCount == snapshot {
+            mutate { store in
+                if let image = ClipImage(data: data) { try store.record(image, source: name, now: now, days: days, limit: limit) }
+            }
+        }
+    }
+
+    private func mutate(_ action: @escaping @Sendable (ClipRepository) throws -> Void, then: (@MainActor () -> Void)? = nil) {
+        let days = days, limit = limit
+        storage.perform { [weak self] store in
+            do {
+                try action(store)
+                try store.prune(days: days, limit: limit, now: Date())
+                let history = try store.items(snippets: false)
+                let library = try store.snippetLibrary()
+                DispatchQueue.main.async {
+                    guard let self, !self.stopped else { return }
+                    self.history = history
+                    self.snippetLibrary = library
+                    self.status = ""
+                    self.popup?.reload()
+                    then?()
+                }
+            } catch {
+                AppLog.error("Clipboard", "剪贴板存储操作失败", metadata: ["error": error.localizedDescription])
+                let message = (error as? ClipStoreError)?.localizedDescription ?? ClipStoreError.database.localizedDescription
+                DispatchQueue.main.async {
+                    guard let self, !self.stopped else { return }
+                    self.status = message
+                    self.popup?.reload()
+                }
+            }
+        }
+    }
+
+    func refresh() { lastSweep = Date(); mutate { _ in } }
+
+    /// 在存储队列上执行文件操作与常用片段编辑，独立于剪贴板历史保留周期。
+    func changeSnippets<T>(_ action: @escaping @Sendable (ClipRepository) throws -> T,
+                           completion: (@MainActor (Result<T, Error>) -> Void)? = nil) {
+        storage.perform { [weak self] store in
+            do {
+                let value = try action(store)
+                let library = try store.snippetLibrary()
+                DispatchQueue.main.async {
+                    guard let self, !self.stopped else { return }
+                    self.snippetLibrary = library
+                    self.status = ""
+                    self.popup?.reload()
+                    completion?(.success(value))
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self, !self.stopped else { return }
+                    if let completion { completion(.failure(error)) }
+                    else { self.status = error.localizedDescription; self.popup?.reload() }
+                }
+            }
+        }
+    }
+
+    func show() {
+        guard featureEnabled else { return }
+        if let popup, popup.window.isVisible, popup.ownsKeyWindow, popup.window.isOnActiveSpace { dismiss(returnFocus: true); return }
+        let app = NSWorkspace.shared.frontmostApplication
+        let pointer = NSEvent.mouseLocation
+        let screens = ClipScreen.connected
+        guard let anchor = ClipAnchor.resolve(caret: nil, selectionLength: nil, pointer: pointer, screens: screens) else { return }
+        let fallback = ClipInvocation(app: app, element: nil, range: nil, anchor: anchor, canTargetPaste: false)
+        let request = UUID()
+        generation = request
+        let present: @MainActor (ClipInvocation) -> Void = { [weak self] trigger in
+            guard let self, self.generation == request, self.featureEnabled, !self.stopped,
+                  app?.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+            self.show(invocation: trigger)
+        }
+        guard AXIsProcessTrusted() else { present(fallback); return }
+        // 辅助功能查询超时时也能打开面板，最先返回的结果决定本次会话和粘贴目标。
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120)) { present(fallback) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let trigger = ClipInvocation.capture(app: app, pointer: pointer, screens: screens) ?? fallback
+            DispatchQueue.main.async { present(trigger) }
+        }
+    }
+
+    func show(invocation trigger: ClipInvocation) {
+        generation = UUID()
+        popup?.endSession()
+        invocation = trigger
+        let panel = popup ?? idlePopup ?? ClipPopup(owner: self)
+        idlePopup = nil
+        popup = panel
+        refresh()
+        panel.present(at: trigger.anchor)
+    }
+
+    var destination: String { invocation?.app?.localizedName ?? "原应用" }
+    var canOfferPaste: Bool { directPaste && invocation?.canTargetPaste == true }
+    func rows(snippets: Bool, query: String, group: UUID? = nil, quickAccess: Bool = false) -> [ClipItem] {
+        let search = ClipSearchQuery(query)
+        guard snippets else { return search.results(in: history) }
+        let hidden = quickAccess ? Set(snippetLibrary.groups.filter { !$0.enabled }.map(\.id)) : []
+        return search.results(in: self.snippets.filter { item in
+            (group == nil || item.snippetGroupID == group) &&
+                (!quickAccess || (item.snippetEnabled && item.snippetGroupID.map(hidden.contains) != true))
+        })
+    }
+
+    func dismiss(returnFocus: Bool) {
+        let trigger = invocation
+        let panel = popup
+        panel?.endSession()
+        popup = nil
+        invocation = nil
+        generation = UUID()
+        idlePopup = nil
+        if let panel, featureEnabled, !stopped, suspended.isEmpty {
+            idlePopup = panel
+            let dismissed = generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard self?.generation == dismissed else { return }
+                self?.idlePopup = nil
+            }
+        }
+        if returnFocus { returnTo(trigger) }
+    }
+
+    private func returnTo(_ trigger: ClipInvocation?) {
+        guard let original = trigger?.app, !original.isTerminated else { return }
+        // 面板通常会自动归还焦点，仅在 Puar 仍处于最前方时重新激活原应用。
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+           original.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            _ = original.activate(options: [])
+        }
+    }
+
+    func accept(_ item: ClipItem, copyOnly: Bool = false) {
+        let trigger = invocation
+        let wantsPaste = !copyOnly && canOfferPaste
+        if !item.isImage {
+            if copyText(item.text) { finishAccept(trigger: trigger, wantsPaste: wantsPaste) }
+            return
+        }
+        let session = generation
+        Task {
+            guard generation == session, await copyToClipboard(item), generation == session else { return }
+            finishAccept(trigger: trigger, wantsPaste: wantsPaste)
+        }
+    }
+
+    private func finishAccept(trigger: ClipInvocation?, wantsPaste: Bool) {
+        let copiedChange = change
+        dismiss(returnFocus: true)
+        guard wantsPaste, let trigger, let app = trigger.app else { return }
+        let session = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
+            guard let self, self.generation == session, self.directPaste, self.pasteboard.changeCount == copiedChange,
+                  trigger.validPasteTarget(), let source = CGEventSource(stateID: .combinedSessionState),
+                  let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return }
+            // 仅向已核实的目标进程发送按键，避免切换应用时误粘贴。
+            down.flags = .maskCommand
+            up.flags = .maskCommand
+            down.postToPid(app.processIdentifier)
+            up.postToPid(app.processIdentifier)
+        }
+    }
+
+    func imageData(for item: ClipItem) async throws -> Data {
+        try await storage.imageData(for: item.id)
+    }
+
+    @discardableResult
+    func copyToClipboard(_ item: ClipItem) async -> Bool {
+        guard item.isImage else { return copyText(item.text) }
+        let request = UUID(), session = generation, counter = pasteboard.changeCount
+        copyRequest = request
+        let png = try? await imageData(for: item)
+        guard !stopped, request == copyRequest, session == generation, pasteboard.changeCount == counter else { return false }
+        guard let png, let source = CGImageSourceCreateWithData(png as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return finishWrite(false) }
+        return finishWrite(ImagePasteboard.write(image, png: png, to: pasteboard))
+    }
+
+    private func copyText(_ text: String) -> Bool {
+        copyRequest = UUID()
+        pasteboard.clearContents()
+        return finishWrite(pasteboard.setString(text, forType: .string))
+    }
+
+    private func finishWrite(_ written: Bool) -> Bool {
+        guard written else {
+            status = "未能写入剪贴板，请重试。"
+            popup?.reload()
+            return false
+        }
+        change = pasteboard.changeCount
+        return true
+    }
+
+    func transfer(_ item: ClipItem, todo: Bool) {
+        guard !item.isImage, let action = todo ? onTodo : onTranslate, let panel = popup, let anchor = invocation?.anchor else { return }
+        let session = generation
+        panel.hide()
+        action(item.text) { [weak self, weak panel] in
+            // 窗口发出关闭通知时仍持有焦点，等关闭完成后再将焦点交回面板。
+            DispatchQueue.main.async { [weak self, weak panel] in
+                guard let self, self.generation == session, let panel else { return }
+                panel.present(at: anchor)
+            }
+        }
+    }
+
+    func favorite(_ item: ClipItem) {
+        guard !item.isImage else { return }
+        let id = UUID()
+        let session = generation
+        mutate({ try _ = $0.saveSnippet(id: id, text: item.text, name: "", group: "常用") }) { [weak self] in
+            guard let self, self.generation == session else { return }
+            self.popup?.selectSnippet(id)
+        }
+    }
+
+    func showSettings() {
+        dismiss(returnFocus: false)
+        if let openPreferences { openPreferences(); return }
+        let window = settings ?? makeWindow("剪贴板设置", size: NSSize(width: 480, height: 475))
+        window.contentView = NSHostingView(rootView: ClipSettings(controller: self, hostWindow: { [weak window] in window }))
+        settings = window
+        refresh()
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    private func makeWindow(_ title: String, size: NSSize) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = title
+        window.minSize = size
+        window.isReleasedWhenClosed = false
+        window.center()
+        return window
+    }
+
+    func edit(_ item: ClipItem?, group: String = "常用") {
+        guard editor == nil else { editor?.makeKeyAndOrderFront(nil); return }
+        let panel = popup
+        let window = makeWindow(item == nil ? "新建片段" : "编辑片段", size: NSSize(width: 400, height: 280))
+        window.standardWindowButton(.closeButton)?.isEnabled = false
+        editor = window
+        let session = generation
+        let finish: () -> Void = { [weak self, weak panel] in
+            guard let self else { return }
+            self.editor?.orderOut(nil)
+            self.editor = nil
+            if session == self.generation, let anchor = self.invocation?.anchor { panel?.present(at: anchor) }
+        }
+        window.contentView = NSHostingView(rootView: ClipEditor(item: item, group: group, controller: self, cancel: finish) { [weak self] title, category, text in
+            let id = item?.id ?? UUID()
+            self?.mutate({ try _ = $0.saveSnippet(id: id, text: text, name: title, group: category) }) {
+                finish()
+                if self?.generation == session { panel?.selectSnippet(id) }
+            }
+        })
+        panel?.hide()
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func remove(_ item: ClipItem, from hostWindow: NSWindow? = nil) {
+        guard let window = hostWindow ?? popup?.window else { return }
+        confirm(title: "删除「\(item.group)」中的「\(item.title)」？", detail: "", button: "删除片段", window: window) { [weak self] in
+            self?.mutate { try $0.removeSnippet(item.id) }
+        }
+    }
+
+    func removeHistoryItem(_ item: ClipItem) {
+        let id = item.id
+        mutate { try $0.deleteHistory(id) }
+    }
+
+    func confirmClear(from window: NSWindow) {
+        let ids = history.map(\.id)
+        confirm(title: "清空 \(ids.count) 条历史记录？", detail: "已保存的片段会保留。", button: "清空历史", window: window) { [weak self] in
+            self?.mutate { try $0.clearHistory(recordIDs: ids) }
+        }
+    }
+    func confirmEnable(from window: NSWindow) {
+        confirm(title: "启用剪贴板历史？", detail: "文字和图片保存在本机，保留 \(days) 天。可排除指定应用，部分来源可能无法识别。", button: "启用历史", window: window) { [weak self] in
+            self?.setPreference(true, key: ClipPref.history)
+        }
+    }
+    private func confirm(title: String, detail: String, button: String, window: NSWindow, apply: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: button)
+        alert.buttons[0].keyEquivalent = "\r"
+        alert.buttons[1].keyEquivalent = ""
+        alert.beginSheetModal(for: window) { result in
+            if result == .alertSecondButtonReturn { apply() }
+        }
+    }
+    func shutdown() {
+        stopped = true
+        reconfigure()
+        dismiss(returnFocus: false)
+        for window in [editor, settings].compactMap({ $0 }) {
+            if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .abort) }
+            window.contentView = nil
+            window.close()
+        }
+        editor = nil
+        settings = nil
+        observations.removeAll()
+        storage.drain()
+    }
+}

@@ -1,0 +1,603 @@
+import AppKit
+import Carbon
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum CaptureTextCopy: Equatable {
+    case copied(Int), noText, recognitionFailed, pasteboardFailed
+
+    var count: Int {
+        if case .copied(let count) = self { return count }
+        return 0
+    }
+
+    var message: String {
+        switch self {
+        case .copied(let count): "已识别并复制 \(count) 字"
+        case .noText: "未识别到文字"
+        case .recognitionFailed: "文字识别失败，请重试"
+        case .pasteboardFailed: "未能写入剪贴板"
+        }
+    }
+
+    static func recognizedText(in image: CGImage) async -> String? {
+        try? await CaptureOCR.recognize(image).map(\.text).joined(separator: "\n")
+    }
+
+    @MainActor static func write(_ text: String?, to board: NSPasteboard) -> Self {
+        guard let text else { return .recognitionFailed }
+        guard !text.isEmpty else { return .noText }
+        board.clearContents()
+        return board.setString(text, forType: .string) ? .copied(text.count) : .pasteboardFailed
+    }
+}
+
+@MainActor
+private final class TextTranslationWindow: NSObject, NSWindowDelegate {
+    let window: NSWindow
+    let editor: TextTranslator
+    let initialText: String
+    var onClose: (() -> Void)?
+    init(text:String, notice:String, desktop: DesktopTranslation?, closeTitle:String, client: DeepSeekClient.Factory?, settings: @escaping () -> Void) {
+        editor = TextTranslator(text:text,notice:notice,client:client)
+        if let desktop { editor.loadOriginal(from: desktop) }
+        initialText = editor.input
+        window = NSWindow(contentRect:CGRect(x:0,y:0,width:525,height:435),
+                          styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+        super.init()
+        window.title = desktop == nil ? "文本翻译" : "截图翻译"
+        window.isReleasedWhenClosed = false; window.delegate = self
+        window.contentView = NSHostingView(rootView:TextTranslationView(editor:editor,model:editor.model,settings:settings,
+            closeTitle:closeTitle,close:{ [weak self] in self?.window.close() }))
+        window.center(); NSApp.activate(ignoringOtherApps:true); window.makeKeyAndOrderFront(nil)
+        if desktop == nil && editor.valid { editor.run() }
+    }
+    func windowWillClose(_ notification: Notification) { editor.model.stop(); onClose?() }
+}
+
+@MainActor
+final class CaptureController: NSObject {
+    private let translationClient: DeepSeekClient.Factory?
+    private let pasteboard: NSPasteboard
+    var didCopyImage: (() -> Void)?
+    private(set) lazy var selectionTranslation = SelectionTranslation(board: pasteboard, client: translationClient,
+        settings: { [weak self] in self?.showLanguages() })
+
+    init(translationClient: DeepSeekClient.Factory? = nil, pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+        self.translationClient = translationClient
+        pins = PinCollection(pasteboard: pasteboard)
+        super.init()
+        pins.didCopy = { [weak self] in self?.didCopyImage?() }
+        pins.showTextFeedback = { [weak self] result, rect in self?.showTextFeedback(result, at: rect) }
+    }
+
+    enum TransientTool { case capture, ocr, translation, recording }
+    private var transientTool: TransientTool?
+    var translationEnabled: () -> Bool = { true }
+    var recordingEnabled: () -> Bool = { false }
+    var recordSelection: ((NSScreen, CGRect, (() -> Void)?) -> Void)?
+    private var epoch = UUID()
+    private var task: Task<Void,Never>?
+    private var recognition: Task<Void, Never>?
+    private var panel: CapturePanel?
+    private var displaySelectors: [CapturePanel] = []
+    private var translationToolbar: CapturePanel?
+    private var desktop: DesktopTranslation?
+    private var pickerCompletion: ((NSScreen?, CGRect?) -> Void)?
+    private var textWindows = [UUID: TextTranslationWindow]()
+    private var workspaceEditor: TextTranslator?
+    var workspaceTranslation: TextTranslator {
+        if let workspaceEditor { return workspaceEditor }
+        let editor = TextTranslator(text: "", notice: "", client: translationClient)
+        workspaceEditor = editor
+        return editor
+    }
+    private var languageWindow: NSWindow?
+    private var languageClose: NSObjectProtocol?
+    let pins: PinCollection
+    var openPreferences: (() -> Void)?
+    var resumeWorkspaceTranslation: (() -> Void)?
+    private var observing = false
+    private var awaitingSettings = false
+    private var dismissedPermission = false
+    private var status: NSPanel?
+    private var statusExpiry: Task<Void,Never>?
+
+    private func startObserving() {
+        guard !observing else { return }
+        observing = true
+        let center = NotificationCenter.default
+        center.addObserver(self,selector:#selector(displayChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
+        center.addObserver(self,selector:#selector(returnedFromSettings),name:NSApplication.didBecomeActiveNotification,object:nil)
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self,selector:#selector(dismissTransient),name:NSWorkspace.willSleepNotification,object:nil)
+        workspace.addObserver(self,selector:#selector(dismissTransient),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
+        workspace.addObserver(self,selector:#selector(otherAppActivated(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
+    }
+    @objc private func otherAppActivated(_ note: Notification) {
+        // 在系统保存面板内编辑文件名时，独立的系统服务可能成为前台进程。
+        if let selector = panel?.contentView as? RegionSelector, selector.canvas != nil || selector.saving { return }
+        if panel?.attachedSheet != nil { return }
+        if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+           app.processIdentifier != ProcessInfo.processInfo.processIdentifier, (panel != nil || task != nil) { dismissTransient() }
+    }
+    @objc private func displayChanged() { dismissTransient(); pins.screenChanged() }
+    @objc private func returnedFromSettings() {
+        if awaitingSettings { awaitingSettings = false; dismissedPermission = !CGPreflightScreenCaptureAccess() }
+    }
+    @objc private func dismissTransient() {
+        transientTool = nil
+        epoch = UUID(); task?.cancel(); task = nil
+        recognition?.cancel(); recognition = nil
+        desktop?.cancel(); desktop = nil
+        if let toolbar = translationToolbar {
+            toolbar.parent?.removeChildWindow(toolbar)
+            toolbar.orderOut(nil); toolbar.contentView = nil; toolbar.close()
+            translationToolbar = nil
+        }
+        for selector in displaySelectors where selector !== panel {
+            selector.orderOut(nil); selector.contentView = nil; selector.close()
+        }
+        displaySelectors.removeAll()
+        panel?.onContentClick = nil
+        panel?.orderOut(nil); panel?.contentView = nil; panel?.escape = nil; panel?.close(); panel = nil
+        let callback = pickerCompletion; pickerCompletion = nil; callback?(nil,nil)
+    }
+    private func permission() -> Bool {
+        guard !CGPreflightScreenCaptureAccess() else { dismissedPermission = false; return true }
+        if !dismissedPermission, CGRequestScreenCaptureAccess() { return true }
+        dismissedPermission = true
+        let alert = NSAlert(); alert.messageText = "需要屏幕录制权限"
+        alert.informativeText = "Puar 用它截取你选择的画面。请在系统设置中允许 Puar 访问屏幕，然后重新框选。"
+        alert.addButton(withTitle:"打开系统设置"); alert.addButton(withTitle:"取消")
+        if alert.runModal() == .alertFirstButtonReturn,
+           let url = URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            awaitingSettings = true; NSWorkspace.shared.open(url)
+        }
+        return false
+    }
+    func startCapture(onCancel: (() -> Void)? = nil) { select(.capture, onCancel: onCancel) }
+    func startRegionOCR(onCancel: (() -> Void)? = nil) { select(.ocr, onCancel: onCancel) }
+    func startRegionTranslation(onCancel: (() -> Void)? = nil) { select(.translation, onCancel: onCancel) }
+    private func select(_ tool: TransientTool, onCancel: (() -> Void)?) {
+        startObserving(); dismissTransient()
+        dismissStatus()
+        guard let screen = Self.screenAtPointer, let id = screen.captureDisplayID, permission() else {
+            onCancel?()
+            return
+        }
+        transientTool = tool
+        let session = epoch, frame = screen.frame
+        task = Task {
+            do {
+                if tool == .capture {
+                    try await showDesktopSelectors(primary: screen, session: session, onCancel: onCancel)
+                    return
+                }
+                let image = try await ScreenSnapshot.take(id)
+                guard epoch == session, !Task.isCancelled,
+                      NSScreen.screens.contains(where:{ $0.captureDisplayID == id && $0.frame == frame }) else { return }
+                showSelector(on: screen, frame: frame, image: image, tool: tool, onCancel: onCancel)
+            } catch {
+                guard epoch == session, !Task.isCancelled else { return }
+                if !CGPreflightScreenCaptureAccess() { _ = permission() }
+                else { message("无法截取当前屏幕，请重新框选。") }
+                onCancel?()
+            }
+        }
+    }
+    private static var screenAtPointer: NSScreen? { NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main }
+
+    private func showDesktopSelectors(primary: NSScreen, session: UUID, onCancel: (() -> Void)?) async throws {
+        // 先取得所有显示器的底图，再展示任何一个面板，避免相邻屏幕捕获到选区界面。
+        let windows = CaptureWindowFrames.visible()
+        let screens = NSScreen.screens
+        let ids = screens.compactMap(\.captureDisplayID)
+        let images = await withTaskGroup(of: (CGDirectDisplayID, CGImage?).self) { group in
+            for id in ids {
+                group.addTask { (id, try? await ScreenSnapshot.take(id)) }
+            }
+            var result: [CGDirectDisplayID: CGImage] = [:]
+            for await (id, image) in group { result[id] = image }
+            return result
+        }
+        guard epoch == session, !Task.isCancelled else { return }
+        guard let primaryID = primary.captureDisplayID, images[primaryID] != nil else { throw CocoaError(.fileReadUnknown) }
+        let currentScreens = NSScreen.screens
+        guard screens.allSatisfy({ original in
+            currentScreens.contains { $0.captureDisplayID == original.captureDisplayID && $0.frame == original.frame }
+        }) else { return }
+        var primaryPanel: CapturePanel?
+        for screen in screens {
+            guard let id = screen.captureDisplayID, let image = images[id] else { continue }
+            let frames = CaptureWindowFrames.local(windows, on: CGDisplayBounds(id))
+            let owner = showSelector(on: screen, frame: screen.frame, image: image, tool: .capture,
+                                     windowFrames: frames, orderFront: false, onCancel: onCancel)
+            displaySelectors.append(owner)
+            if id == primaryID { primaryPanel = owner }
+        }
+        panel = primaryPanel
+        for other in displaySelectors where other !== panel { other.orderFrontRegardless() }
+        panel?.makeKeyAndOrderFront(nil)
+        (panel?.contentView as? RegionSelector)?.followPointer()
+    }
+
+    private func focusSelector(_ selector: RegionSelector) {
+        guard let owner = selector.window as? CapturePanel, owner !== panel, owner.isVisible,
+              displaySelectors.contains(where: { $0 === owner }) else { return }
+        panel = owner
+        owner.makeKeyAndOrderFront(nil)
+    }
+
+    /// 录制区域以 AppKit 全局坐标点返回，选区过程无需读取屏幕像素。
+    func chooseRecordingRegion(_ completion: @escaping (NSScreen?, CGRect?) -> Void) {
+        startObserving(); dismissTransient()
+        guard let screen = Self.screenAtPointer else { completion(nil,nil); return }
+        pickerCompletion = completion
+        showSelector(on: screen, frame: screen.frame, image: nil, tool: .recording)
+    }
+    func cancelRecordingRegion() {
+        if transientTool == .recording { dismissTransient() }
+    }
+    @discardableResult
+    func showSelector(on screen:NSScreen, frame display:CGRect, image:CGImage?, direct:Bool, onCancel: (() -> Void)? = nil) -> CapturePanel {
+        showSelector(on: screen, frame: display, image: image,
+                     tool: image == nil ? .recording : (direct ? .translation : .capture), onCancel: onCancel)
+    }
+
+    @discardableResult
+    func showSelector(on screen: NSScreen, frame display: CGRect, image: CGImage?, tool: TransientTool,
+                      windowFrames: [CGRect] = [], orderFront: Bool = true, onCancel: (() -> Void)? = nil) -> CapturePanel {
+        transientTool = tool
+        let size = image.map { CGSize(width:$0.width,height:$0.height) }
+        let selector = RegionSelector(frame:CGRect(origin:.zero,size:display.size),
+            backdrop:image.map { NSImage(cgImage:$0,size:display.size) },
+            scale:size.map { $0.width/display.width } ?? screen.backingScaleFactor, direct: tool != .capture,
+            windowFrames: windowFrames)
+        if tool == .capture {
+            selector.onPointerEntered = { [weak self, weak selector] in
+                if let selector { self?.focusSelector(selector) }
+            }
+            selector.onBeganSelecting = { [weak self, weak selector] in
+                guard let self, let selector else { return }
+                self.focusSelector(selector)
+                for other in self.displaySelectors where other !== selector.window { other.orderOut(nil) }
+            }
+            selector.onResetSelection = { [weak self, weak selector] in
+                guard let self, let selector else { return }
+                for other in self.displaySelectors where other !== selector.window { other.orderFrontRegardless() }
+            }
+        }
+        if tool == .ocr { selector.setAccessibilityLabel("截图取字，拖动框选后自动识别，按退出键取消") }
+        selector.translationEnabled = translationEnabled
+        selector.recordingEnabled = recordingEnabled
+        selector.colorPasteboard = pasteboard
+        selector.onCancel = { [weak self] in
+            self?.dismissTransient()
+            onCancel?()
+        }
+        selector.snapshotForSelection = { local in
+            guard let image, let size, let crop = image.cropping(to:
+                CaptureGeometry.pixelRect(local, displaySize: display.size, imageSize: size)) else { return nil }
+            return RegionSnapshot(image: crop, frame: local.offsetBy(dx: display.minX, dy: display.minY))
+        }
+        selector.onExtractedText = { [weak self, weak selector] text in
+            guard let self, let selector, self.panel?.contentView === selector else { return }
+            let result = CaptureTextCopy.write(text, to: self.pasteboard)
+            if case .copied = result {
+                self.didCopyImage?()
+                self.dismissTransient(); self.showTextFeedback(result, at: display)
+            } else { selector.showError("未能写入剪贴板，可以重试。") }
+        }
+        selector.onCopiedColor = { [weak self, weak selector] in
+            guard let self, let selector, self.panel?.contentView === selector else { return }
+            self.didCopyImage?()
+            self.dismissTransient()
+        }
+        selector.onSaved = { [weak self, weak selector] url in
+            guard let self, let selector, self.panel?.contentView === selector else { return }
+            self.dismissTransient()
+            self.toast("截图已保存", at: display, symbol: "checkmark.circle.fill", savedFile: url)
+        }
+        selector.onSelect = { [weak self, weak selector] local, action in
+            guard let self else { return }
+            let global = local.offsetBy(dx:display.minX,dy:display.minY)
+            if let callback = self.pickerCompletion {
+                self.pickerCompletion = nil; self.dismissTransient(); callback(screen,global); return
+            }
+            guard let selector, self.panel?.contentView === selector else { return }
+            if action == .record {
+                guard self.recordingEnabled(), let record = self.recordSelection else {
+                    selector.showError("当前无法开始录屏"); return
+                }
+                self.dismissTransient()
+                record(screen, global, onCancel)
+                return
+            }
+            guard let crop = selector.finalImage(in: local) else { selector.showError("无法读取该选区，请重新框选。"); return }
+            if action == .copy {
+                guard Self.copy(crop, to: self.pasteboard) else {
+                    selector.showError("未能写入剪贴板，可以再次点击完成。")
+                    return
+                }
+                self.didCopyImage?()
+                self.dismissTransient()
+                self.toast("已复制截图", at: global)
+                return
+            }
+            self.dismissTransient()
+            let snapshot = RegionSnapshot(image: crop, frame: global)
+            switch action {
+            case .pin: self.pins.add(snapshot)
+            case .none where tool == .ocr: self.recognizeRegion(snapshot)
+            case .translate,.none:
+                guard self.translationEnabled() else { return }
+                self.translateRegion(snapshot)
+            default: break
+            }
+        }
+        let selectionPanel = CapturePanel.overlay(frame:display,content:selector,orderFront:orderFront) { [weak selector] in selector?.escape() }
+        if orderFront { panel = selectionPanel }
+        selectionPanel.makeFirstResponder(selector)
+        return selectionPanel
+    }
+
+    private func recognizeRegion(_ snapshot: RegionSnapshot) {
+        transientTool = .ocr
+        recognition = Task { [weak self] in
+            let text = await CaptureTextCopy.recognizedText(in: snapshot.image)
+            guard !Task.isCancelled, let self else { return }
+            let result = CaptureTextCopy.write(text, to: pasteboard)
+            recognition = nil
+            transientTool = nil
+            if case .copied = result { didCopyImage?() }
+            showTextFeedback(result, at: snapshot.frame)
+        }
+    }
+    private func translateRegion(_ snapshot:RegionSnapshot) {
+        let session = DesktopTranslation(image: snapshot.image, client: translationClient)
+        session.retry()
+        presentTranslation(session, in: snapshot.frame)
+    }
+
+    @discardableResult
+    func presentTranslation(_ session: DesktopTranslation, in frame: CGRect, orderFront: Bool = true) -> CapturePanel {
+        transientTool = .translation
+        let close: () -> Void = { [weak self] in self?.dismissTransient() }
+        let document = TranslatedDocument(image: session.image)
+        let content = NSHostingView(rootView: TranslationOverlay(desktop: session, model: session.translation,
+                                                                document: document, close: close))
+        content.sizingOptions = []
+        desktop = session
+        // 窗口服务器将窗口原点取整到点，视图内保留 Retina 显示所需的半点偏移。
+        let outer = frame.integral
+        let container = NSView(frame: CGRect(origin: .zero, size: outer.size))
+        content.frame = frame.offsetBy(dx: -outer.minX, dy: -outer.minY)
+        container.addSubview(content)
+        let overlay = CapturePanel.overlay(frame:outer,content:container,orderFront:orderFront,escape:close)
+        overlay.title = "截图翻译"
+        overlay.onContentClick = { [weak self, weak document] point in
+            guard let self, let document else { return }
+            if let text = document.text(at: document.convert(point, from: nil)), !session.visibleBlocks.isEmpty {
+                session.copy(text, to: self.pasteboard)
+            } else { close() }
+        }
+        panel = overlay
+        if orderFront {
+            let controls = TranslationToolbar(desktop: session, model: session.translation, copyAll: { [weak self] in
+                guard let self else { return }
+                session.copy(session.visibleBlocks.map(\.text).joined(separator: "\n"), to: self.pasteboard)
+            }, edit: { [weak self] in
+                self?.dismissTransient()
+                self?.openText("", notice: "", desktop: session, onReturn: nil)
+            }, close: close)
+            let bar = NSHostingView(rootView: controls)
+            let screen = overlay.screen?.visibleFrame ?? frame
+            let barFrame = Self.translationToolbarFrame(size: bar.fittingSize, selection: frame, screen: screen)
+            let toolbar = CapturePanel.overlay(frame: barFrame, content: bar, orderFront: false, escape: close)
+            toolbar.title = "截图翻译工具栏"
+            toolbar.hasShadow = true
+            overlay.addChildWindow(toolbar, ordered: .above)
+            translationToolbar = toolbar
+        }
+        return overlay
+    }
+
+    static func translationToolbarFrame(size: CGSize, selection: CGRect, screen: CGRect) -> CGRect {
+        let safe = screen.insetBy(dx: 4, dy: 4)
+        let below = selection.minY - 6 - size.height
+        let y = below >= safe.minY || selection.maxY + 6 + size.height > safe.maxY ? below : selection.maxY + 6
+        return CaptureGeometry.inside(CGRect(x: selection.maxX - size.width, y: y, width: size.width, height: size.height), safe)
+    }
+    static func copy(_ image:CGImage, to pb: NSPasteboard = .general) -> Bool {
+        ImagePasteboard.write(image, to: pb)
+    }
+    func showPins() { startObserving(); pins.show() }
+    func showLanguages() {
+        if let openPreferences { openPreferences(); return }
+        if let languageWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            languageWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 510, height: 246),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = "翻译设置"; window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TranslationSettings(close: { [weak window] in window?.close() }))
+        languageWindow = window
+        languageClose = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let token = self.languageClose { NotificationCenter.default.removeObserver(token) }
+                self.languageClose = nil; self.languageWindow = nil
+            }
+        }
+        window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+    }
+    func translateClipboard(_ board: NSPasteboard = .general) {
+        let types = board.types ?? []
+        let sensitive = IsSecureEventInputEnabled() || types.contains { value in
+            let s = value.rawValue.lowercased()
+            return ["concealed","transient","password","autogenerated"].contains(where:{ s.contains($0) })
+        }
+        if sensitive { openText("",notice:"已跳过受保护的剪贴板内容。",onReturn:nil); return }
+        let text = board.string(forType:.string)
+        openText(text ?? "",notice:text == nil && !types.isEmpty ? "剪贴板中没有纯文本，可在原文框输入。" :
+                 ((text ?? "").isEmpty ? "输入或粘贴要翻译的文字。" : ""),onReturn:nil)
+    }
+    func translateText(_ text:String, onReturn:@escaping () -> Void) { openText(text,notice:"",onReturn:onReturn) }
+    private func openText(_ text:String,notice:String,desktop: DesktopTranslation? = nil,onReturn:(() -> Void)?) {
+        let id = UUID()
+        let w = TextTranslationWindow(text:text,notice:notice,desktop:desktop,closeTitle:onReturn == nil ? "关闭" : "返回剪贴板",
+                                      client: translationClient, settings: { [weak self] in self?.showLanguages() })
+        textWindows[id] = w
+        w.onClose = { [weak self] in self?.textWindows.removeValue(forKey: id); onReturn?() }
+    }
+    private func message(_ title:String) {
+        let alert = NSAlert(); alert.messageText = title; alert.addButton(withTitle:"好"); alert.runModal()
+    }
+    private func showTextFeedback(_ result: CaptureTextCopy, at rect: CGRect) {
+        toast(result.message, at: rect, symbol: result.count > 0 ? "checkmark" : "text.viewfinder")
+    }
+
+    private func dismissStatus() {
+        statusExpiry?.cancel(); statusExpiry = nil
+        status?.close(); status = nil
+    }
+
+    private func toast(_ text: String, at rect: CGRect, symbol: String? = nil, savedFile: URL? = nil) {
+        dismissStatus()
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) })
+                ?? NSScreen.screens.first(where: { $0.frame.intersects(rect) }) else { return }
+        let content = NSHostingView(rootView: Group {
+            if let savedFile {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(HandworkStyle.inkAccent)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(text).font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
+                        Text(verbatim: savedFile.lastPathComponent).font(HandworkStyle.caption)
+                            .foregroundStyle(HandworkStyle.textSecondary).lineLimit(1)
+                            .truncationMode(.middle).frame(maxWidth: 210, alignment: .leading)
+                    }
+                    Button("在访达中显示") { [weak self] in
+                        self?.dismissStatus()
+                        NSWorkspace.shared.activateFileViewerSelecting([savedFile])
+                    }
+                    .buttonStyle(HandworkSecondaryButtonStyle())
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(HandworkStyle.surface, in: HandworkStyle.shape(HandworkStyle.Radius.card))
+                .overlay {
+                    HandworkStyle.shape(HandworkStyle.Radius.card).strokeBorder(HandworkStyle.strokeStrong,
+                        lineWidth: HandworkStyle.hairline(screen.backingScaleFactor)).allowsHitTesting(false)
+                }
+            } else if let symbol {
+                Label(text, systemImage: symbol)
+                    .font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.inkAccent)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(HandworkStyle.softAccent, in: Capsule())
+                    .overlay { Capsule().strokeBorder(HandworkStyle.accent.opacity(0.30),
+                                                      lineWidth: HandworkStyle.hairline(screen.backingScaleFactor)) }
+            } else {
+                Text(text).padding(5).frame(width: 108, height: 28).background(.regularMaterial, in: Capsule())
+            }
+        }.fixedSize())
+        let size = content.fittingSize
+        let safe = screen.visibleFrame
+        let origin = symbol == nil ? CGPoint(x: rect.midX - size.width / 2, y: rect.minY - size.height - 8)
+            : CGPoint(x: safe.midX - size.width / 2, y: safe.maxY - size.height - 32)
+        let frame = CaptureGeometry.inside(CGRect(origin: origin, size: size), safe)
+        let notice = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        notice.isOpaque = false; notice.backgroundColor = .clear; notice.level = .floating
+        notice.ignoresMouseEvents = savedFile == nil
+        notice.isReleasedWhenClosed = false; notice.hidesOnDeactivate = false
+        notice.title = text; notice.isExcludedFromWindowsMenu = true
+        notice.setAccessibilityHelp(savedFile?.lastPathComponent)
+        notice.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        notice.contentView = content
+        notice.orderFrontRegardless(); status = notice
+        if symbol != nil {
+            let announcement = [text, savedFile?.lastPathComponent].compactMap { $0 }.joined(separator: "，")
+            NSAccessibility.post(element: notice, notification: .announcementRequested,
+                                 userInfo: [.announcement: announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+        statusExpiry = Task { [weak self, weak notice] in
+            let fade = symbol != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let duration = savedFile != nil ? 6500 : (symbol == nil ? 1000 : (fade ? 1400 : 1600))
+            do { try await Task.sleep(for: .milliseconds(duration)) }
+            catch { return }
+            guard let notice, self?.status === notice else { return }
+            if fade {
+                await NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.2
+                    notice.animator().alphaValue = 0
+                }
+            }
+            guard self?.status === notice else { return }
+            self?.dismissStatus()
+        }
+    }
+
+    func canLeaveEditors() -> Bool {
+        guard let selector = panel?.contentView as? RegionSelector else { return true }
+        guard !selector.saving else { return false }
+        selector.canvas?.finishText()
+        guard selector.canvas?.marks.isEmpty == false else { return true }
+        let alert = NSAlert()
+        alert.messageText = "放弃当前截图标注？"
+        alert.addButton(withTitle: "继续编辑")
+        alert.addButton(withTitle: "放弃标注")
+        alert.window.level = .screenSaver
+        guard alert.runModal() == .alertSecondButtonReturn else {
+            panel?.makeKeyAndOrderFront(nil); return false
+        }
+        return true
+    }
+    func canLeaveTranslationDrafts() -> Bool {
+        let draft = textWindows.values.first { !$0.editor.input.isEmpty && $0.editor.input != $0.initialText }
+        guard draft != nil || workspaceEditor?.input.isEmpty == false else { return true }
+        let alert = NSAlert()
+        alert.messageText = "放弃已修改的翻译原文？"
+        alert.addButton(withTitle: "继续编辑")
+        alert.addButton(withTitle: "放弃修改")
+        guard alert.runModal() != .alertSecondButtonReturn else { return true }
+        if let draft { draft.window.makeKeyAndOrderFront(nil) }
+        else { resumeWorkspaceTranslation?() }
+        return false
+    }
+
+    func requestCloseTranslationTools() -> Bool {
+        guard canLeaveTranslationDrafts() else { return false }
+        closeTranslationTools()
+        return true
+    }
+
+    private func closeTranslationTools() {
+        selectionTranslation.dismiss()
+        if transientTool == .translation { dismissTransient() }
+        workspaceEditor?.model.stop()
+        workspaceEditor = nil
+        for editor in textWindows.values { editor.onClose = nil; editor.window.close() }
+        textWindows.removeAll()
+        languageWindow?.close()
+    }
+
+    func closeCaptureTools() {
+        if transientTool == .capture || transientTool == .ocr { dismissTransient() }
+        dismissStatus()
+        pins.shutdown()
+    }
+
+    func shutdown() {
+        dismissTransient()
+        closeCaptureTools()
+        closeTranslationTools()
+        if observing {
+            NotificationCenter.default.removeObserver(self); NSWorkspace.shared.notificationCenter.removeObserver(self)
+            observing = false
+        }
+    }
+}

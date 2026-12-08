@@ -1,0 +1,230 @@
+import Foundation
+import SwiftUI
+
+enum AIProtocol: String, CaseIterable, Codable, Identifiable {
+    case chat = "OpenAI Chat", responses = "OpenAI Responses", anthropic = "Anthropic Messages"
+    var id: Self { self }
+    var resource: String {
+        switch self {
+        case .chat: "chat/completions"
+        case .responses: "responses"
+        case .anthropic: "messages"
+        }
+    }
+}
+
+struct AIProvider: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var format: AIProtocol
+    var baseURL: String
+    var model: String
+    var requiresKey = true
+
+    var endpoint: AIEndpoint {
+        get throws { try AIEndpoint(baseURL: baseURL, model: model) }
+    }
+
+    static let legacyID = UUID(uuidString: "291738EA-2808-4B48-A8B8-A29E07847A92")!
+    static func legacy(from defaults: UserDefaults = .standard) -> Self {
+        AIProvider(id: legacyID, name: "DeepSeek", format: .chat, baseURL: defaults.string(forKey: "translation.baseURL") ?? ProcessInfo.processInfo.environment["PUAR_AI_BASE_URL"] ?? AIEndpoint.preset,
+                   model: defaults.string(forKey: "translation.model") ?? AIEndpoint.defaultModel)
+    }
+    func key(for endpoint: AIEndpoint,
+             lookup: (AIEndpoint, UUID?) throws -> String? = AIServiceKeychain.savedKey,
+             legacyLookup: (AIEndpoint) throws -> String = AIServiceKeychain.apiKey) throws -> String {
+        if !requiresKey { return "" }
+        if let value = try lookup(endpoint, id) { return value }
+        if usesLegacyKey(endpoint) { return try legacyLookup(endpoint) }
+        throw AIServiceError.missingKey
+    }
+    func usesLegacyKey(_ endpoint: AIEndpoint) -> Bool {
+        id == Self.legacyID && (try? Self.legacy().endpoint.base) == endpoint.base
+    }
+}
+
+enum TranslationRouting: String, Codable, CaseIterable {
+    case fallback = "依次尝试", compare = "同时对照"
+}
+
+struct AIConfiguration: Codable {
+    var providers: [AIProvider]
+    var translationServices: Set<UUID>
+    var translationRouting: TranslationRouting = .fallback
+    static let key = "ai.services.v1"
+    static func load(from defaults: UserDefaults) -> Self {
+        if let data = defaults.data(forKey: key), let state = try? JSONDecoder().decode(Self.self, from: data) { return state }
+        let initial = AIProvider.legacy(from: defaults)
+        return Self(providers: [initial], translationServices: [initial.id])
+    }
+    var translationQueue: [AIProvider] { providers.filter { translationServices.contains($0.id) } }
+}
+
+@MainActor
+final class AIServiceStore: ObservableObject {
+    static let shared = AIServiceStore()
+    private let defaults: UserDefaults
+    @Published var configuration: AIConfiguration {
+        didSet {
+            if let data = try? JSONEncoder().encode(configuration) { defaults.set(data, forKey: AIConfiguration.key) }
+        }
+    }
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        configuration = AIConfiguration.load(from: defaults)
+    }
+
+    func save(_ provider: AIProvider) {
+        if let index = configuration.providers.firstIndex(where: { $0.id == provider.id }) {
+            configuration.providers[index] = provider
+        } else {
+            var next = configuration
+            if next.providers.isEmpty { next.translationServices.insert(provider.id) }
+            next.providers.append(provider)
+            configuration = next
+        }
+    }
+    func remove(_ provider: AIProvider) throws {
+        try AIServiceKeychain.removeKeys(for: provider.id)
+        if provider.id == AIProvider.legacyID, let endpoint = try? AIProvider.legacy().endpoint {
+            try AIServiceKeychain.set("", for: endpoint)
+        }
+        var next = configuration
+        next.providers.removeAll { $0.id == provider.id }
+        next.translationServices.remove(provider.id)
+        configuration = next
+    }
+    func move(_ provider: AIProvider, by delta: Int) {
+        guard let index = configuration.providers.firstIndex(where: { $0.id == provider.id }),
+              configuration.providers.indices.contains(index + delta) else { return }
+        configuration.providers.swapAt(index, index + delta)
+    }
+}
+
+// 各功能可复用同一故障切换队列；用户取消后不再请求备选服务。
+enum AIServiceRouter {
+    static func firstAvailable<Value>(in queue: [AIProvider], operation: (AIProvider) async throws -> Value)
+        async throws -> (provider: AIProvider, value: Value) {
+        var errors = [String]()
+        for provider in queue {
+            try Task.checkCancellation()
+            do {
+                let value = try await operation(provider)
+                try Task.checkCancellation()
+                return (provider, value)
+            }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                try Task.checkCancellation()
+                if (error as? URLError)?.code == .cancelled { throw CancellationError() }
+                if queue.count == 1 { throw error }
+                errors.append(provider.name + " · " + error.localizedDescription)
+            }
+        }
+        throw AIServiceError.routeFailure(errors.isEmpty ? "没有可用的 AI 服务。" : errors.joined(separator: "\n"))
+    }
+}
+
+struct AIServiceClient {
+    typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
+    let endpoint: AIEndpoint
+    let format: AIProtocol
+    let key: String
+    let send: Transport
+
+    init(endpoint: AIEndpoint, format: AIProtocol, key: String, send: Transport? = nil) {
+        self.endpoint = endpoint
+        self.format = format
+        self.key = key
+        self.send = send ?? { try await Self.session.data(for: $0) }
+    }
+    init(provider: AIProvider, key: String? = nil) throws {
+        let endpoint = try provider.endpoint
+        try self.init(endpoint: endpoint, format: provider.format, key: key ?? provider.key(for: endpoint))
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 120
+        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }()
+
+    func complete(system: String, input: String, timeout: TimeInterval = 35) async throws -> String {
+        let base = endpoint.base
+        let url = base.path.hasSuffix("/" + format.resource) ? base : base.appendingPathComponent(format.resource)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = ["model": endpoint.model]
+        switch format {
+        case .chat:
+            body["messages"] = [["role": "system", "content": system], ["role": "user", "content": input]]
+        case .responses:
+            body["instructions"] = system
+            body["input"] = input
+            body["store"] = false
+        case .anthropic:
+            body["system"] = system
+            body["messages"] = [["role": "user", "content": input]]
+            body["max_tokens"] = 4096
+            request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        }
+        if !key.isEmpty {
+            if format == .anthropic { request.setValue(key, forHTTPHeaderField: "x-api-key") }
+            else { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        try Task.checkCancellation()
+        let data: Data, response: URLResponse
+        do { (data, response) = try await send(request) }
+        catch let error as URLError {
+            switch error.code {
+            case .cancelled: throw CancellationError()
+            case .timedOut: throw AIServiceError.timedOut
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid: throw AIServiceError.insecureConnection
+            default: throw AIServiceError.unreachable
+            }
+        }
+        try Task.checkCancellation()
+        guard let response = response as? HTTPURLResponse else { throw AIServiceError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else { throw AIServiceError.http(response.statusCode) }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw AIServiceError.invalidResponse
+        }
+        let text: String?
+        switch format {
+        case .chat:
+            let choice = (json["choices"] as? [[String: Any]])?.first
+            if choice?["finish_reason"] as? String == "length" { throw AIServiceError.incomplete }
+            let message = choice?["message"] as? [String: Any]
+            if let string = message?["content"] as? String { text = string }
+            else {
+                text = (message?["content"] as? [[String: Any]])?.filter { $0["type"] as? String == "text" }
+                    .compactMap { $0["text"] as? String }.joined()
+            }
+        case .responses:
+            if json["status"] as? String == "incomplete" { throw AIServiceError.incomplete }
+            guard json["status"] as? String == "completed" else { throw AIServiceError.invalidResponse }
+            text = (json["output"] as? [[String: Any]])?.filter { $0["type"] as? String == "message" }
+                .flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
+                .filter { $0["type"] as? String == "output_text" }.compactMap { $0["text"] as? String }.joined()
+        case .anthropic:
+            if json["stop_reason"] as? String == "max_tokens" { throw AIServiceError.incomplete }
+            text = (json["content"] as? [[String: Any]])?.filter { $0["type"] as? String == "text" }
+                .compactMap { $0["text"] as? String }.joined()
+        }
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            throw AIServiceError.invalidResponse
+        }
+        return text
+    }
+}

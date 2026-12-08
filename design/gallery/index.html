@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>Puar · 离线设计图册</title><link rel="stylesheet" href="gallery.css"><script defer src="states.js"></script><script defer src="gallery.js"></script></head>
+<body><a class="skip" href="#main">跳到主内容</a><header class="top"><div class="brand"><img src="../../Resources/AppIcon.png" width="38" height="38" alt=""><div><b>Puar</b><span>macOS 设计图册</span></div></div><a class="stamp" id="review" href="../review/index.html">审校记录</a></header>
+<div class="shell"><aside><div class="navLabel">界面目录</div><nav id="navigation" aria-label="界面目录"></nav><p class="navNote">图片内没有交互。<br>原生功能须待编码后验证。</p></aside>
+<main id="main"><div class="meta" id="category"></div><h1 id="title"></h1><p class="intro" id="intro"></p><nav class="states" id="states" aria-label="界面状态"></nav>
+<figure class="plate" id="plate" aria-labelledby="stateName" tabindex="-1"><button type="button" class="preview" id="preview" aria-label="放大当前状态图"><img id="art" alt=""></button>
+<button type="button" class="imageRetry" id="artRetry" hidden></button>
+<figcaption><div><div class="meta" id="index"></div><h2 id="stateName"></h2><p id="caption"></p></div><div class="figActions"><button type="button" id="appearance">深色外观</button><button type="button" id="zoom">放大查看</button></div></figcaption></figure>
+<nav id="reviewPath" class="reviewPath" aria-labelledby="pathLabel" hidden><strong id="pathLabel">评审导航</strong><div id="pathLinks"></div></nav>
+<section class="reference" aria-label="生图原稿"><details><summary id="refSummary">查看 ImageGen 生图原稿</summary><p>原稿是本组的视觉探索。上方是校对后可按控件落地的规范静态稿。若原稿中的快捷键、名称或平台细节不一致，以规范稿和说明为准。</p><div id="refs"></div></details></section>
+<footer><button type="button" id="prev">上一个状态</button><p id="counter" role="status" aria-live="polite"></p><button type="button" id="next">下一个状态</button></footer></main></div>
+<dialog id="viewer" aria-labelledby="viewerTitle"><div class="viewerBar"><strong id="viewerTitle">设计图放大</strong><div><button type="button" id="scale">原始尺寸</button><button type="button" id="close">关闭</button></div></div>
+<div id="viewerBody"><img id="enlarged" alt=""><button type="button" class="imageRetry" id="viewerRetry" hidden></button></div></dialog></body></html>

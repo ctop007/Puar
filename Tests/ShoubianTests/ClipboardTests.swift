@@ -1,0 +1,252 @@
+import XCTest
+import AppKit
+import ApplicationServices
+@testable import Shoubian
+
+final class ClipboardTests: XCTestCase {
+    private let main = ClipScreen(frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+                                  visible: CGRect(x: 0, y: 32, width: 1512, height: 915),
+                                  quartz: CGRect(x: 0, y: 0, width: 1512, height: 982))
+    private let left = ClipScreen(frame: CGRect(x: -1920, y: -100, width: 1920, height: 1080),
+                                  visible: CGRect(x: -1912, y: -96, width: 1912, height: 1048),
+                                  quartz: CGRect(x: -1920, y: 2, width: 1920, height: 1080))
+    private let above = ClipScreen(frame: CGRect(x: 96, y: 982, width: 1280, height: 800),
+                                   visible: CGRect(x: 96, y: 982, width: 1280, height: 775),
+                                   quartz: CGRect(x: 96, y: -800, width: 1280, height: 800))
+
+    func testDistantPointerDoesNotWinAgainstTheAXInsertionPoint() throws {
+        let pointer = CGPoint(x: 1300, y: 100)
+        let range = CGRect(x: -1680, y: 250, width: 0, height: 18)
+        let chosen = try XCTUnwrap(ClipAnchor.resolve(caret: range, selectionLength: 0, pointer: pointer, screens: [main, left]))
+        XCTAssertTrue(chosen.atCaret)
+        XCTAssertEqual(chosen.screen.frame, left.frame)
+        XCTAssertEqual(chosen.rect, CGRect(x: -1680, y: 714, width: 0, height: 18))
+        let frame = chosen.panelFrame(height: 320)
+        XCTAssertEqual(frame.maxY, chosen.rect.minY - 5)
+        XCTAssertLessThan(abs(frame.minX - range.minX), 20)
+        XCTAssertFalse(frame.contains(pointer))
+        let moved = try XCTUnwrap(ClipAnchor.resolve(caret: range, selectionLength: 0, pointer: CGPoint(x: 100, y: 840), screens: [main, left]))
+        XCTAssertEqual(frame, moved.panelFrame(height: 320))
+    }
+
+    func testFallbackUsesPointerScreenForMissingSelectionLargeSelectionOrInvalidBounds() throws {
+        let pointer = CGPoint(x: 170, y: 1380)
+        let cases: [(CGRect?, Int?)] = [(nil, nil), (CGRect(x: 12, y: 45, width: 3, height: 16), 18),
+            (CGRect(x: 12, y: 40, width: 180, height: 80), 0), (.zero, 0),
+            (CGRect(x: 9999, y: 9999, width: 1, height: 22), 0), (CGRect(x: 30, y: 0, width: 1, height: 10), 0)]
+        for (rect, n) in cases {
+            let anchor = try XCTUnwrap(ClipAnchor.resolve(caret: rect, selectionLength: n, pointer: pointer, screens: [main, left, above]))
+            XCTAssertFalse(anchor.atCaret)
+            XCTAssertEqual(anchor.rect.origin, pointer)
+            XCTAssertEqual(anchor.screen.frame, above.frame)
+            XCTAssertTrue(above.visible.contains(anchor.panelFrame(height: 300)))
+        }
+    }
+
+    func testCorrectsOnlyTheExplicitlyCorroboratedOneLineOffset() {
+        let raw = CGRect(x: 284, y: 300, width: 0, height: 18)
+        XCTAssertEqual(ClipAX.corroboratedCaret(raw, glyph: CGRect(x: 274, y: 318, width: 10, height: 18)),
+                       CGRect(x: 284, y: 318, width: 0, height: 18))
+        XCTAssertEqual(ClipAX.corroboratedCaret(raw, glyph: CGRect(x: 284, y: 300, width: 9, height: 18)), raw)
+        XCTAssertNil(ClipAX.corroboratedCaret(raw, glyph: CGRect(x: 104, y: 318, width: 10, height: 18)))
+        XCTAssertNil(ClipAX.corroboratedCaret(raw, glyph: CGRect(x: 284, y: 336, width: 9, height: 18)))
+        XCTAssertNil(ClipAX.corroboratedCaret(raw, glyph: CGRect(x: 284, y: 318, width: 0, height: 18)))
+    }
+
+    func testRightBottomFlipsAboveAndClampsToSameScreen() throws {
+        let caret = CGRect(x: 1508, y: 914, width: 1, height: 20)
+        let anchor = try XCTUnwrap(ClipAnchor.resolve(caret: caret, selectionLength: 0, pointer: .zero, screens: [main]))
+        let frame = anchor.panelFrame(height: 325)
+        XCTAssertTrue(anchor.atCaret)
+        XCTAssertGreaterThan(frame.minY, anchor.rect.maxY)
+        XCTAssertEqual(frame.maxX, main.visible.maxX - 4)
+        XCTAssertTrue(main.visible.contains(frame))
+    }
+
+    func testAboveMainScreenAndMixedCoordinateScaleWithSmallAvailableSpace() throws {
+        // This deliberately supplies non-unity Quartz/AppKit extents to catch pixel/point multiplication.
+        let display = ClipScreen(frame: above.frame, visible: above.visible,
+                                 quartz: CGRect(x: 192, y: -1600, width: 2560, height: 1600))
+        let anchor = try XCTUnwrap(ClipAnchor.resolve(caret: CGRect(x: 392, y: -800, width: 0, height: 36),
+            selectionLength: 0, pointer: CGPoint(x: 32, y: 32), screens: [main, display]))
+        XCTAssertEqual(anchor.rect, CGRect(x: 196, y: 1364, width: 0, height: 18))
+        let frame = anchor.panelFrame(height: 800)
+        XCTAssertTrue(display.visible.contains(frame))
+        XCTAssertLessThan(frame.height, 800)
+        XCTAssertFalse(frame.intersects(anchor.rect))
+    }
+
+    func testCapturePolicySkipsSensitiveMarkersAndExcludedSourcesBeforeTextRead() {
+        let excludes: Set<String> = ["test.password-manager"]
+        for marker in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType"] {
+            XCTAssertFalse(ClipCapturePolicy.permits(types: ["public.utf8-plain-text", marker], reportedSource: nil, frontApp: nil, exclusions: excludes, secureInput: false))
+        }
+        XCTAssertFalse(ClipCapturePolicy.permits(types: [], reportedSource: nil, frontApp: nil, exclusions: [], secureInput: true))
+        XCTAssertFalse(ClipCapturePolicy.permits(types: [], reportedSource: "Test.Password-Manager", frontApp: "sample", exclusions: excludes, secureInput: false))
+        XCTAssertFalse(ClipCapturePolicy.permits(types: [], reportedSource: "sample", frontApp: "Test.Password-Manager", exclusions: excludes, secureInput: false))
+        XCTAssertTrue(ClipCapturePolicy.permits(types: ["public.utf8-plain-text"], reportedSource: nil, frontApp: "sample", exclusions: excludes, secureInput: false))
+    }
+
+    func testEditingExclusionsKeepsBuiltInPasswordManagersProtected() {
+        let stored = "com.apple.Passwords, com.Example.Private\nCOM.EXAMPLE.PRIVATE com.bitwarden.desktop"
+        let custom = ClipCapturePolicy.customExclusions(in: stored)
+        XCTAssertEqual(custom, ["com.Example.Private"])
+        let exclusions = Set(custom.map { $0.lowercased() })
+        for id in ["com.apple.Passwords", "com.1password.1password", "com.bitwarden.desktop", "com.Example.Private"] {
+            XCTAssertFalse(ClipCapturePolicy.permits(types: [], reportedSource: id, frontApp: "example.editor", exclusions: exclusions, secureInput: false))
+            XCTAssertFalse(ClipCapturePolicy.permits(types: [], reportedSource: nil, frontApp: id, exclusions: exclusions, secureInput: false))
+        }
+        XCTAssertFalse(ClipCapturePolicy.permits(types: [], reportedSource: "com.apple.Passwords", frontApp: nil, exclusions: [], secureInput: false))
+        XCTAssertTrue(ClipCapturePolicy.permits(types: [], reportedSource: nil, frontApp: "example.editor", exclusions: exclusions, secureInput: false))
+    }
+
+    @MainActor
+    func testResetTurnsOffCaptureWithoutShorteningRetentionOrDiscardingExclusions() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = directory.appendingPathComponent("clipboard.sqlite")
+        let domain = "shoubian.synthetic.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        defaults.set(30, forKey: ClipPref.days)
+        defaults.set(500, forKey: ClipPref.limit)
+        defaults.set("example.private", forKey: ClipPref.excluded)
+        for key in [ClipPref.history, ClipPref.paste, ClipPref.paused] { defaults.set(true, forKey: key) }
+        let store = ClipRepository(url: url)
+        try store.record("九天前的记录", source: "合成来源", now: Date().addingTimeInterval(-9 * 86400), days: 30, limit: 500)
+        let controller = ClipboardController(defaults: defaults, pasteboard: board, database: url)
+        defer { controller.shutdown() }
+        controller.resetInteractionPreferences()
+        XCTAssertFalse(controller.historyEnabled)
+        XCTAssertFalse(controller.directPaste)
+        XCTAssertFalse(controller.paused)
+        XCTAssertEqual(controller.days, 30)
+        XCTAssertEqual(controller.limit, 500)
+        XCTAssertEqual(controller.customExclusions, ["example.private"])
+        try store.prune(days: controller.days, limit: controller.limit, now: Date())
+        XCTAssertEqual(try store.items(snippets: false).map(\.text), ["九天前的记录"])
+    }
+
+    func testLazyDatabaseLimitsExpiryScopedClearAndEditedSnippetSurviveReopen() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = directory.appendingPathComponent("clipboard.sqlite")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let start = Date(timeIntervalSince1970: 2_000_000_000)
+        let fixture = (1...9).map { "合成第\($0)行" }.joined(separator: "\n")
+        let store = ClipRepository(url: url)
+        XCTAssertEqual(try store.items(snippets: false), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try store.record(String(repeating: "a", count: 65537), source: "", now: start, days: 7, limit: 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try store.record(fixture, source: "合成样本", now: start, days: 7, limit: 2)
+        let first = try XCTUnwrap(store.items(snippets: false).first)
+        try store.record(fixture, source: "新来源", now: start.addingTimeInterval(1), days: 7, limit: 2)
+        let fresh = try store.items(snippets: false)
+        XCTAssertEqual(fresh.map(\.id), [first.id])
+        XCTAssertEqual(fresh.first?.source, "新来源")
+        let snippet = try store.saveSnippet(text: first.text, name: "九行", group: "甲")
+        try store.record("第二条", source: "", now: start.addingTimeInterval(2), days: 7, limit: 2)
+        try store.record("第三条", source: "", now: start.addingTimeInterval(3), days: 7, limit: 2)
+        XCTAssertEqual(try store.items(snippets: false).map(\.text), ["第三条", "第二条"])
+        try store.prune(days: 7, limit: 2, now: start.addingTimeInterval(8 * 86400))
+        XCTAssertTrue(try store.items(snippets: false).isEmpty)
+        try store.saveSnippet(id: snippet, text: fixture, name: "已编辑", group: "乙")
+        try store.record("合成\u{0000}文本", source: "", now: start, days: 7, limit: 2)
+        XCTAssertEqual(try store.items(snippets: false).first?.text, "合成\u{0000}文本")
+        try store.clearHistory()
+        let reopened = ClipRepository(url: url)
+        let kept = try XCTUnwrap(reopened.items(snippets: true).first)
+        XCTAssertEqual(kept.text, fixture)
+        XCTAssertEqual(kept.name, "已编辑")
+        XCTAssertEqual(kept.group, "乙")
+        XCTAssertTrue(kept.matches("第8行"))
+        XCTAssertEqual(kept.id, snippet)
+        try reopened.removeSnippet(snippet)
+        XCTAssertTrue(try reopened.items(snippets: true).isEmpty)
+    }
+
+    func testRowPreviewUsesTextBeyondTheTitle() {
+        func item(_ text: String, name: String = "") -> ClipItem {
+            ClipItem(id: UUID(), text: text, source: "", date: Date(), name: name, group: "")
+        }
+        XCTAssertEqual(item("会议链接").title, "会议链接")
+        XCTAssertTrue(item("会议链接\n").preview.isEmpty)
+        XCTAssertTrue(item(String(repeating: "a", count: 250)).preview.isEmpty)
+        XCTAssertEqual(item("周五评审\r\n\r\n时间待定\n带上清单").preview, "时间待定 带上清单")
+        XCTAssertEqual(item("第一行\n第二行", name: "发布说明").preview, "第一行 第二行")
+        XCTAssertEqual(item("林舟", name: "邮件签名").preview, "林舟")
+        XCTAssertEqual(item("林舟\n产品组", name: "林舟").preview, "产品组")
+    }
+
+    func testSearchCombinesContentWithSourceOrSnippetGroup() {
+        let clip = ClipItem(id: UUID(), text: "春季封面 校样", source: "Figma", date: Date(),
+                            name: "印刷用稿", group: "Café")
+        XCTAssertTrue(clip.matches(" figma   校样 "))
+        XCTAssertTrue(clip.matches("cafe 印刷"))
+        XCTAssertTrue(clip.matches("  \n"))
+        XCTAssertFalse(clip.matches("figma 缺失词"))
+    }
+
+    func testSearchRanksLiteralPhrasesAndPreservesSpacesWithinEachField() {
+        func clip(_ text: String, source: String = "") -> ClipItem {
+            ClipItem(id: UUID(), text: text, source: source, date: Date(), name: "", group: "")
+        }
+        let joined = clip("发布周报", source: "Figma")
+        let across = clip("周报第一版", source: "发布")
+        let literal = clip("发布 周报", source: "Figma")
+        let anotherLiteral = clip("下班前发布 周报")
+        let history = [joined, across, literal, anotherLiteral]
+        XCTAssertEqual(ClipSearchQuery("发布 周报").results(in: history), [literal, anotherLiteral, across])
+        XCTAssertEqual(ClipSearchQuery("Figma 发布 周报").results(in: history), [literal])
+        XCTAssertEqual(ClipSearchQuery("发布 周报   Figma").results(in: history), [literal])
+    }
+
+    func testStorageQueueSerializesConcurrentWritersAndDrainsBeforeShutdown() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("clipboard.sqlite")
+        let storage = ClipStorageQueue(url: url)
+        DispatchQueue.concurrentPerform(iterations: 35) { index in
+            storage.perform { repository in
+                do { _ = try repository.saveSnippet(text: "合成片段 \(index)", name: "", group: "并发样本") }
+                catch { XCTFail("串行数据库写入失败") }
+            }
+        }
+        storage.drain()
+        let reopened = ClipRepository(url: url)
+        XCTAssertEqual(Set(try reopened.items(snippets: true).map(\.text)), Set((0..<35).map { "合成片段 \($0)" }))
+    }
+
+    func testConfirmationClearsOnlyThePresentedHistoryRecords() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ClipRepository(url: folder.appendingPathComponent("clipboard.sqlite"))
+        let now = Date()
+        try store.record("弹出确认时显示", source: "", now: now, days: 7, limit: 200)
+        let shownIDs = try store.items(snippets: false).map(\.id)
+        try store.record("确认期间新复制", source: "", now: now.addingTimeInterval(1), days: 7, limit: 200)
+        try store.clearHistory(recordIDs: shownIDs)
+        XCTAssertEqual(try store.items(snippets: false).map(\.text), ["确认期间新复制"])
+    }
+
+    func testReportTestHostPermissionsWithoutPrompting() {
+        print("Clipboard XCTest host. AX trusted=\(AXIsProcessTrusted()), event posting=\(CGPreflightPostEventAccess())")
+    }
+    
+    func testDefaultSettingsKeepHistoryAndDirectPasteIndependent() {
+        let domain = "shoubian.synthetic.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        ClipPref.register(defaults)
+        XCTAssertFalse(defaults.bool(forKey: ClipPref.history))
+        XCTAssertFalse(defaults.bool(forKey: ClipPref.paste))
+        XCTAssertEqual(defaults.integer(forKey: ClipPref.days), 7)
+        XCTAssertEqual(defaults.integer(forKey: ClipPref.limit), 200)
+        defaults.set(true, forKey: ClipPref.history)
+        XCTAssertFalse(defaults.bool(forKey: ClipPref.paste))
+    }
+}

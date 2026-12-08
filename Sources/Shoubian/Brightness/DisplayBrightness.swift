@@ -1,0 +1,249 @@
+import AppKit
+import Combine
+
+@MainActor
+final class BrightnessRow: ObservableObject, Identifiable {
+    private static let softwareCutoff = 0.20
+    private static let maximumShadeOpacity = 0.99
+
+    let id: CGDirectDisplayID
+    let uuid: String?
+    let allowsSoftwareDimming: Bool
+    @Published var name: String
+    @Published private(set) var value = 1.0
+    @Published private(set) var mode = Mode.loading
+    @Published private(set) var failed = false
+
+    enum Mode { case loading, hardware, software, unavailable }
+    var adjustmentRange: ClosedRange<Double>? {
+        switch mode {
+        case .hardware, .software: 0...1
+        case .loading, .unavailable: nil
+        }
+    }
+    private let extendsHardwareRange: Bool
+    private var control: BrightnessHardware.Control?
+    private var shade: NSWindow?
+    private let softwareFrame: @MainActor (CGDirectDisplayID) -> CGRect?
+    private var pending: Double?
+    private var write: (id: UUID, work: DispatchWorkItem)?
+    private var confirmedHardwareBrightness = 1.0
+    private var hardwareAtMinimum = false
+    private(set) var revision = 0
+
+    init(id: CGDirectDisplayID, uuid: String?, name: String, isExternal: Bool = false, allowsSoftwareDimming: Bool = true,
+         softwareFrame: @escaping @MainActor (CGDirectDisplayID) -> CGRect? = { id in
+             guard CGDisplayIsInMirrorSet(id) == 0 else { return nil }
+             return NSScreen.screens.first { $0.captureDisplayID == id }?.frame
+         }) {
+        self.id = id
+        self.uuid = uuid
+        self.name = name
+        self.allowsSoftwareDimming = allowsSoftwareDimming
+        self.extendsHardwareRange = isExternal && allowsSoftwareDimming
+        self.softwareFrame = softwareFrame
+    }
+
+    func configure(_ hardware: (BrightnessHardware.Control, Double)?) {
+        guard write == nil else { return }
+        failed = false
+        if let (control, fraction) = hardware {
+            self.control = control
+            hardwareAtMinimum = extendsHardwareRange
+                && (fraction == 0 || (hardwareAtMinimum && fraction == confirmedHardwareBrightness))
+            confirmedHardwareBrightness = fraction
+            mode = .hardware
+            if extendsHardwareRange, let softwareBrightness {
+                value = Self.softwareCutoff * softwareBrightness
+            } else {
+                removeShade()
+                value = sliderValue(forHardware: hardwareAtMinimum ? 0 : fraction)
+            }
+        } else {
+            control = nil
+            hardwareAtMinimum = false
+            mode = allowsSoftwareDimming ? .software : .unavailable
+            value = softwareBrightness ?? 1
+        }
+    }
+
+    func set(_ fraction: Double) {
+        guard fraction.isFinite else { return }
+        let target = min(1, max(0, fraction))
+        switch mode {
+        case .hardware:
+            if extendsHardwareRange && !setShade(target / Self.softwareCutoff) { return }
+            revision += 1
+            failed = false
+            value = target
+            pending = target
+            flush()
+        case .software:
+            guard setShade(target) else { return }
+            revision += 1
+            value = target
+        case .loading, .unavailable: break
+        }
+    }
+
+    private var softwareBrightness: Double? {
+        shade.map { 1 - $0.alphaValue / Self.maximumShadeOpacity }
+    }
+
+    private func setShade(_ fraction: Double) -> Bool {
+        if fraction >= 1 { removeShade(); return true }
+        guard let frame = softwareFrame(id) else { return false }
+        let window: NSWindow
+        if let shade {
+            window = shade
+        } else {
+            window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.canHide = false
+            window.ignoresMouseEvents = true
+            window.hasShadow = false
+            window.isOpaque = false
+            window.backgroundColor = .black
+            // 工具箱在调暗层上方，滑到最低也能直接调回来。
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 1)
+            window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            window.sharingType = .none
+            window.setAccessibilityElement(false)
+            shade = window
+        }
+        if window.frame != frame { window.setFrame(frame, display: true) }
+        window.alphaValue = (1 - fraction) * Self.maximumShadeOpacity
+        if !window.isVisible { window.orderFrontRegardless() }
+        return true
+    }
+
+    private func sliderValue(forHardware fraction: Double) -> Double {
+        guard extendsHardwareRange else { return fraction }
+        return Self.softwareCutoff + fraction * (1 - Self.softwareCutoff)
+    }
+
+    private func flush() {
+        guard write == nil, let next = pending, let control else { return }
+        pending = nil
+        // 外接屏先把背光降到底，再用滑块底部 20% 调暗画面。
+        let target = extendsHardwareRange ? max(0, (next - Self.softwareCutoff) / (1 - Self.softwareCutoff)) : next
+        if extendsHardwareRange && target == 0 && hardwareAtMinimum { return }
+        let id = UUID()
+        let work = DispatchWorkItem { [weak self] in
+            let actual = control.apply(target)
+            DispatchQueue.main.async {
+                guard let self, self.write?.id == id else { return }
+                self.write = nil
+                if let actual { self.confirmedHardwareBrightness = actual }
+                self.hardwareAtMinimum = self.extendsHardwareRange && target == 0 && actual != nil
+                if self.pending != nil {
+                    self.flush()
+                } else if self.extendsHardwareRange && target == 0 {
+                    // 部分显示器会回报高于零的背光下限，低段仍按软件调暗的刻度显示。
+                    self.failed = actual == nil
+                } else {
+                    self.value = self.sliderValue(forHardware: self.confirmedHardwareBrightness)
+                    self.failed = actual == nil || abs(self.confirmedHardwareBrightness - target) > 0.015
+                }
+            }
+        }
+        write = (id, work)
+        BrightnessHardware.queue.async(execute: work)
+    }
+
+    func updateShadeFrame(_ frame: CGRect) { shade?.setFrame(frame, display: true) }
+    private func removeShade() { shade?.close(); shade = nil }
+
+    func disconnect() {
+        revision += 1
+        write?.work.cancel()
+        write = nil
+        pending = nil
+        control = nil
+        hardwareAtMinimum = false
+        mode = .unavailable
+        removeShade()
+    }
+}
+
+@MainActor
+final class DisplayBrightness: ObservableObject {
+    @Published private(set) var rows: [BrightnessRow] = []
+    @Published private(set) var isRefreshing = false
+    @Published var syncEnabled = false
+    private var generation = 0
+    private var subscriptions = Set<AnyCancellable>()
+
+    var controllableCount: Int { rows.filter { $0.adjustmentRange != nil }.count }
+
+    var synchronizedRange: ClosedRange<Double> {
+        (rows.compactMap { $0.adjustmentRange?.lowerBound }.max() ?? 0)...1
+    }
+
+    func setAll(_ fraction: Double) {
+        guard fraction.isFinite else { return }
+        let target = min(1, max(synchronizedRange.lowerBound, fraction))
+        for row in rows where row.adjustmentRange != nil && (row.value != target || row.failed) {
+            row.set(target)
+        }
+    }
+
+    func set(_ fraction: Double, for row: BrightnessRow) {
+        guard row.adjustmentRange != nil else { return }
+        if syncEnabled { setAll(fraction) }
+        else if row.value != fraction || row.failed { row.set(fraction) }
+    }
+
+    init(rows: [BrightnessRow] = []) {
+        self.rows = rows
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refresh() }.store(in: &subscriptions)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refresh() }.store(in: &subscriptions)
+    }
+
+    func refresh() {
+        generation += 1
+        isRefreshing = true
+        let request = generation
+        let screens = NSScreen.screens
+        let names = Dictionary(grouping: screens, by: \.localizedName)
+        var next: [BrightnessRow] = []
+        for (index, screen) in screens.enumerated() {
+            guard let id = screen.captureDisplayID else { continue }
+            let uuid = CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+            let name = names[screen.localizedName]?.count == 1 ? screen.localizedName : "\(screen.localizedName)（\(index + 1)）"
+            let allowsSoftwareDimming = CGDisplayIsInMirrorSet(id) == 0
+            let row = rows.first { $0.id == id && $0.uuid == uuid && $0.allowsSoftwareDimming == allowsSoftwareDimming }
+                ?? BrightnessRow(id: id, uuid: uuid, name: name, isExternal: CGDisplayIsBuiltin(id) == 0,
+                                 allowsSoftwareDimming: allowsSoftwareDimming)
+            row.name = name
+            row.updateShadeFrame(screen.frame)
+            next.append(row)
+        }
+        for row in rows where !next.contains(where: { $0 === row }) { row.disconnect() }
+        rows = next
+        let versions = next.map(\.revision)
+        let ids = next.map(\.id)
+        BrightnessHardware.queue.async { [weak self] in
+            let hardware = BrightnessHardware.probe(ids)
+            DispatchQueue.main.async {
+                guard let self, self.generation == request else { return }
+                for (row, version) in zip(self.rows, versions) where row.revision == version {
+                    row.configure(hardware[row.id])
+                }
+                self.isRefreshing = false
+            }
+        }
+    }
+
+    func stop() {
+        subscriptions.removeAll()
+        generation += 1
+        isRefreshing = false
+        rows.forEach { $0.disconnect() }
+        rows = []
+    }
+}

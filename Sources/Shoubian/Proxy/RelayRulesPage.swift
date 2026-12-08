@@ -1,0 +1,261 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct RelayRulesPage: View {
+    @ObservedObject var model: ProxyController
+    @State private var showConnections = false
+    @State private var kind = RelayRuleKind.domain
+    @State private var value = ""
+    @State private var action = RelayRuleAction.direct
+    @State private var noResolve = true
+    @State private var expanded = false
+    @State private var showCustomRules = true
+    @State private var importing = false
+    @State private var search = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HandworkSegmentedPicker(options: [.init(value: false, title: "分流规则"), .init(value: true, title: "最近连接")],
+                                    selection: $showConnections, title: "规则与连接").fixedSize()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if showConnections { recentConnections }
+                    else {
+                        customRules; presets
+                        if !model.library.appendedRules.isEmpty { appendedRules }
+                        if !model.library.excludedRules.isEmpty { excludedRules }
+                        finalRule; effective
+                    }
+                }.padding(.vertical, 2)
+            }
+        }
+        .onAppear { showCustomRules = model.library.rules.count <= 20 }
+    }
+
+    private var customRules: some View {
+        HandworkCard {
+            VStack(alignment: .leading, spacing: 9) {
+                HandworkSectionHeader(title: "自定义规则", count: model.library.rules.count) {
+                    transferMenu
+                    let label = showCustomRules ? "折叠自定义规则" : "展开自定义规则"
+                    Button { showCustomRules.toggle() } label: {
+                        Label(label, systemImage: showCustomRules ? "chevron.up" : "chevron.down").labelStyle(.iconOnly)
+                    }.buttonStyle(HandworkGhostIconButtonStyle()).help(label)
+                }
+                if showCustomRules {
+                    addRuleFields
+                    if model.library.rules.count > 20 {
+                        TextField("搜索自定义规则", text: $search).relayInput()
+                    }
+                    ruleRows(model.library.rules, search: model.library.rules.count > 20 ? search : "")
+                }
+            }
+        }.disabled(model.applying || model.starting || importing)
+    }
+
+    private var transferMenu: some View {
+        Menu {
+            Button("导入规则…", action: chooseImport)
+            Button("导出规则…", action: chooseExport)
+        } label: { Label("导入导出", systemImage: "arrow.up.arrow.down") }
+        .fixedSize()
+    }
+
+    private func chooseImport() {
+        let panel = NSOpenPanel()
+        panel.title = "导入代理规则"
+        panel.prompt = "导入"
+        panel.allowedContentTypes = [.json, .plainText] + ["yaml", "yml"].compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        importing = true
+        Task {
+            defer { importing = false }
+            if await model.importRules(from: file), model.library.rules.count > 20 { showCustomRules = false }
+        }
+    }
+
+    private func chooseExport() {
+        let panel = NSSavePanel()
+        panel.title = "导出代理规则"
+        panel.prompt = "导出"
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "轻拾-代理规则.json"
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        model.exportRules(to: file)
+    }
+
+    private var addRuleFields: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Picker("匹配类型", selection: $kind) {
+                    ForEach(RelayRuleKind.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.labelsHidden().fixedSize()
+                TextField(matchExample, text: $value).relayInput().onSubmit(add)
+                Picker("策略", selection: $action) {
+                    ForEach(RelayRuleAction.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().fixedSize()
+                Button("添加", action: add).buttonStyle(HandworkPrimaryButtonStyle()).disabled(value.isEmpty)
+            }
+            if kind.isIP { Toggle("跳过 DNS 解析", isOn: $noResolve).toggleStyle(.checkbox) }
+        }
+    }
+
+    private var matchExample: String {
+        switch kind {
+        case .ipv4, .ipv6: "地址或网段"
+        case .regex: #"(^|\.)example\.com$"#
+        default: "example.com"
+        }
+    }
+
+    private var appendedRules: some View {
+        HandworkCard {
+            VStack(alignment: .leading, spacing: 9) {
+                HandworkSectionHeader(title: "订阅后规则", count: model.library.appendedRules.count)
+                ruleRows(model.library.appendedRules, appended: true)
+            }
+        }.disabled(model.applying || model.starting || importing)
+    }
+
+    private var excludedRules: some View {
+        HandworkCard {
+            LazyVStack(alignment: .leading, spacing: 9) {
+                HandworkSectionHeader(title: "排除的订阅规则", count: model.library.excludedRules.count)
+                ForEach(model.library.excludedRules, id: \.self) { rule in
+                    HStack {
+                        Text(verbatim: rule).lineLimit(1).truncationMode(.middle).help(rule)
+                        Spacer()
+                        Button { Task { await model.removeRuleExclusion(rule) } } label: {
+                            Label("取消排除", systemImage: "minus.circle").labelStyle(.iconOnly)
+                        }.buttonStyle(HandworkGhostIconButtonStyle()).help("取消排除")
+                    }
+                }
+            }
+        }.disabled(model.applying || model.starting || importing)
+    }
+
+    private func ruleRows(_ rules: [RelayRule], appended: Bool = false, search: String = "") -> some View {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        let rows = rules.enumerated().filter { _, rule in
+            query.isEmpty || rule.wire.localizedCaseInsensitiveContains(query) || rule.kind.title.contains(query) || rule.action.rawValue.contains(query)
+        }
+        return LazyVStack(alignment: .leading, spacing: 9) {
+            if !query.isEmpty, rows.isEmpty { Text("没有匹配的规则").foregroundStyle(.secondary) }
+            ForEach(rows, id: \.element.id) { i, rule in
+                HandworkDivider()
+                HStack {
+                    Text(rule.kind.title).foregroundStyle(.secondary)
+                    Text(verbatim: rule.value).lineLimit(1).truncationMode(.middle).help(rule.wire)
+                    Spacer()
+                    Text(rule.action.rawValue).foregroundStyle(HandworkStyle.inkAccent)
+                    Button { move(rules, i, -1, appended: appended) } label: { Image(systemName: "arrow.up") }
+                        .disabled(i == 0 || !query.isEmpty).help("上移规则").accessibilityLabel("上移规则")
+                    Button { move(rules, i, 1, appended: appended) } label: { Image(systemName: "arrow.down") }
+                        .disabled(i == rules.count - 1 || !query.isEmpty).help("下移规则").accessibilityLabel("下移规则")
+                    Button {
+                        Task { await model.updateRules(rules.filter { $0.id != rule.id }, appended: appended) }
+                    } label: { Image(systemName: "minus.circle") }.help("删除规则").accessibilityLabel("删除规则")
+                }.buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
+            }
+        }
+    }
+
+    private func add() {
+        guard !value.isEmpty else { return }
+        Task {
+            if await model.saveRule(kind: kind, value: value, action: action, noResolve: kind.isIP && noResolve) {
+                value = ""
+            }
+        }
+    }
+
+    private func move(_ rules: [RelayRule], _ index: Int, _ delta: Int, appended: Bool) {
+        var reordered = rules
+        guard reordered.indices.contains(index + delta) else { return }
+        reordered.swapAt(index, index + delta)
+        Task { await model.updateRules(reordered, appended: appended) }
+    }
+
+    private var presets: some View {
+        HandworkCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HandworkSectionHeader(title: "常用预设")
+                ForEach(RelayRulePreset.all) { preset in
+                    HStack(spacing: 7) {
+                        Text(preset.title)
+                        if let url = preset.source {
+                            Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                                .accessibilityLabel(preset.title + "规则来源").help("查看规则来源")
+                        }
+                        Spacer()
+                        Text("\(preset.entries.count) 条").font(HandworkStyle.caption).foregroundStyle(.secondary)
+                        Picker(preset.title, selection: Binding(get: { model.library.presetActions[preset.id] }, set: { selected in
+                            Task { await model.setPreset(preset, action: selected) }
+                        })) {
+                            Text("停用").tag(nil as RelayRuleAction?)
+                            Text(preset.defaultAction.rawValue).tag(Optional(preset.defaultAction))
+                            ForEach(RelayRuleAction.allCases.filter { $0 != preset.defaultAction }, id: \.self) {
+                                Text($0.rawValue).tag(Optional($0))
+                            }
+                        }.labelsHidden().frame(width: 90)
+                    }
+                }
+            }
+        }.disabled(model.applying || model.starting)
+    }
+
+    private var finalRule: some View {
+        HandworkCard {
+            HStack {
+                Text("未命中规则时")
+                Spacer()
+                Picker("未命中规则时", selection: Binding(get: { model.library.fallback }, set: { target in
+                    Task { await model.setFallback(target) }
+                })) {
+                    Text("跟随订阅").tag(nil as RelayRuleAction?)
+                    ForEach(RelayRuleAction.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+                }.labelsHidden().frame(width: 90).disabled(model.applying || model.starting)
+            }
+        }
+    }
+
+    private var effective: some View {
+        HandworkCard {
+            DisclosureGroup("最终规则 · 从上往下匹配", isExpanded: $expanded) {
+                if expanded {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        ForEach(Array(model.library.effectiveRules.enumerated()), id: \.offset) { _, rule in
+                            Text(verbatim: rule).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        }
+                    }.padding(.top, 6)
+                }
+            }
+        }
+    }
+
+    private var recentConnections: some View {
+        HandworkCard {
+            if model.connections.isEmpty {
+                HandworkEmptyState(symbol: "network", title: model.active ? "等待新连接" : "代理未连接")
+            } else {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(model.connections) { connection in
+                        HStack(spacing: 7) {
+                            Circle().fill(connection.open ? HandworkStyle.accent : Color.secondary).frame(width: 6, height: 6)
+                                .accessibilityLabel(connection.open ? "进行中" : "已结束")
+                            Text(verbatim: connection.target).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                            Spacer()
+                            Text(verbatim: connection.rule).foregroundStyle(.secondary).font(HandworkStyle.caption)
+                            Menu("添加规则") {
+                                ForEach(RelayRuleAction.allCases, id: \.self) { action in
+                                    Button(action.rawValue) { Task { await model.addConnectionRule(connection.target, action: action) } }
+                                }
+                            }.fixedSize().disabled(model.applying)
+                        }
+                        HandworkDivider()
+                    }
+                }
+            }
+        }
+    }
+}

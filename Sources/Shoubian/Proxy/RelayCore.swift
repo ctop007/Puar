@@ -1,0 +1,415 @@
+import Foundation
+import Darwin
+
+/// 普通看护依赖输入管道；管理员授权启动的看护独立于主进程，用会话标记和主进程存活状态收尾。
+enum CoreWatch {
+    static let logDirectoryEnvKey = "PUAR_CORE_LOG_DIR"
+
+    static func run() -> Int32 {
+        Darwin.signal(SIGPIPE, SIG_IGN)
+        let args = CommandLine.arguments
+        guard args.count == 4 || args.count == 5 else { return 64 }
+        let isTun = args.count == 5
+        let logger = makeCoreLogger(tun: isTun)
+        let child = Process(), dir = URL(fileURLWithPath: args[3])
+        let file = dir.appendingPathComponent("config.json")
+        child.executableURL = URL(fileURLWithPath: args[2])
+        child.arguments = ["-d", dir.path, "-f", file.path]
+        child.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path]
+        child.standardInput = FileHandle.nullDevice
+        var outPipe: Pipe?
+        if let logger {
+            let pipe = Pipe()
+            child.standardOutput = pipe
+            child.standardError = pipe
+            outPipe = pipe
+            let sourceTag = isTun ? "mihomo-tun" : "mihomo"
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                guard !data.isEmpty else {
+                    handle.readabilityHandler = nil
+                    return
+                }
+                let text = String(decoding: data, as: UTF8.self)
+                for line in text.components(separatedBy: .newlines) {
+                    logger.appendProcessLine(line, source: sourceTag)
+                }
+            }
+        } else {
+            child.standardOutput = FileHandle.nullDevice
+            child.standardError = FileHandle.nullDevice
+        }
+        defer {
+            outPipe?.fileHandleForReading.readabilityHandler = nil
+            logger?.flush()
+        }
+        if isTun {
+            guard let parent = pid_t(args[4]), parent > 1 else { return 64 }
+            return watchTun(child, directory: dir, parent: parent, logger: logger)
+        }
+        do {
+            try child.run()
+            logger?.log(.info, category: "CoreWatch", "本地代理核心已启动",
+                        metadata: ["pid": String(child.processIdentifier), "core": args[2], "dir": dir.lastPathComponent])
+        } catch {
+            logger?.log(.error, category: "CoreWatch", "启动本地代理核心失败",
+                        metadata: ["core": args[2], "error": error.localizedDescription], sync: true)
+            return 1
+        }
+        DispatchQueue.global().async {
+            _ = FileHandle.standardInput.readDataToEndOfFile()
+            logger?.log(.info, category: "CoreWatch", "主进程控制管道关闭，终止本地代理核心",
+                        metadata: ["pid": String(child.processIdentifier)])
+            terminate(child, grace: 2)
+        }
+        child.waitUntilExit()
+        logger?.log(.info, category: "CoreWatch", "本地代理核心已退出",
+                    metadata: ["pid": String(child.processIdentifier),
+                               "status": String(child.terminationStatus),
+                               "reason": child.terminationReason == .uncaughtSignal ? "signal" : "exit"],
+                    sync: true)
+        try? FileManager.default.removeItem(at: dir)
+        return child.terminationStatus
+    }
+
+    private static func makeCoreLogger(tun: Bool) -> AppFileLogger? {
+        if let dirPath = ProcessInfo.processInfo.environment[logDirectoryEnvKey], !dirPath.isEmpty {
+            let isRoot = geteuid() == 0
+            return AppFileLogger(directory: URL(fileURLWithPath: dirPath, isDirectory: true),
+                                 fileName: "mihomo.log",
+                                 maxFileBytes: 5 * 1024 * 1024,
+                                 maxArchives: 3,
+                                 directoryPermissions: isRoot ? 0o755 : 0o700,
+                                 filePermissions: isRoot ? 0o644 : 0o600,
+                                 mirrorToOSLog: false)
+        }
+        if tun && geteuid() == 0 {
+            // root 权限下仅写入系统只读日志目录，避免越权写入用户可控路径。
+            return AppFileLogger(directory: AppLog.helperLogDirectory,
+                                 fileName: "mihomo.log",
+                                 maxFileBytes: 5 * 1024 * 1024,
+                                 maxArchives: 3,
+                                 directoryPermissions: 0o755,
+                                 filePermissions: 0o644,
+                                 mirrorToOSLog: false)
+        }
+        return nil
+    }
+
+    static func exited(_ pid: pid_t) -> Bool { kill(pid, 0) == -1 && errno == ESRCH }
+
+    private static func watchTun(_ child: Process, directory: URL, parent: pid_t, logger: AppFileLogger?) -> Int32 {
+        // 忽略 SIGHUP，避免授权子 Shell 结束或终端会话变化导致看护进程被意外终止。
+        Darwin.signal(SIGHUP, SIG_IGN)
+        let fm = FileManager.default, stop = directory.appendingPathComponent("stop")
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            logger?.log(.error, category: "CoreWatch", "无法打开 TUN 会话目录", metadata: ["errno": String(errno)], sync: true)
+            return 1
+        }
+        defer { close(fd) }
+        var owner = stat()
+        guard fstat(fd, &owner) == 0 else { return 1 }
+        func ownsDirectory() -> Bool {
+            var current = stat()
+            return lstat(directory.path, &current) == 0 && current.st_dev == owner.st_dev && current.st_ino == owner.st_ino
+        }
+        if geteuid() == 0 && owner.st_uid == 0 {
+            // Puar 本身以管理员运行时也只允许清理它创建的私有会话，避免误删传错的系统路径。
+            let name = directory.lastPathComponent
+            guard name.hasPrefix("session-"), UUID(uuidString: String(name.dropFirst(8))) != nil,
+                  owner.st_mode & 0o777 == 0o700 else { return 64 }
+        }
+        defer {
+            // 目录属于发起连接的用户。核心结束后不以管理员身份递归删除用户可替换的路径。
+            let canClean = geteuid() != 0 || (setgroups(0, nil) == 0 && setgid(owner.st_gid) == 0 && setuid(owner.st_uid) == 0)
+            if canClean && ownsDirectory() {
+                try? fm.removeItem(at: directory)
+            }
+        }
+        let interrupted = DispatchSemaphore(value: 0)
+        var receivedSignal: Int32 = 0
+        let signals = [SIGTERM, SIGINT].map { number in
+            // 捕获而不是忽略信号，让新执行的核心保有自己的信号处理方式。
+            signal(number, { _ in })
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+            source.setEventHandler {
+                receivedSignal = number
+                interrupted.signal()
+            }
+            source.resume()
+            return source
+        }
+        defer { signals.forEach { $0.cancel() } }
+        func stopReason() -> String? {
+            if exited(parent) { return "parent_exited" }
+            if !ownsDirectory() { return "directory_changed" }
+            if fm.fileExists(atPath: stop.path) { return "stop_file" }
+            return nil
+        }
+        guard stopReason() == nil, fm.fileExists(atPath: directory.appendingPathComponent("config.json").path) else {
+            logger?.log(.warning, category: "CoreWatch", "TUN 看护启动前置条件未满足",
+                        metadata: ["reason": stopReason() ?? "missing_config"], sync: true)
+            return 1
+        }
+        do {
+            try child.run()
+            logger?.log(.info, category: "CoreWatch", "TUN 虚拟网卡核心已启动",
+                        metadata: ["pid": String(child.processIdentifier), "parentPid": String(parent), "dir": directory.lastPathComponent],
+                        sync: true)
+        } catch {
+            logger?.log(.error, category: "CoreWatch", "启动 TUN 核心失败",
+                        metadata: ["error": error.localizedDescription], sync: true)
+            return 1
+        }
+        var triggerReason = "core_exited_unexpectedly"
+        while child.isRunning {
+            if let reason = stopReason() {
+                triggerReason = reason
+                terminate(child, grace: 3)
+                break
+            }
+            if interrupted.wait(timeout: .now() + .milliseconds(200)) == .success {
+                triggerReason = "signal_\(receivedSignal)"
+                terminate(child, grace: 3)
+                break
+            }
+        }
+        child.waitUntilExit()
+        logger?.log(triggerReason == "core_exited_unexpectedly" ? .error : .info,
+                    category: "CoreWatch",
+                    "TUN 虚拟网卡核心已退出",
+                    metadata: ["pid": String(child.processIdentifier),
+                               "trigger": triggerReason,
+                               "status": String(child.terminationStatus),
+                               "termReason": child.terminationReason == .uncaughtSignal ? "signal" : "exit"],
+                    sync: true)
+        return child.terminationStatus
+    }
+
+    private static func terminate(_ child: Process, grace: TimeInterval) {
+        guard child.isRunning else { return }
+        child.terminate()
+        let until = ProcessInfo.processInfo.systemUptime + grace
+        while child.isRunning && ProcessInfo.processInfo.systemUptime < until { Thread.sleep(forTimeInterval: 0.05) }
+        if child.isRunning { kill(child.processIdentifier, SIGKILL) }
+    }
+}
+
+func relayLoopbackPort(_ desired: Int = 0) throws -> Int {
+    guard (0...65535).contains(desired) else { throw RelayError("端口应在 1 至 65535 之间。") }
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw RelayError("无法打开本地端口。") }
+    defer { close(fd) }
+    // 与核心监听器一致，允许复用刚刚关闭的本机连接留下的 TIME_WAIT 端口。
+    var reuse: Int32 = 1
+    guard setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout.size(ofValue: reuse))) == 0 else {
+        throw RelayError("无法检查本地监听端口。")
+    }
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = UInt16(desired).bigEndian
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let port: Int = withUnsafeMutablePointer(to: &addr) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            guard bind(fd, $0, size) == 0, listen(fd, 1) == 0, getsockname(fd,$0,&size) == 0 else { return -1 }
+            return Int(UInt16(bigEndian: pointer.pointee.sin_port))
+        }
+    }
+    guard port > 0 else { throw RelayError("端口 \(desired) 已被占用或不可用，可更改后重试。") }
+    return port
+}
+
+struct RelayCoreConfig {
+    var library: RelayLibrary
+    var route: RelayRoute
+    var port: Int
+    var controller: Int
+    var token: String
+    var tun = false
+    var logLevel: AppLogLevel = .info
+    func data() throws -> Data {
+        // Mihomo 对所有出口共用这两项设置。以当前组首选节点所属订阅为准。
+        let settings = library.networkSettings
+        let nodes = try library.nodes.map { node -> [String:Any] in
+            guard var p = try JSONSerialization.jsonObject(with: node.config) as? [String:Any] else { throw RelayError("节点配置损坏。") }
+            p["name"] = node.coreName
+            return p
+        }
+        var config: [String:Any] = ["mixed-port": port,"bind-address":"127.0.0.1","allow-lan":false,
+          "external-controller":"127.0.0.1:\(controller)","secret":token,"mode":route.coreValue,
+          "log-level":logLevel.rawValue,"ipv6":settings.ipv6,"unified-delay":settings.unifiedDelay,"profile":["store-selected":false],
+          "proxies": nodes,"proxy-groups":[["name":"SHOUBIAN","type":"select","proxies":["REJECT"] + library.nodes.map(\.coreName)]],
+          "rules":library.effectiveRules]
+        if tun {
+            // 让 Mihomo 在 macOS 随 TUN 的启停注册和移除系统解析器。
+            config["tun"] = ["enable": true, "stack": "mixed", "auto-route": true, "auto-detect-interface": true,
+                             "strict-route": true, "dns-mode": "native", "dns-hijack": ["any:53", "tcp://any:53"]]
+            // 与 Mihomo 的默认地址池分开，避免把上一代理留下的地址映射到另一个域名。
+            config["dns"] = ["enable": true, "ipv6": settings.ipv6, "enhanced-mode": "fake-ip", "fake-ip-range": "198.19.0.1/16",
+                             "fake-ip-filter": ["*.lan", "*.local", "localhost.ptlogin2.qq.com", "+.stun.*.*", "+.stun.*.*.*"],
+                             "default-nameserver": ["223.5.5.5", "119.29.29.29", "8.8.8.8"],
+                             "nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
+                             "fallback": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
+                             // 临时会话不依赖地理数据库，避免首次解析时下载外部文件。
+                             "fallback-filter": ["geoip": false, "ipcidr": ["0.0.0.0/8", "240.0.0.0/4"]]] as [String: Any]
+            // 对缺少域名的 Fake-IP 连接，从应用的握手中恢复域名。跳过 198.18.0.0/15 之外的地址。
+            config["sniffer"] = [
+                "enable": true, "parse-pure-ip": true, "force-dns-mapping": false, "override-destination": true,
+                "sniff": ["HTTP": ["ports": ["80", "8080"]], "TLS": ["ports": ["443", "8443"]],
+                          "QUIC": ["ports": ["443", "8443"]]],
+                "skip-dst-address": ["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/6", "196.0.0.0/7",
+                                     "198.0.0.0/12", "198.16.0.0/15", "198.20.0.0/14", "198.24.0.0/13",
+                                     "198.32.0.0/11", "198.64.0.0/10", "198.128.0.0/9", "199.0.0.0/8",
+                                     "200.0.0.0/5", "208.0.0.0/4", "224.0.0.0/3", "::/0"]
+            ] as [String: Any]
+        }
+        return try JSONSerialization.data(withJSONObject: config, options: [.withoutEscapingSlashes])
+    }
+}
+
+enum RelayProbeOutcome: Equatable {
+    case measured(Int), timedOut, unreachable, controllerUnavailable
+
+    var milliseconds: Int? {
+        if case let .measured(delay) = self { return delay }
+        return nil
+    }
+
+    var label: String {
+        switch self {
+        case .measured(let delay): return "\(delay) ms"
+        case .timedOut: return "超时"
+        case .unreachable: return "连接失败"
+        case .controllerUnavailable: return "未测得"
+        }
+    }
+}
+
+private struct RelayHTTPError: LocalizedError {
+    let status: Int
+    let timeout: Bool
+    let detail: String
+    var errorDescription: String? {
+        detail.isEmpty ? "本机核心返回 HTTP \(status)。" : "本机核心返回 HTTP \(status)：\(detail)"
+    }
+}
+
+struct RelayAPI {
+    static let defaultProbeURL = "http://cp.cloudflare.com/generate_204"
+    static let defaultProbeTimeout = 10
+    static func validProbeURL(_ text: String) -> Bool {
+        guard let url = URLComponents(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
+        return url.host?.isEmpty == false && url.user == nil && url.password == nil && url.fragment == nil
+    }
+    let port: Int, token: String
+    /// 控制与状态会话，与节点批量测速隔离，防止并发测速队列挤占本机控制连接。
+    let session: URLSession
+    let probeSession: URLSession
+    init(port: Int, token: String, configuration: URLSessionConfiguration = .ephemeral) {
+        self.port = port; self.token = token
+        let baseConfig = (configuration.copy() as? URLSessionConfiguration) ?? configuration
+        baseConfig.connectionProxyDictionary = ["HTTPEnable":0,"HTTPSEnable":0,"SOCKSEnable":0,"ProxyAutoConfigEnable":0,"ProxyAutoDiscoveryEnable":0]
+        baseConfig.timeoutIntervalForRequest = 10
+        baseConfig.httpMaximumConnectionsPerHost = 12
+        baseConfig.httpShouldSetCookies = false
+        session = URLSession(configuration: baseConfig)
+
+        let probeConfig = (baseConfig.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
+        probeConfig.httpMaximumConnectionsPerHost = 16
+        probeSession = URLSession(configuration: probeConfig)
+    }
+    func invalidateAndCancel() {
+        session.invalidateAndCancel()
+        probeSession.invalidateAndCancel()
+    }
+    func request(_ path: String, method: String = "GET", body: [String:Any]? = nil,
+                 query: [URLQueryItem] = [], deadline: TimeInterval? = nil,
+                 useProbeSession: Bool = false) async throws -> [String:Any] {
+        var c = URLComponents()
+        c.scheme = "http"; c.host = "127.0.0.1"; c.port = port; c.path = path
+        if !query.isEmpty { c.queryItems = query }
+        var request = URLRequest(url: c.url!)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let deadline { request.timeoutInterval = deadline }
+        request.httpMethod = method
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let targetSession = useProbeSession ? probeSession : session
+        let (bytes, response) = try await targetSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw RelayError("本机核心未返回有效响应。") }
+        let result = (try? JSONSerialization.jsonObject(with: bytes) as? [String:Any]) ?? [:]
+        guard (200..<300).contains(http.statusCode) else {
+            let rawMessage = (result["message"] as? String) ?? ""
+            let message = rawMessage.lowercased()
+            throw RelayHTTPError(status: http.statusCode,
+                                 timeout: message.contains("timeout") || message.contains("deadline exceeded"),
+                                 detail: rawMessage)
+        }
+        return result
+    }
+    func measure(id: String, url: String, timeout: Int) async -> RelayProbeOutcome {
+        do {
+            let value = try await request("/proxies/n-" + id + "/delay", query: [
+                URLQueryItem(name: "url", value: url), URLQueryItem(name: "timeout", value: String(timeout * 1000))
+            ], deadline: TimeInterval(timeout + 3), useProbeSession: true)
+            guard let delay = value["delay"] as? Int, delay >= 0 else { return .controllerUnavailable }
+            return .measured(delay)
+        } catch let response as RelayHTTPError {
+            if response.status == 504 || response.status == 503 && response.timeout { return .timedOut }
+            if response.status == 503 { return .unreachable }
+            return .controllerUnavailable
+        } catch {
+            return .controllerUnavailable
+        }
+    }
+    func setSelection(_ group: String, name: String, deadline: TimeInterval? = nil) async throws {
+        _ = try await request("/proxies/" + group, method: "PUT", body: ["name":name], deadline: deadline)
+    }
+
+    func requireMixedPort(_ port: Int, tun: Bool = false) async throws {
+        let until = ProcessInfo.processInfo.systemUptime + 3
+        while true {
+            let settings = try await request("/configs")
+            let listening = settings["mixed-port"] as? Int == port
+            let routed = (settings["tun"] as? [String: Any])?["enable"] as? Bool == true
+            if listening && (!tun || routed) { return }
+            // 控制端口和节点组可能先于虚拟网卡就绪，不把短暂的初始化窗口当作授权失败。
+            if tun && ProcessInfo.processInfo.systemUptime < until { try await Task.sleep(for: .milliseconds(100)); continue }
+            if !listening { throw RelayError("本机核心未能监听端口 \(port)，端口可能已被占用，请更换后重试。") }
+            throw RelayError("核心未能启用虚拟网卡，请检查管理员权限和其他 VPN 的路由设置。")
+        }
+    }
+
+    func activateGroups(nodes: [String], selected: String, timeout: TimeInterval = 3) async throws {
+        // /version 会先于选择组上线，热加载的短暂窗口也不能沿用旧的成员清单。
+        let until = ProcessInfo.processInfo.systemUptime + timeout
+        let expected = Set(nodes + ["REJECT"])
+        func remaining() throws -> TimeInterval {
+            try Task.checkCancellation()
+            let duration = until - ProcessInfo.processInfo.systemUptime
+            guard duration > 0 else { throw RelayError("本机核心未能及时载入节点组。") }
+            return duration
+        }
+        while true {
+            do {
+                let response = try await request("/proxies", deadline: try remaining())
+                let proxies = response["proxies"] as? [String: [String: Any]]
+                if let global = proxies?["GLOBAL"]?["all"] as? [String], global.contains("SHOUBIAN"),
+                   let members = proxies?["SHOUBIAN"]?["all"] as? [String], Set(members) == expected {
+                    try await setSelection("GLOBAL", name: "SHOUBIAN", deadline: try remaining())
+                    try await setSelection("SHOUBIAN", name: selected, deadline: try remaining())
+                    return
+                }
+            } catch let error as RelayHTTPError where error.status == 404 {
+                // 核心仍在发布选择组，重复选中同一出口是幂等操作。
+            }
+            try await Task.sleep(for: .seconds(min(0.05, try remaining())))
+        }
+    }
+}

@@ -1,0 +1,116 @@
+import AppKit
+import XCTest
+@testable import Shoubian
+
+@MainActor
+final class RegionToolbarTests: XCTestCase {
+    func testToolbarActionsAndEightResizeHandles() throws {
+        _ = NSApplication.shared
+        let frame = CGRect(x: 0, y: 0, width: 620, height: 340)
+        let selector = RegionSelector(frame: frame, backdrop: nil, scale: 2, direct: false)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = selector
+        defer { window.close() }
+        var crop: CGRect?
+        var action: RegionAction?
+        selector.onSelect = { crop = $0; action = $1 }
+
+        func drag(_ start: CGPoint, _ end: CGPoint) throws {
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                switch type {
+                case .leftMouseDown: selector.mouseDown(with: event)
+                case .leftMouseDragged: selector.mouseDragged(with: event)
+                default: selector.mouseUp(with: event)
+                }
+            }
+        }
+        func buttons() throws -> [NSButton] {
+            let bar = try XCTUnwrap(selector.subviews.first { $0.accessibilityRole() == .toolbar })
+            XCTAssertTrue(selector.bounds.contains(bar.frame))
+            let items = bar.subviews.compactMap { $0 as? NSButton }
+            for button in items {
+                XCTAssertTrue(bar.bounds.contains(button.frame))
+                XCTAssertEqual(button.imagePosition, .imageOnly)
+                XCTAssertNotNil(button.image, button.title)
+                XCTAssertNotNil(button.accessibilityLabel(), button.title)
+            }
+            return items
+        }
+
+        let origin = CGPoint(x: 165, y: 82), opposite = CGPoint(x: 510, y: 262)
+        try drag(origin, opposite)
+        let original = CaptureGeometry.box(origin, opposite)
+        let sizeLabel = try XCTUnwrap(selector.subviews.flatMap(\.subviews).compactMap { $0 as? NSTextField }
+            .first { $0.stringValue == "690 × 360" })
+        let badge = try XCTUnwrap(sizeLabel.superview)
+        XCTAssertGreaterThan(badge.frame.minY, original.maxY)
+        XCTAssertNil(badge.hitTest(badge.frame.origin))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 690, pixelsHigh: 360,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let source = try XCTUnwrap(bitmap.cgImage)
+        selector.snapshotForSelection = { RegionSnapshot(image: source, frame: $0) }
+        for tool in [RegionAction.annotate, .oval, .stamp, .arrow, .pen, .highlighter, .text, .redact, .counter, .select] {
+            try XCTUnwrap(buttons().first { $0.title == tool.rawValue }).performClick(nil)
+            XCTAssertEqual(selector.canvas?.tool, tool.tool)
+            XCTAssertEqual(selector.canvas?.frame, original)
+            XCTAssertNil(action)
+            if tool == .highlighter {
+                let button = try XCTUnwrap(buttons().first { $0.title == "高亮" })
+                XCTAssertEqual(button.accessibilityLabel(), "高亮荧光笔")
+                XCTAssertEqual(button.state, .on)
+                XCTAssertEqual(tool.symbol, "highlighter")
+                let palette = try XCTUnwrap(selector.subviews.compactMap { $0 as? RegionStylePalette }.first)
+                XCTAssertEqual(palette.subviews.compactMap { ($0 as? NSButton)?.title },
+                               ["小", "中", "大"] + AnnotationStyle.colors.map { $0.0 })
+            }
+        }
+        for output in [RegionAction.translate, .record, .pin, .copy] {
+            try XCTUnwrap(buttons().first { $0.title == output.rawValue }).performClick(nil)
+            XCTAssertEqual(crop, original)
+            XCTAssertEqual(action, output)
+        }
+        for y in -1...1 {
+            for x in -1...1 where x != 0 || y != 0 {
+                selector.escape()
+                try drag(origin, opposite)
+                let grip = CGPoint(x: original.midX + CGFloat(x) * original.width / 2,
+                                   y: original.midY + CGFloat(y) * original.height / 2)
+                let dx = CGFloat(x) * 15, dy = CGFloat(y) * 12
+                // 斜拖边线时，对边位置和垂直方向的尺寸保持不变。
+                try drag(grip, CGPoint(x: grip.x + (x == 0 ? 8 : dx), y: grip.y + (y == 0 ? 9 : dy)))
+                try XCTUnwrap(buttons().first { $0.title == "复制" }).performClick(nil)
+                XCTAssertEqual(crop, CGRect(x: original.minX + min(0, dx), y: original.minY + min(0, dy),
+                                            width: original.width + abs(dx), height: original.height + abs(dy)))
+            }
+        }
+        selector.escape()
+        selector.translationEnabled = { false }
+        try drag(.zero, CGPoint(x: 25, y: 18))
+        XCTAssertFalse(try buttons().contains { $0.title == "翻译" })
+        selector.escape()
+        // 仅主工具栏放得下在选区上方时，展开样式栏不能让主工具栏位移。
+        try drag(.zero, CGPoint(x: frame.maxX, y: frame.maxY - 68))
+        let bar = try XCTUnwrap(selector.subviews.compactMap { $0 as? RegionToolbar }.first)
+        let firstPosition = bar.frame
+        try XCTUnwrap(buttons().first { $0.title == "椭圆" }).performClick(nil)
+        let palette = try XCTUnwrap(selector.subviews.compactMap { $0 as? RegionStylePalette }.first)
+        XCTAssertEqual(bar.frame, firstPosition)
+        XCTAssertTrue(selector.bounds.contains(palette.frame))
+        XCTAssertFalse(palette.frame.intersects(bar.frame))
+        selector.escape()
+        try drag(.zero, CGPoint(x: frame.maxX, y: frame.maxY))
+        XCTAssertEqual(sizeLabel.stringValue, "1240 × 680")
+        XCTAssertTrue(selector.bounds.contains(badge.frame))
+        let fullScreenBar = try XCTUnwrap(selector.subviews.compactMap { $0 as? RegionToolbar }.first)
+        XCTAssertFalse(badge.frame.intersects(fullScreenBar.frame))
+        XCTAssertEqual(Set(try buttons().map(\.title)), Set([RegionAction.annotate, .oval, .stamp, .counter, .arrow, .pen, .highlighter, .text, .redact, .select, .extract,
+            .record, .pin, .redraw, .undo, .redo, .save, .share, .cancel, .copy].map(\.rawValue)))
+        selector.escape()
+        selector.recordingEnabled = { false }
+        try drag(origin, opposite)
+        XCTAssertFalse(try buttons().contains { $0.title == "录屏" })
+    }
+}

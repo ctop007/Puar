@@ -1,0 +1,31 @@
+.build/
+.swiftpm/
+dist/
+.DS_Store
+*.swp
+*.swo
+.env
+.env.*
+
+# 过程性大体积历史归档包（避免仓库臃肿）
+design/review/before-interaction.zip
+design/review/before-studio.zip
+
+# 移动端 Flutter 构建产物与本机路径配置
+mobile/build/
+mobile/.dart_tool/
+mobile/.idea/
+mobile/*.iml
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/android/.gradle/
+mobile/android/*.iml
+mobile/android/local.properties
+mobile/android/key.properties
+mobile/android/*.jks
+mobile/android/*.keystore
+mobile/ios/Pods/
+mobile/ios/Flutter/Generated.xcconfig
+mobile/ios/Flutter/flutter_export_environment.sh
+mobile/ios/Flutter/ephemeral/
+mobile/ios/Flutter/.last_build_id
