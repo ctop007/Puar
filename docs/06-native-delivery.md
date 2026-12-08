@@ -63,4 +63,4 @@ python3 script/verify_source.py
 
 卸载前，先在设置关闭「登录时启动」，并在「网络代理」断开。若提示系统设置已被其他软件更改，可核对后选择保留现状或恢复连接前配置。然后从菜单退出，运行 `./script/uninstall.sh`。它将当前应用及该安装目录中由更新脚本命名的 Puar 备份一同移到废纸篓，保留用户资料。也可以在访达中手动移除这些应用。两个脚本均可用第一个参数指定自选安装目录。
 
-要一并清除本地资料，请在确认导出、保存未处理的录制草稿后，将访达「前往文件夹」中的 `~/Library/Application Support/Shoubian` 移到废纸篓。这里含待办和笔记、历史与收藏、待恢复的录制、加密的代理资料。录制的 M4A 和 MP4 默认保存在「下载」。手动导出的文件保存在所选位置。需要清除偏好时，可在退出后运行 `defaults delete com.shoubian.toolbox`；订阅加密密钥位于钥匙串服务 `com.shoubian.toolbox.proxy`、账户 `library-key`。删除密钥后无法解密已有订阅库。
+要一并清除本地资料，请在确认导出、保存未处理的录制草稿后，将访达「前往文件夹」中的 `~/Library/Application Support/Shoubian` 移到废纸篓。这里含待办和笔记、历史与收藏、待恢复的录制、加密的代理资料。录制的 M4A 和 MP4 默认保存在「下载」。手动导出的文件保存在所选位置。需要清除偏好时，可在退出后运行 `defaults delete com.tiwei.puar`；订阅加密密钥位于钥匙串服务 `com.tiwei.puar.proxy`、账户 `library-key`。删除密钥后无法解密已有订阅库。

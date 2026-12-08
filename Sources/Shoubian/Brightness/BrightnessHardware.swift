@@ -4,7 +4,7 @@ import IOKit
 
 /// 硬件读写共用串行队列，部分显示器需约 50 毫秒才能响应 DDC 请求。
 enum BrightnessHardware {
-    static let queue = DispatchQueue(label: "com.shoubian.brightness", qos: .userInitiated)
+    static let queue = DispatchQueue(label: "com.tiwei.puar.brightness", qos: .userInitiated)
 
     private typealias NativeGet = @convention(c) (UInt32, UnsafeMutablePointer<Float>) -> Int32
     private typealias NativeSet = @convention(c) (UInt32, Float) -> Int32

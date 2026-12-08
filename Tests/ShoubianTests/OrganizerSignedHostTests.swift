@@ -12,7 +12,7 @@ extension SignedMenuHostTests {
         guard let appPath = env["SHOUBIAN_ORGANIZER_SIGNED_APP"], let path = env["SHOUBIAN_ORGANIZER_OUTPUT"] else { throw XCTSkip("指定签名包与验收目录后运行") }
         _ = NSApplication.shared
         try require(AXIsProcessTrusted() && CGPreflightPostEventAccess(), "此宿主需要已有的辅助功能及定向事件权限")
-        try require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.shoubian.toolbox").isEmpty, "已有 Puar 实例")
+        try require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.tiwei.puar").isEmpty, "已有 Puar 实例")
         let url = URL(fileURLWithPath: appPath).resolvingSymlinksInPath()
         let bundle = try XCTUnwrap(Bundle(url: url))
         let version = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)

@@ -1,4 +1,4 @@
-package com.shoubian.puar_drop
+package com.tiwei.puarDrop
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -22,9 +22,9 @@ class TransferForegroundService : Service() {
         const val CHANNEL_ID = "puar_drop_transfer_channel"
         const val NOTIFICATION_ID = 52310
 
-        const val ACTION_START = "com.shoubian.puar_drop.action.START_FOREGROUND"
-        const val ACTION_UPDATE = "com.shoubian.puar_drop.action.UPDATE_FOREGROUND"
-        const val ACTION_STOP = "com.shoubian.puar_drop.action.STOP_FOREGROUND"
+        const val ACTION_START = "com.tiwei.puarDrop.action.START_FOREGROUND"
+        const val ACTION_UPDATE = "com.tiwei.puarDrop.action.UPDATE_FOREGROUND"
+        const val ACTION_STOP = "com.tiwei.puarDrop.action.STOP_FOREGROUND"
 
         const val EXTRA_TITLE = "title"
         const val EXTRA_CONTENT = "content"

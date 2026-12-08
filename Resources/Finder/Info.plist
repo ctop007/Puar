@@ -3,7 +3,7 @@
 <plist version="1.0"><dict>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundlePackageType</key><string>XPC!</string>
-<key>CFBundleIdentifier</key><string>com.shoubian.toolbox.finder</string>
+<key>CFBundleIdentifier</key><string>com.tiwei.puar.finder</string>
 <key>CFBundleExecutable</key><string>PuarFinder</string>
 <key>CFBundleName</key><string>PuarFinder</string>
 <key>CFBundleDisplayName</key><string>Puar 右键助手</string>

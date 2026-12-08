@@ -296,7 +296,7 @@ enum RelayFiles {
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
     private static func key(create: Bool) throws -> SymmetricKey {
-        let identity: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"com.shoubian.toolbox.proxy",kSecAttrAccount as String:"library-key"]
+        let identity: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"com.tiwei.puar.proxy",kSecAttrAccount as String:"library-key"]
         var query = identity
         query[kSecReturnData as String] = true
         var value: CFTypeRef?

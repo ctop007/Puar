@@ -13,7 +13,7 @@ previous="$app"
 if [[ -d "$destination/手作.app" && ! -e "$app" ]]; then previous="$destination/手作.app"; fi
 if [[ -e "$previous" ]]; then
   id="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$previous/Contents/Info.plist" 2>/dev/null || true)"
-  [[ "$id" == com.shoubian.toolbox ]] || { echo '同名文件不属于 Puar，请选择其他安装位置。' >&2; exit 1; }
+  [[ "$id" == com.tiwei.puar ]] || { echo '同名文件不属于 Puar，请选择其他安装位置。' >&2; exit 1; }
   executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$previous/Contents/Info.plist")"
   processes="$(/bin/ps -A -o comm=)"
   if grep -Fxq -- "$previous/Contents/MacOS/$executable" <<< "$processes"; then

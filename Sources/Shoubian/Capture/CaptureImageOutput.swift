@@ -103,7 +103,7 @@ enum ImagePasteboard {
         if let tiff = bitmap.tiffRepresentation(using: .lzw, factor: 1) {
             item.setData(tiff, forType: .tiff)
         }
-        item.setString("com.shoubian.toolbox", forType: sourceType)
+        item.setString("com.tiwei.puar", forType: sourceType)
         board.clearContents()
         return board.writeObjects([item])
     }

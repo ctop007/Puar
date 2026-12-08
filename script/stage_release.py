@@ -21,7 +21,7 @@ def signing_identity(previous_apps):
             details = subprocess.run(["/usr/bin/codesign", "-dvv", str(previous)],
                                      capture_output=True, text=True)
             lines = details.stderr.splitlines()
-            if details.returncode == 0 and "Identifier=com.shoubian.toolbox" in lines:
+            if details.returncode == 0 and "Identifier=com.tiwei.puar" in lines:
                 for line in lines:
                     if line.startswith("Authority="):
                         return line.removeprefix("Authority=")
@@ -53,7 +53,7 @@ def stage_mihomo(resources, host, helper, identity, stage):
         subprocess.run(["/usr/bin/lipo", "-create", *slices, "-output", helper], check=True)
     helper.chmod(0o755)
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity,
-                    "--identifier", "com.shoubian.toolbox.mihomo", helper], check=True)
+                    "--identifier", "com.tiwei.puar.mihomo", helper], check=True)
     notices = resources / "Mihomo"
     notices.mkdir()
     for name in ("LICENSE", "mihomo-v1.19.34-source.tar.gz"):
@@ -90,7 +90,7 @@ with (dist / ".build.lock").open("w") as lock, tempfile.TemporaryDirectory(dir=d
     shutil.copyfile(macos / "Puar", standalone_helper)
     standalone_helper.chmod(0o755)
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity,
-                    "--identifier", "com.shoubian.toolbox.helper", str(standalone_helper)], check=True)
+                    "--identifier", "com.tiwei.puar.helper", str(standalone_helper)], check=True)
     plugin = contents / "PlugIns/PuarFinder.appex"
     plugin_macos = plugin / "Contents/MacOS"
     plugin_macos.mkdir(parents=True)
@@ -112,13 +112,13 @@ with (dist / ".build.lock").open("w") as lock, tempfile.TemporaryDirectory(dir=d
         for line in signature.stderr.splitlines():
             if line.startswith("TeamIdentifier=") and not line.endswith("=not set"):
                 team = line.split("=", 1)[1]
-    entitlements = {"com.apple.security.application-groups": [team + ".com.shoubian.toolbox.finder"]}
+    entitlements = {"com.apple.security.application-groups": [team + ".com.tiwei.puar.finder"]}
     host_rights, finder_rights = stage / "host.plist", stage / "finder.plist"
     host_rights.write_bytes(plistlib.dumps(entitlements))
     finder_rights.write_bytes(plistlib.dumps({**entitlements, "com.apple.security.app-sandbox": True}))
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, "--entitlements", finder_rights, plugin], check=True)
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity,
-                    "--entitlements", host_rights, "--identifier", "com.shoubian.toolbox", str(app)], check=True)
+                    "--entitlements", host_rights, "--identifier", "com.tiwei.puar", str(app)], check=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
 
     package = stage / "Puar-macOS.zip"

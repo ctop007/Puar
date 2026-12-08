@@ -83,7 +83,7 @@ struct TransferAnnouncePayload: Codable, Equatable {
 
 /// 局域网 UDP 广播与主动嗅探响应服务。
 final class TransferDiscoveryService {
-    private let queue = DispatchQueue(label: "com.shoubian.transfer.discovery", qos: .utility)
+    private let queue = DispatchQueue(label: "com.tiwei.puar.transfer.discovery", qos: .utility)
     private let udpPort: UInt16
     private var socketFD: Int32 = -1
     private var readSource: DispatchSourceRead?
@@ -320,8 +320,8 @@ enum TransferServerAuthError: Error {
 
 /// 基于 Apple 原生 Network.framework 的流式 HTTP/1.1 文件接收服务端。
 final class TransferHTTPServer {
-    private let queue = DispatchQueue(label: "com.shoubian.transfer.http", qos: .userInitiated, attributes: .concurrent)
-    private let stateQueue = DispatchQueue(label: "com.shoubian.transfer.http.state")
+    private let queue = DispatchQueue(label: "com.tiwei.puar.transfer.http", qos: .userInitiated, attributes: .concurrent)
+    private let stateQueue = DispatchQueue(label: "com.tiwei.puar.transfer.http.state")
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: HTTPConnectionSession] = [:]
     weak var delegate: TransferServerDelegate?

@@ -8,7 +8,7 @@ private struct SnippetReference: Codable, Transferable {
     let id: UUID
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "com.shoubian.toolbox.snippet-reference"))
+        CodableRepresentation(contentType: UTType(exportedAs: "com.tiwei.puar.snippet-reference"))
             .visibility(.ownProcess)
     }
 }

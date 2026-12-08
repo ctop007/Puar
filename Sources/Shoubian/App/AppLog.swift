@@ -49,7 +49,7 @@ enum AppLogLevel: String, CaseIterable, Codable, Sendable {
 
 /// 进程级本地持久化日志写入器，负责脱敏、文件轮转、系统日志同步与异常兜底。
 final class AppFileLogger: @unchecked Sendable {
-    static let subsystem = "com.shoubian.toolbox"
+    static let subsystem = "com.tiwei.puar"
     static let defaultMaxFileBytes: UInt64 = 5 * 1024 * 1024
     static let defaultMaxArchives = 5
 
@@ -80,7 +80,7 @@ final class AppFileLogger: @unchecked Sendable {
         self.directoryPermissions = directoryPermissions
         self.filePermissions = filePermissions
         self.mirrorToOSLog = mirrorToOSLog
-        self.queue = DispatchQueue(label: "com.shoubian.toolbox.log." + fileName, qos: .utility)
+        self.queue = DispatchQueue(label: "com.tiwei.puar.log." + fileName, qos: .utility)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         formatter.timeZone = .current
@@ -306,7 +306,7 @@ enum AppLog {
 /// 监听系统网络路径和活动接口变化，仅在发生切换、断网、恢复或虚拟网卡变动时记录日志，空闲时无轮询开销。
 final class SystemNetworkObserver: @unchecked Sendable {
     private let monitor = NWPathMonitor()
-    private let queue = DispatchQueue(label: "com.shoubian.toolbox.network-observer", qos: .utility)
+    private let queue = DispatchQueue(label: "com.tiwei.puar.network-observer", qos: .utility)
     private var started = false
     private var lastSignature = ""
     var onPathChanged: ((_ summary: String, _ satisfied: Bool) -> Void)?

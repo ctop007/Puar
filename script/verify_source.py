@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="shoubian-independent-", dir="/private/t
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", folder / app_name], check=True)
         with (folder / app_name / "Contents/Info.plist").open("rb") as stream:
             info = plistlib.load(stream)
-        if info["CFBundleIdentifier"] != "com.shoubian.toolbox" or not os.access(folder / binary, os.X_OK):
+        if info["CFBundleIdentifier"] != "com.tiwei.puar" or not os.access(folder / binary, os.X_OK):
             raise SystemExit("解压后的应用标识或可执行权限不正确。")
         extension = folder / app_name / finder
         plugin_info = plistlib.loads((extension / "Contents/Info.plist").read_bytes())
@@ -64,10 +64,10 @@ with tempfile.TemporaryDirectory(prefix="shoubian-independent-", dir="/private/t
         app = folder / app_name
         manifest = {str(p.relative_to(app)): digest(p) for p in app.rglob("*")
                     if p.is_file() and "_CodeSignature" not in p.parts}
-        for path, identifier in [(Path("Contents/MacOS/Puar"), "com.shoubian.toolbox"),
-                                 (core, "com.shoubian.toolbox.mihomo"),
-                                 (helper_binary, "com.shoubian.toolbox.helper"),
-                                 (finder / "Contents/MacOS/PuarFinder", "com.shoubian.toolbox.finder")]:
+        for path, identifier in [(Path("Contents/MacOS/Puar"), "com.tiwei.puar"),
+                                 (core, "com.tiwei.puar.mihomo"),
+                                 (helper_binary, "com.tiwei.puar.helper"),
+                                 (finder / "Contents/MacOS/PuarFinder", "com.tiwei.puar.finder")]:
             executable = work / f"unsigned-{number}-{path.name}"
             shutil.copyfile(app / path, executable)
             subprocess.run(["/usr/bin/codesign", "--remove-signature", executable], check=True)

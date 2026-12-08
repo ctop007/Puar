@@ -32,7 +32,7 @@ package struct FinderStore {
     package static func shared() throws -> Self {
         guard let task = SecTaskCreateFromSelf(nil),
               let groups = SecTaskCopyValueForEntitlement(task, "com.apple.security.application-groups" as CFString, nil) as? [String],
-              let id = groups.first(where: { $0.hasSuffix(".com.shoubian.toolbox.finder") }),
+              let id = groups.first(where: { $0.hasSuffix(".com.tiwei.puar.finder") }),
               let directory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) else {
             throw FinderIntegrationError.sharedFolder
         }

@@ -508,7 +508,7 @@ struct SettingsDiagnostics {
     static let appVersion: String = {
         let bundle = Bundle.main
         let key = "CFBundleShortVersionString"
-        if bundle.bundleIdentifier == "com.shoubian.toolbox", bundle.bundleURL.pathExtension == "app",
+        if bundle.bundleIdentifier == "com.tiwei.puar", bundle.bundleURL.pathExtension == "app",
            let version = bundle.object(forInfoDictionaryKey: key) as? String {
             return version
         }

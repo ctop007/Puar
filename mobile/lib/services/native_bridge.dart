@@ -21,7 +21,7 @@ class NativeBridge {
   NativeBridge._();
   static final NativeBridge instance = NativeBridge._();
 
-  static const MethodChannel _channel = MethodChannel('com.shoubian.puar_drop/native');
+  static const MethodChannel _channel = MethodChannel('com.tiwei.puarDrop/native');
   final StreamController<List<PendingUploadFile>> _sharedController =
       StreamController<List<PendingUploadFile>>.broadcast();
   bool _initialized = false;

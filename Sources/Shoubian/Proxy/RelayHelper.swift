@@ -6,11 +6,11 @@ import SystemConfiguration
 /// 特权代理助手协议常量，供主应用客户端与后台守护进程共同遵循。
 enum RelayHelperProtocol {
     static let version = 1
-    static let label = "com.shoubian.toolbox.helper"
-    static let expectedBundleID = "com.shoubian.toolbox"
-    static let binaryPath = "/Library/PrivilegedHelperTools/com.shoubian.toolbox.helper"
-    static let plistPath = "/Library/LaunchDaemons/com.shoubian.toolbox.helper.plist"
-    static let socketPath = "/var/run/com.shoubian.toolbox.helper.sock"
+    static let label = "com.tiwei.puar.helper"
+    static let expectedBundleID = "com.tiwei.puar"
+    static let binaryPath = "/Library/PrivilegedHelperTools/com.tiwei.puar.helper"
+    static let plistPath = "/Library/LaunchDaemons/com.tiwei.puar.helper.plist"
+    static let socketPath = "/var/run/com.tiwei.puar.helper.sock"
     static let maxMessageBytes = 64 * 1024
     static let coreLogURL = AppLog.helperLogDirectory.appendingPathComponent("mihomo.log")
 }
@@ -491,7 +491,7 @@ final class RelayHelperDaemon: @unchecked Sendable {
     private let setProxyHandler: SystemProxySetter
     private let restoreProxyHandler: SystemProxyRestorer
     private let requireRootOwnershipCheck: Bool
-    private let stateQueue = DispatchQueue(label: "com.shoubian.toolbox.helper.state")
+    private let stateQueue = DispatchQueue(label: "com.tiwei.puar.helper.state")
     private var listenFD: Int32 = -1
     private var stopped = false
     private var sessions = [String: ManagedTun]()

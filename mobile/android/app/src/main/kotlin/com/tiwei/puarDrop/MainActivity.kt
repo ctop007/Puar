@@ -1,4 +1,4 @@
-package com.shoubian.puar_drop
+package com.tiwei.puarDrop
 
 import android.Manifest
 import android.content.ContentValues
@@ -32,7 +32,7 @@ class MainActivity : FlutterActivity() {
         private const val REQ_POST_NOTIFICATIONS = 5231
     }
 
-    private val channelName = "com.shoubian.puar_drop/native"
+    private val channelName = "com.tiwei.puarDrop/native"
     private var methodChannel: MethodChannel? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var pendingSharedFiles: MutableList<Map<String, String>> = mutableListOf()

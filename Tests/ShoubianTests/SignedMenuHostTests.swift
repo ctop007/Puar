@@ -17,7 +17,7 @@ final class SignedMenuHostTests: XCTestCase {
         }
         let releaseURL = URL(fileURLWithPath: staged).resolvingSymlinksInPath()
         let editorURL = URL(fileURLWithPath: synthetic).resolvingSymlinksInPath()
-        let releaseID = "com.shoubian.toolbox"
+        let releaseID = "com.tiwei.puar"
         try require(Bundle(url: releaseURL)?.bundleIdentifier == releaseID, "正式应用标识错误")
         try require(Bundle(url: editorURL)?.bundleIdentifier == "com.shoubian.fixture.ClipboardEditor", "夹具标识错误")
         try require(NSRunningApplication.runningApplications(withBundleIdentifier: releaseID).isEmpty, "已有同标识实例正在运行")
@@ -117,8 +117,8 @@ final class SignedMenuHostTests: XCTestCase {
             throw XCTSkip("使用 script/verify_signed_menu.sh --proxy 运行。")
         }
         _ = NSApplication.shared
-        let bundleID = env["SHOUBIAN_SIGNED_PROXY_BUNDLE_ID"] ?? "com.shoubian.toolbox"
-        try require(bundleID == "com.shoubian.toolbox" || bundleID.hasPrefix("com.shoubian.fixture.menuproxy."), "未知的测试包标识")
+        let bundleID = env["SHOUBIAN_SIGNED_PROXY_BUNDLE_ID"] ?? "com.tiwei.puar"
+        try require(bundleID == "com.tiwei.puar" || bundleID.hasPrefix("com.shoubian.fixture.menuproxy."), "未知的测试包标识")
         let appURL = URL(fileURLWithPath:staged).resolvingSymlinksInPath()
         let core = env["SHOUBIAN_SIGNED_PROXY_CORE"] ?? appURL.appendingPathComponent("Contents/Helpers/mihomo").path
         let home = appURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("proxy-home")
@@ -286,7 +286,7 @@ final class SignedMenuHostTests: XCTestCase {
         let fault = env["SHOUBIAN_MENU_FAULT"] == "1"
         let bundleID = try XCTUnwrap(bundle.bundleIdentifier)
         let isolated = bundleID.hasPrefix("com.shoubian.fixture.settings.")
-        try require(isolated || bundleID == "com.shoubian.toolbox","测试包标识不符")
+        try require(isolated || bundleID == "com.tiwei.puar","测试包标识不符")
         let dir = URL(fileURLWithPath:out).appendingPathComponent(version).appendingPathComponent(fault ? "store-retry" : isolated ? "设置副本" : "正式安装")
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         try require(AXIsProcessTrusted() && CGPreflightPostEventAccess(), "测试宿主需要既有辅助功能和事件权限")
@@ -660,8 +660,8 @@ extension SignedMenuHostTests {
         let bundle = try XCTUnwrap(Bundle(url: url))
         let version = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         let baseline = version == "1.0.0"
-        try require(bundle.bundleIdentifier == "com.shoubian.toolbox" && AXIsProcessTrusted(), "需要正式包和已有 AX 授权")
-        try require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.shoubian.toolbox").isEmpty, "已有 Puar 实例")
+        try require(bundle.bundleIdentifier == "com.tiwei.puar" && AXIsProcessTrusted(), "需要正式包和已有 AX 授权")
+        try require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.tiwei.puar").isEmpty, "已有 Puar 实例")
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent("rp-home-" + UUID().uuidString)
         defer { try? fm.removeItem(at: home) }

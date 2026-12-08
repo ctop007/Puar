@@ -63,7 +63,7 @@ enum AIServiceError: LocalizedError {
 enum AIServiceKeychain {
     private static func query(_ endpoint: AIEndpoint, provider: UUID?) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: provider.map { "com.shoubian.toolbox.ai." + $0.uuidString } ?? "com.shoubian.toolbox.deepseek",
+         kSecAttrService as String: provider.map { "com.tiwei.puar.ai." + $0.uuidString } ?? "com.tiwei.puar.deepseek",
          kSecAttrAccount as String: endpoint.base.absoluteString]
     }
 
@@ -104,7 +104,7 @@ enum AIServiceKeychain {
 
     static func removeKeys(for provider: UUID) throws {
         let fields: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                                     kSecAttrService as String: "com.shoubian.toolbox.ai." + provider.uuidString]
+                                     kSecAttrService as String: "com.tiwei.puar.ai." + provider.uuidString]
         let status = SecItemDelete(fields as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw AIServiceError.keychain }
     }

@@ -33,9 +33,9 @@ struct HostError: LocalizedError {
         let bundle = URL(fileURLWithPath:CommandLine.arguments[1]).resolvingSymlinksInPath()
         let sampler = CommandLine.arguments[2], report = URL(fileURLWithPath:CommandLine.arguments[3])
         let warm = Int(CommandLine.arguments[4])!, duration = Int(CommandLine.arguments[5])!, count = Int(CommandLine.arguments[6])!
-        guard let staged = Bundle(url:bundle), staged.bundleIdentifier == "com.shoubian.toolbox",
+        guard let staged = Bundle(url:bundle), staged.bundleIdentifier == "com.tiwei.puar",
               let executable = staged.executableURL else { throw HostError(message:"测试副本标识错误") }
-        let id = "com.shoubian.toolbox"
+        let id = "com.tiwei.puar"
         let digest = try SHA256.hash(data:Data(contentsOf:executable)).map { String(format:"%02x",$0) }.joined()
         let env = ProcessInfo.processInfo.environment
         if let expected = env["SHOUBIAN_EXPECTED_RELEASE_SHA256"], expected != digest {
