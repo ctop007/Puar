@@ -149,8 +149,9 @@ final class ClipboardPresentationTests: XCTestCase {
         owner.show(invocation: trigger)
         XCTAssertEqual(window.frame, ClipPanelEdge.right.frame(in: screen.visible))
         XCTAssertEqual(search.stringValue, "")
+        // 默认启用“使用后移至最前”，上一步取用的 chosen 已置顶，原第 1 条顺移到第 2 位（⌘2）。
         try press(19, "2", modifiers: .command)
-        XCTAssertEqual(board.string(forType: .string), clips[1].0)
+        XCTAssertEqual(board.string(forType: .string), clips[0].0)
         let reopened = ClipboardController(defaults: prefs, pasteboard: board, database: db)
         defer { reopened.shutdown() }
         XCTAssertEqual(reopened.presentation, .shelf)

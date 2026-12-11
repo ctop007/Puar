@@ -32,6 +32,7 @@ struct RecordingView: View {
         Group {
             switch model.stage {
             case .setup: setup
+            case .countdown where audio: audioCountdown
             case .running, .paused, .pausing: live
             case .draft: draft
             case .saved:
@@ -66,7 +67,7 @@ struct RecordingView: View {
                 Text(audio ? "录音" : "录屏").font(HandworkStyle.sectionTitle)
                 if !audio { scopeMenu }
                 Spacer(minLength: 4)
-                icon("重新框选", "viewfinder", action: model.selectRegion)
+                if !audio { icon("重新框选", "viewfinder", action: model.selectRegion) }
                 icon("取消", "xmark", action: model.hide)
             }
             HStack(spacing: 8) {
@@ -236,17 +237,18 @@ struct RecordingView: View {
             Spacer(minLength: 1)
             Menu {
                 Picker("倒计时", selection: $model.countdownSeconds) {
+                    Text("无倒计时").tag(0)
                     ForEach([3, 5, 10], id: \.self) { Text("\($0) 秒").tag($0) }
                 }.pickerStyle(.inline).labelsHidden()
             } label: {
                 HStack(spacing: 3) {
-                    Text("\(model.countdownSeconds) 秒").monospacedDigit()
+                    Text(model.countdownSeconds == 0 ? "无" : "\(model.countdownSeconds) 秒").monospacedDigit()
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                 }
                 .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.inkAccent)
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .accessibilityLabel("倒计时").accessibilityValue("\(model.countdownSeconds) 秒")
+            .accessibilityLabel("倒计时").accessibilityValue(model.countdownSeconds == 0 ? "无倒计时" : "\(model.countdownSeconds) 秒")
         }
         .frame(minHeight: 21)
     }
@@ -271,6 +273,23 @@ struct RecordingView: View {
         }
         .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
         .accessibilityLabel(title).help(title)
+    }
+
+    private var audioCountdown: some View {
+        HStack(spacing: 9) {
+            ZStack {
+                Circle().fill(RecordingPalette.red.opacity(0.18)).frame(width: 18, height: 18)
+                Image(systemName: "waveform")
+                    .font(.system(size: 9, weight: .bold)).foregroundStyle(RecordingPalette.red)
+            }
+            Text("即将开始录音").font(HandworkStyle.bodyFont)
+            Text("\(model.remaining) 秒")
+                .font(.system(size: 14, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(HandworkStyle.inkAccent)
+            HandworkDivider(vertical: true).frame(height: 16)
+            icon("取消录音", "xmark", action: model.hide)
+        }
+        .padding(.horizontal, 12).frame(height: 40)
     }
 
     private var live: some View {

@@ -31,9 +31,7 @@ enum CoreWatch {
                     return
                 }
                 let text = String(decoding: data, as: UTF8.self)
-                for line in text.components(separatedBy: .newlines) {
-                    logger.appendProcessLine(line, source: sourceTag)
-                }
+                logger.appendProcessLines(text.components(separatedBy: .newlines), source: sourceTag)
             }
         } else {
             child.standardOutput = FileHandle.nullDevice
@@ -229,7 +227,10 @@ struct RelayCoreConfig {
     var controller: Int
     var token: String
     var tun = false
-    var logLevel: AppLogLevel = .info
+    /// 默认使用 warning 级别，避免 Mihomo 为每条连接刷盘写入数百 MB 日志；需要排查连接路由时可在界面随时切换为 info/debug。
+    var logLevel: AppLogLevel = .warning
+    /// 仅用于未连接状态下的独立测速：不开启业务端口与 TUN，只暴露本机控制接口以快速测量节点延迟。
+    var probeOnly = false
     func data() throws -> Data {
         // Mihomo 对所有出口共用这两项设置。以当前组首选节点所属订阅为准。
         let settings = library.networkSettings
@@ -238,32 +239,36 @@ struct RelayCoreConfig {
             p["name"] = node.coreName
             return p
         }
-        var config: [String:Any] = ["mixed-port": port,"bind-address":"127.0.0.1","allow-lan":false,
+        var config: [String:Any] = ["mixed-port": probeOnly ? 0 : port,"bind-address":"127.0.0.1","allow-lan":false,
           "external-controller":"127.0.0.1:\(controller)","secret":token,"mode":route.coreValue,
-          "log-level":logLevel.rawValue,"ipv6":settings.ipv6,"unified-delay":settings.unifiedDelay,"profile":["store-selected":false],
+          "log-level":(probeOnly ? AppLogLevel.error : logLevel).rawValue,"ipv6":settings.ipv6,"unified-delay":settings.unifiedDelay,"profile":["store-selected":false],
           "proxies": nodes,"proxy-groups":[["name":"SHOUBIAN","type":"select","proxies":["REJECT"] + library.nodes.map(\.coreName)]],
-          "rules":library.effectiveRules]
-        if tun {
+          "rules":probeOnly ? ["MATCH,SHOUBIAN"] : library.effectiveRules]
+        if tun && !probeOnly {
             // 让 Mihomo 在 macOS 随 TUN 的启停注册和移除系统解析器。
             config["tun"] = ["enable": true, "stack": "mixed", "auto-route": true, "auto-detect-interface": true,
                              "strict-route": true, "dns-mode": "native", "dns-hijack": ["any:53", "tcp://any:53"]]
-            // 与 Mihomo 的默认地址池分开，避免把上一代理留下的地址映射到另一个域名。
+            // 与 Mihomo 的默认地址池分开，避免把上一代理留下的地址映射到另一个域名；
+            // Fake-IP 模式下代理域名由远端节点解析，本地仅需用国内低延迟 DNS 快速解析直连域名与节点域名，避免并发查询海外 fallback 拖慢国内访问。
             config["dns"] = ["enable": true, "ipv6": settings.ipv6, "enhanced-mode": "fake-ip", "fake-ip-range": "198.19.0.1/16",
-                             "fake-ip-filter": ["*.lan", "*.local", "localhost.ptlogin2.qq.com", "+.stun.*.*", "+.stun.*.*.*"],
-                             "default-nameserver": ["223.5.5.5", "119.29.29.29", "8.8.8.8"],
+                             "fake-ip-filter": ["*.lan", "*.local", "*.arpa", "time.*.com", "ntp.*.com",
+                                                "+.market.xiaomi.com", "localhost.ptlogin2.qq.com",
+                                                "*.msftncsi.com", "www.msftconnecttest.com",
+                                                "+.stun.*.*", "+.stun.*.*.*"],
+                             "default-nameserver": ["223.5.5.5", "119.29.29.29"],
                              "nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
-                             "fallback": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"],
-                             // 临时会话不依赖地理数据库，避免首次解析时下载外部文件。
-                             "fallback-filter": ["geoip": false, "ipcidr": ["0.0.0.0/8", "240.0.0.0/4"]]] as [String: Any]
-            // 对缺少域名的 Fake-IP 连接，从应用的握手中恢复域名。跳过 198.18.0.0/15 之外的地址。
+                             "proxy-server-nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "223.5.5.5"]] as [String: Any]
+            // 同时对 Fake-IP 与绕过系统 DNS 的公网纯 IP 连接（如 HTTPDNS / 客户端缓存 IP）嗅探 HTTP/TLS/QUIC 域名，
+            // 确保国内软件图片与媒体请求能命中域名直连规则；仅跳过私网与回环地址。
             config["sniffer"] = [
-                "enable": true, "parse-pure-ip": true, "force-dns-mapping": false, "override-destination": true,
-                "sniff": ["HTTP": ["ports": ["80", "8080"]], "TLS": ["ports": ["443", "8443"]],
+                "enable": true, "parse-pure-ip": true, "force-dns-mapping": true, "override-destination": true,
+                "sniff": ["HTTP": ["ports": ["80", "8080-8880"], "override-destination": true],
+                          "TLS": ["ports": ["443", "8443"]],
                           "QUIC": ["ports": ["443", "8443"]]],
-                "skip-dst-address": ["0.0.0.0/1", "128.0.0.0/2", "192.0.0.0/6", "196.0.0.0/7",
-                                     "198.0.0.0/12", "198.16.0.0/15", "198.20.0.0/14", "198.24.0.0/13",
-                                     "198.32.0.0/11", "198.64.0.0/10", "198.128.0.0/9", "199.0.0.0/8",
-                                     "200.0.0.0/5", "208.0.0.0/4", "224.0.0.0/3", "::/0"]
+                "skip-domain": ["Mijia Cloud", "+.push.apple.com"],
+                "skip-dst-address": ["10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
+                                     "172.16.0.0/12", "192.168.0.0/16",
+                                     "::1/128", "fc00::/7", "fe80::/10"]
             ] as [String: Any]
         }
         return try JSONSerialization.data(withJSONObject: config, options: [.withoutEscapingSlashes])
@@ -299,7 +304,8 @@ private struct RelayHTTPError: LocalizedError {
 
 struct RelayAPI {
     static let defaultProbeURL = "http://cp.cloudflare.com/generate_204"
-    static let defaultProbeTimeout = 10
+    /// 与主流代理客户端保持一致的 5 秒默认测速超时，避免失效节点长时间拖慢整批测速。
+    static let defaultProbeTimeout = 5
     static func validProbeURL(_ text: String) -> Bool {
         guard let url = URLComponents(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return false }
         return url.host?.isEmpty == false && url.user == nil && url.password == nil && url.fragment == nil
@@ -318,7 +324,7 @@ struct RelayAPI {
         session = URLSession(configuration: baseConfig)
 
         let probeConfig = (baseConfig.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
-        probeConfig.httpMaximumConnectionsPerHost = 16
+        probeConfig.httpMaximumConnectionsPerHost = 64
         probeSession = URLSession(configuration: probeConfig)
     }
     func invalidateAndCancel() {
@@ -410,6 +416,28 @@ struct RelayAPI {
                 // 核心仍在发布选择组，重复选中同一出口是幂等操作。
             }
             try await Task.sleep(for: .seconds(min(0.05, try remaining())))
+        }
+    }
+
+    /// 独立测速核心就绪检查：确认目标节点已注册至核心代理表即可发起延迟探测。
+    func waitForProxies(_ nodes: [String], timeout: TimeInterval = 4) async throws {
+        let until = ProcessInfo.processInfo.systemUptime + timeout
+        let required = Set(nodes)
+        func remaining() throws -> TimeInterval {
+            try Task.checkCancellation()
+            let duration = until - ProcessInfo.processInfo.systemUptime
+            guard duration > 0 else { throw RelayError("测速核心未能及时载入节点列表。") }
+            return duration
+        }
+        while true {
+            do {
+                let response = try await request("/proxies", deadline: try remaining())
+                let proxies = response["proxies"] as? [String: [String: Any]] ?? [:]
+                if required.isSubset(of: proxies.keys) { return }
+            } catch let error as RelayHTTPError where error.status == 404 {
+                // 等待核心完成节点注册。
+            }
+            try await Task.sleep(for: .seconds(min(0.04, try remaining())))
         }
     }
 }

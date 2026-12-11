@@ -18,6 +18,7 @@ struct MenuRelayDashboard: View {
     let openWorkspace: () -> Void
     let resize: () -> Void
     @State private var expanded = false
+    @State private var hoveredNodeID: String?
     private let down = Color(red: 0.40, green: 0.91, blue: 0.88)
     private let up = Color(red: 0.75, green: 0.69, blue: 1)
 
@@ -59,6 +60,17 @@ struct MenuRelayDashboard: View {
                 HandworkSegmentedPicker(options: RelayRoute.allCases.map { .init(value: $0, title: $0.rawValue) },
                                         selection: Binding(get: { relay.route }, set: relay.changeRoute), title: "路由模式")
                     .disabled(relay.applying || relay.starting)
+                if relay.route == .rule, !relay.library.misconfiguredDirectPresets.isEmpty {
+                    let names = relay.library.misconfiguredDirectPresets.map(\.title).joined(separator: "、")
+                    HandworkStatusBanner(
+                        tone: .warning,
+                        message: "「\(names)」当前未设为直连，国内流量可能误走代理。",
+                        actionTitle: "改为直连"
+                    ) {
+                        Task { await relay.fixMisconfiguredDirectPresets() }
+                    }
+                    .disabled(relay.applying || relay.starting)
+                }
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
@@ -69,6 +81,36 @@ struct MenuRelayDashboard: View {
                     .labelsHidden().accessibilityLabel("切换节点组").pickerStyle(.menu)
                     .disabled(relay.starting || relay.applying)
                     Spacer(minLength: 1)
+                    if relay.probingAll && relay.probeTotal > 0 {
+                        Text("\(relay.probeCompleted)/\(relay.probeTotal)")
+                            .font(HandworkStyle.micro.monospacedDigit())
+                            .foregroundStyle(HandworkStyle.textSecondary)
+                            .fixedSize()
+                    }
+                    Button {
+                        if relay.probingAll {
+                            relay.cancelManualProbe()
+                        } else {
+                            Task { await relay.probeAllQueueNodes() }
+                        }
+                    } label: {
+                        Group {
+                            if relay.probingAll {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "gauge.with.dots.needle.50percent")
+                            }
+                        }
+                        .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(HandworkGhostIconButtonStyle())
+                    .accessibilityLabel(relay.probingAll ? "停止测速" : "一键测速")
+                    .help(
+                        relay.probingAll
+                            ? (relay.probeTotal > 0 ? "正在测速 \(relay.probeCompleted)/\(relay.probeTotal)，点击停止" : "正在测速，点击停止")
+                            : "一键测速当前节点组全部节点"
+                    )
+                    .disabled(relay.starting || relay.applying || relay.library.queue.isEmpty)
                     Button(action: configure) {
                         Image(systemName: "slider.horizontal.3").frame(width: 24, height: 24)
                     }.buttonStyle(HandworkGhostIconButtonStyle()).accessibilityLabel("配置智能路由").help("配置智能路由")
@@ -104,8 +146,10 @@ struct MenuRelayDashboard: View {
                 HStack { Text("打开网络代理"); Spacer(); Image(systemName: "arrow.up.right") }
             }.buttonStyle(HandworkSecondaryButtonStyle())
         }
-        .onAppear { relay.load(); resize() }
-        .onChange(of: relay.library.queue) { expanded = false; resize() }
+        .onAppear { relay.load(); relay.setTelemetryPanelVisible(true); resize() }
+        .onDisappear { relay.setTelemetryPanelVisible(false) }
+        .onChange(of: relay.library.selectedGroupID) { expanded = false; resize() }
+        .onChange(of: relay.library.queue) { resize() }
         .onChange(of: relay.status) { resize() }
         .onChange(of: relay.access) { resize() }
     }
@@ -152,19 +196,48 @@ struct MenuRelayDashboard: View {
     }
 
     private func healthRow(_ node: RelayNode) -> some View {
-        let current = node.id == relay.selectedNode
+        let current = node.id == relay.displayedNodeID
+        let hovered = hoveredNodeID == node.id
         let delay = relay.nodeLatencies[node.id]
         let frozen = relay.frozenUntil[node.id].map { $0 > Date() } ?? false
         let health = frozen ? "冻结" : delay?.label ?? "待测"
-        return HStack(spacing: 7) {
-            Image(systemName: current ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(current ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
-            Text(verbatim: node.name).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 2)
-            Text(health).monospacedDigit()
-                .foregroundStyle(frozen || delay == .controllerUnavailable ? HandworkStyle.warningInk : HandworkStyle.textSecondary)
-        }.font(HandworkStyle.caption).padding(.horizontal, 11).frame(height: 29)
-         .accessibilityElement(children: .combine).accessibilityValue(current ? "使用中" : "")
+        let healthColor: Color = if frozen {
+            HandworkStyle.warningInk
+        } else if let delay {
+            switch delay {
+            case .measured(0..<120): HandworkStyle.inkAccent
+            case .measured(120..<300), .controllerUnavailable: HandworkStyle.warningInk
+            default: HandworkStyle.dangerInk
+            }
+        } else {
+            HandworkStyle.textSecondary
+        }
+        return Button {
+            relay.selectNode(node.id)
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: current ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(current ? HandworkStyle.inkAccent : (hovered ? HandworkStyle.inkAccent.opacity(0.75) : HandworkStyle.textTertiary))
+                Text(verbatim: node.name)
+                    .foregroundStyle(current ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 2)
+                Text(health).monospacedDigit()
+                    .foregroundStyle(healthColor)
+            }
+            .font(HandworkStyle.caption)
+            .padding(.horizontal, 11)
+            .frame(maxWidth: .infinity, minHeight: 29, maxHeight: 29, alignment: .leading)
+            .background(current ? HandworkStyle.softAccent : (hovered ? HandworkStyle.canvas.opacity(0.75) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering in
+            hoveredNodeID = isHovering ? node.id : (hoveredNodeID == node.id ? nil : hoveredNodeID)
+        }
+        .disabled(relay.starting || relay.applying)
+        .help(current ? "当前节点：\(node.name)" : "点击立即切换至「\(node.name)」")
+        .accessibilityElement(children: .combine).accessibilityValue(current ? (relay.active ? "使用中" : "已选") : "")
     }
 }
 

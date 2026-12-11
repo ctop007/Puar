@@ -30,7 +30,8 @@ final class ProxyAndShortcutTests: XCTestCase {
         library.queue = [first.nodes[2].id,first.nodes[0].id]
         library.replace(try source(["A","C","D"],id:id))
         XCTAssertEqual(library.queue,[first.nodes[2].id,first.nodes[0].id])
-        XCTAssertThrowsError(try source(["A","A"],id:id))
+        let deduplicated = try source(["A","A"],id:id)
+        XCTAssertEqual(deduplicated.nodes.map(\.name), ["A", "A (2)"])
         XCTAssertEqual(library.nodes.count,3)
         library.replace(try source(["A"],id:UUID()))
         XCTAssertEqual(Set(library.nodes.map(\.id)).count,4)

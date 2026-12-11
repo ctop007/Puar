@@ -36,12 +36,29 @@ final class ProxyReliabilityAndLogTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("app.1.log").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("app.2.log").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("app.3.log").path))
+        // 验证批量外部进程日志写入与删除文件后的自动句柄重建恢复。
+        logger.appendProcessLines(["", "level=warning msg=line-1", "level=error msg=Bearer secretBatchToken"], source: "mihomo-tun")
+        logger.flush()
+        let batchContent = try String(contentsOf: logger.fileURL, encoding: .utf8)
+        XCTAssertTrue(batchContent.contains("[mihomo-tun] level=warning msg=line-1"))
+        XCTAssertTrue(batchContent.contains("[mihomo-tun] level=error msg=Bearer ***"))
+        XCTAssertFalse(batchContent.contains("secretBatchToken"))
+
+        try FileManager.default.removeItem(at: logger.fileURL)
+        logger.log(.info, category: "Recover", "文件被移除后自动重建", sync: true)
+        let recovered = try String(contentsOf: logger.fileURL, encoding: .utf8)
+        XCTAssertTrue(recovered.contains("文件被移除后自动重建"))
     }
 
     func testRelayCoreConfigRespectsConfigurableLogLevel() throws {
         let defaultConfig = RelayCoreConfig(library: RelayLibrary(), route: .rule, port: 17893, controller: 19843, token: "test")
         let defaultObject = try XCTUnwrap(JSONSerialization.jsonObject(with: defaultConfig.data()) as? [String: Any])
-        XCTAssertEqual(defaultObject["log-level"] as? String, "info")
+        XCTAssertEqual(defaultObject["log-level"] as? String, "warning")
+
+        let infoConfig = RelayCoreConfig(library: RelayLibrary(), route: .rule, port: 17893, controller: 19843,
+                                         token: "test", tun: false, logLevel: .info)
+        let infoObject = try XCTUnwrap(JSONSerialization.jsonObject(with: infoConfig.data()) as? [String: Any])
+        XCTAssertEqual(infoObject["log-level"] as? String, "info")
 
         let debugConfig = RelayCoreConfig(library: RelayLibrary(), route: .rule, port: 17893, controller: 19843,
                                           token: "test", tun: true, logLevel: .debug)

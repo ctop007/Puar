@@ -89,8 +89,14 @@ struct CaptureMark: Equatable {
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
-    var font: NSFont { .systemFont(ofSize: tool == .stamp ? max(18, width * 8) : max(12, width * 4.5)) }
-    var textAttributes: [NSAttributedString.Key: Any] { [.foregroundColor: color, .font: font] }
+    var font: NSFont {
+        let size = tool == .stamp ? max(18, width * 8) : max(12, width * 4.5)
+        return SafeDrawingFont.system(ofSize: size) ?? .systemFont(ofSize: size)
+    }
+    var textAttributes: [NSAttributedString.Key: Any] {
+        let size = tool == .stamp ? max(18, width * 8) : max(12, width * 4.5)
+        return SafeDrawingFont.attributes(font: SafeDrawingFont.system(ofSize: size), foregroundColor: color)
+    }
     var style: AnnotationStyle { AnnotationStyle(color: color, width: width, filled: filled, textBackground: backgroundColor) }
     var brushDiameter: CGFloat {
         switch tool {
@@ -125,13 +131,13 @@ struct CaptureMark: Equatable {
         } ?? 0
         let ink: NSColor = luminance > 0.179 ? .black : .white
         let digits = String(number) as NSString
-        var font = NSFont.monospacedDigitSystemFont(ofSize: rect.height * 0.55, weight: .bold)
-        let naturalWidth = digits.size(withAttributes: [.font: font]).width
+        var font = SafeDrawingFont.monospacedDigitSystem(ofSize: rect.height * 0.55, weight: .bold)
+        let naturalWidth = digits.size(withAttributes: SafeDrawingFont.attributes(font: font)).width
         let available = rect.width * 0.76
-        if naturalWidth > available {
-            font = .monospacedDigitSystemFont(ofSize: font.pointSize * available / naturalWidth, weight: .bold)
+        if let currentFont = font, naturalWidth > available, naturalWidth > 0 {
+            font = SafeDrawingFont.monospacedDigitSystem(ofSize: currentFont.pointSize * available / naturalWidth, weight: .bold)
         }
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink]
+        let attributes = SafeDrawingFont.attributes(font: font, foregroundColor: ink)
         let size = digits.size(withAttributes: attributes)
         digits.draw(at: CGPoint(x: a.x - size.width / 2, y: a.y - size.height / 2), withAttributes: attributes)
     }

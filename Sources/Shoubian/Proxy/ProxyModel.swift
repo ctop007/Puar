@@ -41,6 +41,8 @@ struct RelayNodeGroup: Codable, Identifiable, Equatable {
     var nodeIDs: [String]
     var followedSource: UUID?
     var matchPattern: String?
+    /// 当前组内用户手动选定的首选节点 ID；为空时默认使用队列首位节点。
+    var preferredNodeID: String? = nil
 
     static func validatePattern(_ pattern: String) throws -> NSRegularExpression {
         guard !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -98,12 +100,33 @@ struct RelayLibrary: Codable {
                 }
                 groups[i].nodeIDs = newValue
                 groups[i].followedSource = nil
+                if let preferred = groups[i].preferredNodeID, !newValue.contains(preferred) {
+                    groups[i].preferredNodeID = nil
+                }
+            }
+        }
+    }
+
+    /// 当前节点组的首选出口节点；若用户曾手动切换则优先使用该节点，否则取队列第 1 项。
+    var preferredNodeID: String? {
+        get {
+            guard let group = selectedGroup else { return nil }
+            if let preferred = group.preferredNodeID, group.nodeIDs.contains(preferred) { return preferred }
+            return group.nodeIDs.first
+        }
+        set {
+            guard let i = groups.firstIndex(where: { $0.id == selectedGroupID }) else { return }
+            if let value = newValue, groups[i].nodeIDs.contains(value) {
+                groups[i].preferredNodeID = value
+            } else {
+                groups[i].preferredNodeID = nil
             }
         }
     }
 
     var networkSettings: (ipv6: Bool, unifiedDelay: Bool) {
-        let source = queue.first.flatMap { id in sources.first { $0.nodes.contains { $0.id == id } } }
+        let anchorID = preferredNodeID ?? queue.first
+        let source = anchorID.flatMap { id in sources.first { $0.nodes.contains { $0.id == id } } }
         return (source?.ipv6 ?? true, source?.unifiedDelay ?? true)
     }
 
@@ -163,6 +186,9 @@ struct RelayLibrary: Codable {
             } else {
                 groups[i].nodeIDs.removeAll { !valid.contains($0) }
             }
+            if let preferred = groups[i].preferredNodeID, !groups[i].nodeIDs.contains(preferred) {
+                groups[i].preferredNodeID = nil
+            }
         }
     }
 
@@ -203,21 +229,29 @@ enum RelayImport {
             json = try JSONSerialization.data(withJSONObject: ["proxies": links.rows])
         } else { json = try configurationJSON(data) }
         guard let object = try JSONSerialization.jsonObject(with: json) as? [String: Any],
-              let rows = object["proxies"] as? [[String: Any]], !rows.isEmpty, rows.count <= 256 else {
-            throw RelayError("需要含 proxies 的 Mihomo YAML 或 JSON 配置（1 至 256 个节点）。")
+              let rows = object["proxies"] as? [[String: Any]], !rows.isEmpty, rows.count <= 512 else {
+            throw RelayError("需要含 proxies 的 Mihomo YAML 或 JSON 配置（1 至 512 个节点）。")
         }
         let kinds = ["http","socks5","ss","trojan","vmess","vless","hysteria2"]
         let keys = ["tcp-fast-open","tfo","mptcp","tls-fingerprint","authenticated-length","xudp","global-padding","type","server","port","username","password","cipher","uuid","alterId","tls","servername","sni","udp","network","skip-cert-verify","flow","client-fingerprint","packet-encoding"]
         var names = Set<String>()
         let nodes = try rows.enumerated().map { index, row -> RelayNode in
-            guard let name = row["name"] as? String, !name.isEmpty, names.insert(name).inserted,
+            guard let rawName = row["name"] as? String, !rawName.isEmpty,
                   let kind = row["type"] as? String, kinds.contains(kind),
                   let server = row["server"] as? String, !server.isEmpty,
-                  let port = row["port"] as? Int, (1...65535).contains(port) else {
-                throw RelayError("第 \(index + 1) 个节点的名称、协议、主机或端口无效，或存在重名。")
+                  let port = (row["port"] as? Int) ?? (row["port"] as? String).flatMap(Int.init), (1...65535).contains(port) else {
+                throw RelayError("第 \(index + 1) 个节点的名称、协议、主机或端口无效。")
+            }
+            // 订阅中偶发重名节点时自动追加序号去重，避免整份订阅无法导入。
+            var name = rawName
+            if !names.insert(name).inserted {
+                var suffix = 2
+                while !names.insert("\(rawName) (\(suffix))").inserted { suffix += 1 }
+                name = "\(rawName) (\(suffix))"
             }
             let nodeKeys = kind == "hysteria2" ? keys + ["ports","obfs","obfs-password","fingerprint"] : keys
             var safe = row.filter { nodeKeys.contains($0.key) && ($0.value is String || $0.value is NSNumber) }
+            safe["port"] = port
             if let options = row["ws-opts"] as? [String: Any] {
                 var ws = [String:Any]()
                 ws["path"] = options["path"] as? String
@@ -237,18 +271,44 @@ enum RelayImport {
             return RelayNode(id: hash.map { String(format: "%02x", $0) }.joined(), name: name, kind: kind, region: row["region"] as? String ?? row["country"] as? String,
                              config: try JSONSerialization.data(withJSONObject: safe, options: [.sortedKeys]))
         }
+        // 解析订阅中的策略组定义，避免把指向 DIRECT / REJECT 的自定义策略组错映射为代理。
+        let groupActions = parseProxyGroupActions(object["proxy-groups"] as? [[String: Any]] ?? [])
         // 仅导入自包含规则，启动配置中排除外部规则源和脚本。
         var rules = [String]()
         var originalRules = [String]()
         for rule in (object["rules"] as? [String] ?? []) {
             guard let entry = try? RelayRuleText(rule) else { continue }
             originalRules.append(rule.trimmingCharacters(in: .whitespaces))
-            rules.append(entry.wire(action: RelayRuleAction(wire: entry.target) ?? .proxy))
+            let action = resolveImportedRuleAction(target: entry.target, groupActions: groupActions)
+            rules.append(entry.wire(action: action))
         }
         return RelaySource(id: source, address: address, name: name, nodes: nodes, rules: rules,
                            originalRules: originalRules == rules ? nil : originalRules,
                            clientOptions: clientOptions, ipv6: object["ipv6"] as? Bool,
                            unifiedDelay: object["unified-delay"] as? Bool, updated: Date())
+    }
+
+    /// 根据订阅内 proxy-groups 的默认出口推断各策略组的实际行为（直连、拦截或代理）。
+    private static func parseProxyGroupActions(_ groups: [[String: Any]]) -> [String: RelayRuleAction] {
+        var resolved = [String: RelayRuleAction]()
+        for group in groups {
+            guard let name = group["name"] as? String, !name.isEmpty,
+                  let proxies = group["proxies"] as? [String], let first = proxies.first else { continue }
+            if let action = RelayRuleAction(wire: first) {
+                resolved[name] = action
+            }
+        }
+        return resolved
+    }
+
+    /// 将订阅规则中的目标策略名称映射为本机核心出口动作。
+    private static func resolveImportedRuleAction(target: String, groupActions: [String: RelayRuleAction]) -> RelayRuleAction {
+        if let exact = RelayRuleAction(wire: target) { return exact }
+        if let mapped = groupActions[target] { return mapped }
+        let lower = target.trimmingCharacters(in: .whitespaces).lowercased()
+        if lower.contains("直连") || lower.contains("domestic") || lower == "direct" { return .direct }
+        if lower.contains("拦截") || lower.contains("广告") || lower.contains("adblock") { return .reject }
+        return .proxy
     }
 
     static func configurationJSON(_ data: Data) throws -> Data {
@@ -286,6 +346,9 @@ enum RelayImport {
 
 enum RelayFiles {
     static var root: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Shoubian/Proxy") }
+    private static let libraryFileName = "library.sealed"
+    private static let localKeyFileName = ".library-key"
+
     static func privateDirectory(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
@@ -295,31 +358,105 @@ enum RelayFiles {
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
-    private static func key(create: Bool) throws -> SymmetricKey {
-        let identity: [String:Any] = [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"com.tiwei.puar.proxy",kSecAttrAccount as String:"library-key"]
+
+    private static func readKeychainKey() -> (key: SymmetricKey?, status: OSStatus) {
+        let identity: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.tiwei.puar.proxy",
+            kSecAttrAccount as String: "library-key"
+        ]
         var query = identity
         query[kSecReturnData as String] = true
         var value: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &value)
-        if status == errSecSuccess, let bytes = value as? Data { return SymmetricKey(data: bytes) }
-        guard status == errSecItemNotFound, create else { throw RelayError("无法取得钥匙串密钥，已保留订阅文件。") }
-        let key = SymmetricKey(size: .bits256)
-        var add = identity
-        add[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw RelayError("无法保存订阅密钥到钥匙串。") }
-        return key
+        if status == errSecSuccess, let bytes = value as? Data, bytes.count == 32 {
+            return (SymmetricKey(data: bytes), status)
+        }
+        return (nil, status)
     }
-    static func read() throws -> RelayLibrary {
-        let url = root.appendingPathComponent("library.sealed")
+
+    private static func readLocalKey(in directory: URL) -> SymmetricKey? {
+        let keyURL = directory.appendingPathComponent(localKeyFileName)
+        guard let bytes = try? Data(contentsOf: keyURL), bytes.count == 32 else { return nil }
+        return SymmetricKey(data: bytes)
+    }
+
+    private static func writeLocalKey(_ key: SymmetricKey, in directory: URL) throws {
+        let bytes = key.withUnsafeBytes { Data($0) }
+        try store(bytes, at: directory.appendingPathComponent(localKeyFileName))
+    }
+
+    /// 优先使用目录内受限权限密钥文件（0600），避免应用重新签名安装后触发钥匙串 ACL 锁死。
+    private static func resolveKeyForSave(in directory: URL) throws -> SymmetricKey {
+        if let existing = readLocalKey(in: directory) { return existing }
+        if directory.standardizedFileURL == root.standardizedFileURL,
+           let legacy = readKeychainKey().key {
+            try? writeLocalKey(legacy, in: directory)
+            return legacy
+        }
+        let fresh = SymmetricKey(size: .bits256)
+        try writeLocalKey(fresh, in: directory)
+        return fresh
+    }
+
+    static func read() throws -> RelayLibrary { try read(from: root) }
+
+    static func read(from directory: URL) throws -> RelayLibrary {
+        let url = directory.appendingPathComponent(libraryFileName)
         guard FileManager.default.fileExists(atPath: url.path) else { return RelayLibrary() }
-        let clear = try AES.GCM.open(AES.GCM.SealedBox(combined: Data(contentsOf: url)), using: key(create: false))
-        return try JSONDecoder().decode(RelayLibrary.self, from: clear)
+        let sealedData = try Data(contentsOf: url)
+        let box = try AES.GCM.SealedBox(combined: sealedData)
+        if let localKey = readLocalKey(in: directory),
+           let clear = try? AES.GCM.open(box, using: localKey) {
+            return try JSONDecoder().decode(RelayLibrary.self, from: clear)
+        }
+        // 兼容旧版本仅存于钥匙串的加密密钥；读取成功后同步到本地私有密钥文件，后续重装不再失效。
+        if directory.standardizedFileURL == root.standardizedFileURL {
+            let legacy = readKeychainKey()
+            if let legacyKey = legacy.key, let clear = try? AES.GCM.open(box, using: legacyKey) {
+                try? writeLocalKey(legacyKey, in: directory)
+                return try JSONDecoder().decode(RelayLibrary.self, from: clear)
+            }
+            if legacy.status != errSecItemNotFound && legacy.status != errSecSuccess {
+                throw RelayError("无法取得钥匙串密钥（错误码 \(legacy.status)），通常是重新安装或签名变更导致无权访问旧密钥。")
+            }
+        }
+        throw RelayError("无法解密本地订阅库，密钥缺失或文件已损坏。")
     }
-    static func save(_ library: RelayLibrary) throws {
+
+    static func save(_ library: RelayLibrary) throws { try save(library, to: root) }
+
+    static func save(_ library: RelayLibrary, to directory: URL) throws {
         let data = try JSONEncoder().encode(library)
-        let sealed = try AES.GCM.seal(data, using: key(create: true))
+        let key = try resolveKeyForSave(in: directory)
+        let sealed = try AES.GCM.seal(data, using: key)
         guard let bytes = sealed.combined else { throw RelayError("无法加密订阅文件。") }
-        try store(bytes, at: root.appendingPathComponent("library.sealed"))
+        try store(bytes, at: directory.appendingPathComponent(libraryFileName))
+    }
+
+    /// 备份无法解密的旧订阅库文件并清理本地密钥，确保原文件不丢失且新订阅可立即正常导入。
+    @discardableResult
+    static func backupAndReset(in directory: URL = root) throws -> URL? {
+        let fm = FileManager.default
+        let sealedURL = directory.appendingPathComponent(libraryFileName)
+        let keyURL = directory.appendingPathComponent(localKeyFileName)
+        var backupURL: URL?
+        if fm.fileExists(atPath: sealedURL.path) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "yyyyMMdd-HHmmss"
+            let stamp = formatter.string(from: Date())
+            var candidate = directory.appendingPathComponent("\(libraryFileName).backup-\(stamp)")
+            if fm.fileExists(atPath: candidate.path) {
+                candidate = directory.appendingPathComponent("\(libraryFileName).backup-\(stamp)-\(UUID().uuidString.prefix(6))")
+            }
+            try fm.moveItem(at: sealedURL, to: candidate)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: candidate.path)
+            backupURL = candidate
+        }
+        if fm.fileExists(atPath: keyURL.path) {
+            try? fm.removeItem(at: keyURL)
+        }
+        return backupURL
     }
 }

@@ -145,4 +145,58 @@ final class SelectionTranslationTests: XCTestCase {
         popup.present(.failure(.noText), pointer: point)
         XCTAssertEqual(popup.editor?.model.phase, .idle)
     }
+
+    func testEditingSourceTextInSelectionPopupUpdatesInputAndRetranslates() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let endpoint = try TranslationEndpoint(baseURL: "https://example.test/v1", model: "fixture")
+        var translatedInputs: [String] = []
+        let popup = SelectionTranslation(board: board, client: {
+            DeepSeekClient(endpoint: endpoint, key: "fixture") { request in
+                let body = request.httpBody.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                let translated = body.contains("Clipy manager") ? "Clipy 管理器" : "剪辑"
+                translatedInputs.append(body)
+                let reply = #"{"segments":[{"id":0,"text":"\#(translated)"}]}"#
+                let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": reply]]]])
+                return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }, settings: {})
+        defer { popup.dismiss() }
+
+        let point = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        popup.present(.success(try SelectedPassage("clipy")), pointer: point)
+        let panel = try XCTUnwrap(popup.panel)
+        let editor = try XCTUnwrap(popup.editor)
+        let firstDeadline = ContinuousClock.now + .seconds(4)
+        while editor.model.phase == .working, .now < firstDeadline { try await Task.sleep(for: .milliseconds(15)) }
+        XCTAssertFalse(panel.isKeyWindow)
+        XCTAssertEqual(editor.model.translatedText, "剪辑")
+
+        func findTextView(in view: NSView) -> SelectionEditableTextView? {
+            if let match = view as? SelectionEditableTextView { return match }
+            return view.subviews.lazy.compactMap(findTextView).first
+        }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let textView = try XCTUnwrap(panel.contentView.flatMap(findTextView))
+        XCTAssertEqual(textView.string, "clipy")
+
+        // 模拟用户在划词翻译弹窗中直接修改原文，再按回车重新翻译。
+        textView.string = "Clipy manager"
+        NotificationCenter.default.post(name: NSText.didChangeNotification, object: textView)
+        textView.delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: textView))
+        XCTAssertEqual(editor.input, "Clipy manager")
+        XCTAssertEqual(editor.model.phase, .idle)
+        XCTAssertTrue(editor.model.translatedText.isEmpty)
+
+        let handled = textView.delegate?.textView?(textView, doCommandBy: #selector(NSResponder.insertNewline(_:))) ?? false
+        XCTAssertTrue(handled)
+        let secondDeadline = ContinuousClock.now + .seconds(4)
+        while editor.model.phase == .working || editor.model.translatedText.isEmpty, .now < secondDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(editor.model.translatedText, "Clipy 管理器")
+        XCTAssertEqual(translatedInputs.count, 2)
+    }
 }

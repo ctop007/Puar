@@ -107,7 +107,7 @@ final class Shortcuts: ObservableObject {
         if let recordBinding, let chord = chords[action] { recordBinding(chord) }
         else { invoke?(action) }
     }
-    private var clipboardKeyDown = false
+    private var pressedToggleActions = Set<ToolAction>()
     private var events: EventHandlerRef?
     private var refs: [ToolAction:EventHotKeyRef] = [:]
     private let defaults: UserDefaults
@@ -141,9 +141,13 @@ final class Shortcuts: ObservableObject {
         }
     }
     func handle(_ action: ToolAction, isDown: Bool) {
-        if action == .clipboard {
-            guard clipboardKeyDown != isDown else { return }
-            clipboardKeyDown = isDown
+        if action == .clipboard || action == .recording || action == .audioRecording {
+            if isDown {
+                guard pressedToggleActions.insert(action).inserted else { return }
+            } else {
+                pressedToggleActions.remove(action)
+                return
+            }
         }
         if isDown { pressed(action) }
     }
@@ -166,7 +170,7 @@ final class Shortcuts: ObservableObject {
     }
     func isRegistered(_ action: ToolAction) -> Bool { refs[action] != nil }
     func unregister(_ a: ToolAction) {
-        if a == .clipboard { clipboardKeyDown = false }
+        pressedToggleActions.remove(a)
         if let ref = refs.removeValue(forKey: a) { UnregisterEventHotKey(ref) }
     }
     @discardableResult func set(_ action: ToolAction, _ chord: KeyChord?, persist: Bool = true) -> Bool {

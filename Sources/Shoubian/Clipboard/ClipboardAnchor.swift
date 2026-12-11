@@ -68,7 +68,13 @@ struct ClipAnchor {
         let below = max(0, rect.minY - belowGap - bounds.minY)
         let above = max(0, bounds.maxY - rect.maxY - gap)
         let opensBelow = below >= height || below >= above
-        let h = max(1, min(height, opensBelow ? below : above, bounds.height))
+        let h: CGFloat
+        if !atCaret && !spansPointer && height > max(below, above) {
+            // 指针位于屏幕中部且面板在其侧边时，允许利用完整屏幕高度，避免列表被压成小方框。
+            h = max(1, min(height, bounds.height))
+        } else {
+            h = max(1, min(height, opensBelow ? below : above, bounds.height))
+        }
         let y = opensBelow ? rect.minY - belowGap - h : rect.maxY + gap
         return CGRect(x: x, y: min(max(y, bounds.minY), bounds.maxY - h), width: width, height: h)
     }

@@ -197,12 +197,26 @@ final class DesktopTranslation: ObservableObject {
 
     var sourceLanguage: CaptureLanguage { source == .automatic ? detected : source }
     var targetLanguage: CaptureLanguage { target == .automatic ? TextTranslator.preferredTarget(for: sourceLanguage) : target }
-    var visibleBlocks: [OCRBlock] {
-        if showsOriginal { return original }
+    var translatedBlocks: [OCRBlock] {
         if let result = translation.results.first(where: { $0.id == selectedService }), !result.blocks.isEmpty {
             return result.blocks
         }
         return translation.output
+    }
+    /// 识别已完成但译文尚未返回时，先在浮层展示已识别的原文，提供清晰的阶段反馈。
+    var isPreviewingRecognizedText: Bool {
+        !showsOriginal && translatedBlocks.isEmpty && !original.isEmpty
+    }
+    /// 已识别文字的有效字符数（不含空白与换行），用于阶段状态提示。
+    var recognizedCharacterCount: Int {
+        original.reduce(0) { count, block in
+            count + block.text.filter { !$0.isWhitespace && !$0.isNewline }.count
+        }
+    }
+    var visibleBlocks: [OCRBlock] {
+        if showsOriginal { return original }
+        let translated = translatedBlocks
+        return translated.isEmpty ? original : translated
     }
 
     func retry() {
@@ -252,6 +266,7 @@ final class TextTranslator: ObservableObject {
     private var detectedLanguage: CaptureLanguage
     @Published var input: String {
         didSet {
+            guard input != oldValue else { return }
             detectedLanguage = CaptureLanguage.detect(String(input.prefix(512)))
             recognizedBlocks = nil
             model.stop()

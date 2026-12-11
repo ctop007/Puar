@@ -468,9 +468,11 @@ final class RelayHelperDaemon: @unchecked Sendable {
             self.corePath = corePath
         }
 
-        func appendTail(_ line: String) {
+        func appendTail(_ lines: [String]) {
+            guard !lines.isEmpty else { return }
+            let clipped = lines.suffix(20).map { AppFileLogger.redact($0) }
             lock.lock()
-            recentLines.append(line)
+            recentLines.append(contentsOf: clipped)
             if recentLines.count > 20 { recentLines.removeFirst(recentLines.count - 20) }
             lock.unlock()
         }
@@ -751,12 +753,13 @@ final class RelayHelperDaemon: @unchecked Sendable {
                 return
             }
             let text = String(decoding: data, as: UTF8.self)
-            for rawLine in text.components(separatedBy: .newlines) {
+            let lines = text.components(separatedBy: .newlines).compactMap { rawLine -> String? in
                 let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                self?.coreLogger.appendProcessLine(trimmed, source: "mihomo-tun")
-                managed?.appendTail(AppFileLogger.redact(trimmed))
+                return trimmed.isEmpty ? nil : trimmed
             }
+            guard !lines.isEmpty else { return }
+            self?.coreLogger.appendProcessLines(lines, source: "mihomo-tun")
+            managed?.appendTail(lines)
         }
 
         child.terminationHandler = { [weak self, weak managed] proc in

@@ -27,6 +27,31 @@ struct RelayView: View {
                         }
                     }.pickerStyle(.radioGroup)
                 }
+            if model.readError {
+                HandworkCard(padding: 12) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(HandworkTone.warning.ink)
+                            Text("本地订阅库未能打开")
+                                .font(HandworkStyle.rowTitle)
+                            Spacer(minLength: 0)
+                            Button("重试打开") { model.retryLoad() }
+                                .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                            Button("备份并重建订阅库") { model.resetUnreadableLibrary() }
+                                .buttonStyle(HandworkPrimaryButtonStyle()).controlSize(.small)
+                                .disabled(model.active || model.starting || model.applying)
+                        }
+                        Text(verbatim: model.readErrorMessage ?? "可能是重新安装应用后钥匙串访问权限变更导致无法解密旧文件。原文件已保留，可备份后重建本地订阅库。")
+                            .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .overlay {
+                    HandworkStyle.shape(HandworkStyle.Radius.card)
+                        .strokeBorder(HandworkTone.warning.ink.opacity(0.35)).allowsHitTesting(false)
+                }
+            }
             switch model.page {
             case "连接": RelayConnectionPage(model: model)
             case "节点队列": RelayQueuePage(model: model, selected: $selected)
@@ -67,7 +92,7 @@ private struct RelayConnectionPage: View {
     @State private var probeExpanded = false
 
     private var node: RelayNode? {
-        guard let id = model.selectedNode else { return nil }
+        guard let id = model.displayedNodeID else { return nil }
         return model.library.nodes.first { $0.id == id }
     }
     private var locked: Bool { model.active || model.starting }
@@ -174,11 +199,15 @@ private struct RelayConnectionPage: View {
                     Text(verbatim: connection.title).font(HandworkStyle.pageTitle)
                         .accessibilityAddTraits(.isHeader)
                     if let node {
+                        let shownLatency = model.active ? model.latency : model.nodeLatencies[node.id]?.milliseconds
                         HStack(spacing: 6) {
+                            if !model.active {
+                                HandworkBadge(text: "已选", tone: .neutral)
+                            }
                             Text(verbatim: node.name).font(HandworkStyle.rowTitle).lineLimit(1).help(node.name)
-                                .accessibilityLabel("当前节点，\(node.name)")
+                                .accessibilityLabel((model.active ? "当前节点，" : "已选节点，") + node.name)
                             RelayProtocolBadge(kind: node.kind)
-                            if let ms = model.latency {
+                            if let ms = shownLatency {
                                 HandworkBadge(text: "\(ms) ms", icon: "waveform.path.ecg",
                                               tone: ms < 120 ? .accent : (ms < 300 ? .warning : .danger))
                                     .monospacedDigit().accessibilityLabel("最近探测，\(ms) 毫秒")
@@ -335,6 +364,11 @@ private struct RelayQueuePage: View {
     @Binding var selected: Set<String>
     @State private var adding = false
     @State private var editor: RelayNodeGroup?
+    @State private var deletingGroup: RelayNodeGroup?
+    @State private var search = ""
+    @State private var reachableOnly = false
+    @State private var organizing = false
+    @State private var hoveredID: String?
 
     private var queue: [String] {
         get { model.draftQueue ?? model.library.queue }
@@ -345,13 +379,80 @@ private struct RelayQueuePage: View {
         let queued = Set(queue)
         return model.library.nodes.filter { !queued.contains($0.id) }
     }
+    private var hasMeasuredNodes: Bool {
+        queue.contains { model.nodeLatencies[$0]?.milliseconds != nil }
+    }
 
     var body: some View {
+        let nodes = Dictionary(model.library.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayed: [(index: Int, node: RelayNode)] = queue.enumerated().compactMap { index, id in
+            guard let node = nodes[id] else { return nil }
+            if reachableOnly, model.nodeLatencies[id]?.milliseconds == nil { return nil }
+            if !query.isEmpty {
+                let matched = node.name.localizedCaseInsensitiveContains(query)
+                    || node.kind.localizedCaseInsensitiveContains(query)
+                    || (node.region?.localizedCaseInsensitiveContains(query) ?? false)
+                if !matched { return nil }
+            }
+            return (index, node)
+        }
+
         VStack(alignment: .leading, spacing: 10) {
             HandworkCard(padding: 12) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { queueHeading; Spacer(); tools }
-                    VStack(alignment: .leading, spacing: 8) { queueHeading; tools }
+                VStack(alignment: .leading, spacing: 9) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { groupControls; Spacer(minLength: 8); actionTools }
+                        VStack(alignment: .leading, spacing: 8) { groupControls; actionTools }
+                    }
+                    if !queue.isEmpty {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(HandworkStyle.textTertiary)
+                                    .accessibilityHidden(true)
+                                TextField("搜索节点名称、地区或协议（单击卡片直接切换）", text: $search)
+                                    .textFieldStyle(.plain)
+                                if !search.isEmpty {
+                                    Button { search = "" } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(HandworkStyle.textTertiary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("清空搜索")
+                                }
+                            }
+                            .relayInput()
+                            if hasMeasuredNodes {
+                                Toggle("仅看可用", isOn: $reachableOnly)
+                                    .toggleStyle(HandworkSwitchToggleStyle())
+                                    .controlSize(.small)
+                                    .font(HandworkStyle.caption)
+                                    .fixedSize()
+                            }
+                        }
+                    }
+                    if organizing || model.draftQueue != nil {
+                        HandworkDivider()
+                        HStack(spacing: 8) {
+                            Text("调整优先级后点击保存；普通模式下单击任意节点即可直接切换。")
+                                .font(HandworkStyle.caption)
+                                .foregroundStyle(HandworkStyle.textSecondary)
+                            Spacer(minLength: 4)
+                            if model.draftQueue != nil {
+                                HandworkBadge(text: "未保存", tone: .warning, dot: true)
+                                Button("放弃修改") { model.draftQueue = nil }
+                                    .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                            }
+                            Button("保存") {
+                                model.changeQueue(queue)
+                                organizing = false
+                            }
+                            .buttonStyle(HandworkPrimaryButtonStyle()).controlSize(.small)
+                            .disabled(model.draftQueue == nil || model.applying || model.starting)
+                        }
+                    }
                 }
             }
             if queue.isEmpty {
@@ -368,126 +469,324 @@ private struct RelayQueuePage: View {
                     }
                 }
                 Spacer(minLength: 0)
-            } else {
-                let nodes = Dictionary(model.library.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                List(selection: $selected) {
-                    ForEach(Array(queue.enumerated()), id: \.element) { index, id in
-                        if let node = nodes[id] {
-                            queueRow(node, index: index).tag(id)
-                                .listRowSeparator(.hidden).listRowBackground(Color.clear)
-                                .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
-                        }
-                    }.onMove { indices, target in queue.move(fromOffsets: indices, toOffset: target) }
+            } else if displayed.isEmpty {
+                HandworkCard {
+                    HandworkEmptyState(symbol: "magnifyingglass", title: "没有符合条件的节点",
+                                       actionTitle: "清除筛选") {
+                        search = ""
+                        reachableOnly = false
+                    }
                 }
-                .listStyle(.plain).scrollContentBackground(.hidden)
-                .contentMargins(.horizontal, 0, for: .scrollContent)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(displayed, id: \.node.id) { item in
+                            queueRow(item.node, index: item.index)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
                 .accessibilityLabel("节点队列列表")
-                .relaySelection($selected, ids: queue)
-                .onDeleteCommand(perform: manual ? { queue.removeAll(where: selected.contains) } : nil)
             }
-        }.padding(.vertical, 2)
-         .onChange(of: queue, initial: true) { selected.formIntersection(queue) }
-         .onChange(of: model.library.selectedGroupID) { adding = false }
-         .sheet(item: $editor) { RelayGroupEditor(model: model, draft: $0) }
-    }
-
-    @ViewBuilder private var queueHeading: some View {
-        if let group = model.library.selectedGroup, let pattern = group.matchPattern {
-            Button {
-                var draft = group
-                draft.nodeIDs = queue
-                editor = draft
-            } label: {
-                HandworkBadge(text: "正则 · " + pattern, icon: "pencil", tone: .accent)
-            }.buttonStyle(.plain).help("编辑正则：" + pattern).accessibilityLabel("编辑正则：" + pattern)
-             .disabled(model.starting || model.applying)
-        } else {
-            Text("从上到下接替新连接").font(HandworkStyle.rowTitle).fixedSize()
+        }
+        .padding(.vertical, 2)
+        .onChange(of: queue, initial: true) { selected.formIntersection(queue) }
+        .onChange(of: model.library.selectedGroupID) {
+            adding = false
+            reachableOnly = false
+            search = ""
+        }
+        .sheet(item: $editor) { RelayGroupEditor(model: model, draft: $0) }
+        .alert("删除「" + (deletingGroup?.name ?? "") + "」？",
+               isPresented: Binding(get: { deletingGroup != nil }, set: { if !$0 { deletingGroup = nil } })) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                if let deletingGroup { model.deleteGroup(deletingGroup.id) }
+                deletingGroup = nil
+            }
         }
     }
 
-    private var tools: some View {
+    private var groupControls: some View {
         HStack(spacing: 6) {
-            if model.active {
-                Button {
-                    Task { await model.probeAllQueueNodes() }
-                } label: {
-                    HStack(spacing: 5) {
-                        Group {
-                            if model.probingAll { ProgressView().controlSize(.mini) }
-                            else { Image(systemName: "gauge.with.dots.needle.50percent") }
-                        }.frame(width: 14, height: 14).accessibilityHidden(true)
-                        Text(model.probingAll ? "测速中" : "测速")
-                    }.frame(minWidth: 58)
+            Picker("节点组", selection: Binding(get: { model.library.selectedGroupID }, set: model.selectGroup)) {
+                ForEach(model.library.groups) { group in
+                    Text(verbatim: group.name).tag(group.id)
                 }
-                .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
-                .disabled(model.probingAll || model.applying || model.library.queue.isEmpty)
-                .help("测量已保存队列中所有节点的延迟")
             }
+            .labelsHidden().fixedSize()
+            .disabled(model.starting || model.applying)
+
+            if let group = model.library.selectedGroup, let pattern = group.matchPattern {
+                Button {
+                    var draft = group
+                    draft.nodeIDs = queue
+                    editor = draft
+                } label: {
+                    HandworkBadge(text: "正则 · " + pattern, icon: "pencil", tone: .accent)
+                }
+                .buttonStyle(.plain)
+                .help("编辑正则：" + pattern)
+                .disabled(model.starting || model.applying)
+            }
+
+            Menu {
+                Button("新建节点组…") { editor = RelayNodeGroup(id: UUID(), name: "", nodeIDs: []) }
+                if let current = model.library.selectedGroup {
+                    Button("编辑「" + current.name + "」…") {
+                        var draft = current
+                        draft.nodeIDs = queue
+                        editor = draft
+                    }
+                }
+                if model.library.groups.count > 1, let current = model.library.selectedGroup {
+                    Divider()
+                    Button("删除「" + current.name + "」", role: .destructive) { deletingGroup = current }
+                }
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .frame(width: 24, height: 24)
+            }
+            .menuStyle(.borderlessButton).fixedSize()
+            .help("管理节点组")
+            .disabled(model.starting || model.applying)
+        }
+    }
+
+    private var actionTools: some View {
+        HStack(spacing: 6) {
+            Button {
+                if model.probingAll {
+                    model.cancelManualProbe()
+                } else {
+                    Task { await model.probeAllQueueNodes() }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Group {
+                        if model.probingAll { ProgressView().controlSize(.mini) }
+                        else { Image(systemName: "gauge.with.dots.needle.50percent") }
+                    }.frame(width: 14, height: 14).accessibilityHidden(true)
+                    if model.probingAll, model.probeTotal > 0 {
+                        Text("测速 \(model.probeCompleted)/\(model.probeTotal)").monospacedDigit()
+                    } else {
+                        Text(model.probingAll ? "停止测速" : "测速")
+                    }
+                }.frame(minWidth: 58)
+            }
+            .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
+            .disabled(model.applying || model.starting || queue.isEmpty)
+            .help(model.probingAll ? "点击停止测速" : "无需连接即可高并发测量当前队列所有节点的延迟")
+
+            Menu {
+                Button {
+                    _ = model.sortQueueByLatency(persist: model.draftQueue == nil)
+                } label: {
+                    Label("立即按延迟从低到高排序", systemImage: "arrow.up.arrow.down")
+                }
+                .disabled(!hasMeasuredNodes || model.applying || model.starting)
+                Divider()
+                Toggle("测速后自动按延迟排序", isOn: $model.autoSortByLatency)
+            } label: {
+                Label("延迟排序", systemImage: "arrow.up.arrow.down")
+            } primaryAction: {
+                if hasMeasuredNodes && !model.applying && !model.starting {
+                    _ = model.sortQueueByLatency(persist: model.draftQueue == nil)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(hasMeasuredNodes ? "点击立即按延迟排序，点击箭头切换自动排序" : "测速后可按延迟排序，点击箭头设置自动排序")
+
             if manual {
-                Button { adding.toggle() } label: { Label("加入节点", systemImage: "plus") }
+                Button { adding.toggle() } label: { Label("加入", systemImage: "plus") }
                     .labelStyle(.titleAndIcon).buttonStyle(HandworkSecondaryButtonStyle()).disabled(available.isEmpty)
                     .popover(isPresented: $adding) {
                         RelayNodePicker(nodes: available) { ids in
-                            queue.append(contentsOf: ids)
-                            selected = Set(ids)
+                            var updated = queue
+                            updated.append(contentsOf: ids)
+                            if model.draftQueue == nil && !organizing {
+                                model.changeQueue(updated)
+                            } else {
+                                queue = updated
+                            }
                             if available.isEmpty { adding = false }
                         }.padding(14).frame(width: 350, height: 370)
                     }
             }
-            RelayPriorityTools(ids: Binding(get: { queue }, set: { queue = $0 }), selected: $selected, allowsRemoval: manual)
-            if model.draftQueue != nil { HandworkBadge(text: "未保存", tone: .warning, dot: true) }
-            Button("保存") { model.changeQueue(queue) }.buttonStyle(HandworkPrimaryButtonStyle())
-                .disabled(model.draftQueue == nil || model.applying || model.starting)
+
+            Button {
+                organizing.toggle()
+            } label: {
+                Label(organizing ? "完成整理" : "整理", systemImage: organizing ? "checkmark" : "arrow.up.arrow.down.circle")
+            }
+            .labelStyle(.titleAndIcon)
+            .buttonStyle(HandworkSecondaryButtonStyle())
+            .fixedSize()
+            .disabled(queue.isEmpty || model.applying || model.starting)
+            .help(organizing ? "退出顺序整理模式" : "手动微调节点顺序或移出节点")
         }
-        .buttonStyle(HandworkGhostIconButtonStyle()).labelStyle(.iconOnly)
     }
 
     private func queueRow(_ node: RelayNode, index: Int) -> some View {
-        let active = model.active && model.selectedNode == node.id
-        let isSelected = selected.contains(node.id)
+        let isLiveActive = model.active && model.selectedNode == node.id
+        let isChosen = model.displayedNodeID == node.id
+        let isHovered = hoveredID == node.id
         let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
+
         return HStack(spacing: 10) {
-            Text(String(index + 1)).font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(active ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                .frame(minWidth: 30, minHeight: 26)
-                .background(active ? HandworkStyle.softAccent : HandworkStyle.canvas,
-                            in: HandworkStyle.shape(HandworkStyle.Radius.small))
-                .overlay(alignment: .bottomTrailing) {
-                    if active { RelayStatusLight(tone: .accent, size: 13, animates: true).offset(x: 3, y: 2) }
+            ZStack {
+                if isLiveActive {
+                    RelayStatusLight(tone: .accent, size: 18, animates: true)
+                } else if isChosen {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(HandworkStyle.accent)
+                } else {
+                    Text(String(index + 1))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(isHovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                 }
-                .accessibilityLabel(active ? "第 \(index + 1) 项，当前节点" : "第 \(index + 1) 项")
-            RelayNodeDetails(node: node)
-            if model.active { latencyBadge(model.nodeLatencies[node.id]) }
-            if manual {
-                Button { queue.removeAll { $0 == node.id } } label: { Label("移出" + node.name, systemImage: "xmark") }
-                    .labelStyle(.iconOnly).buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small).help("移出节点")
             }
-            Image(systemName: "line.3.horizontal").font(HandworkStyle.caption)
-                .foregroundStyle(HandworkStyle.textTertiary).accessibilityHidden(true)
+            .frame(width: 28, height: 26)
+            .background(isChosen ? HandworkStyle.softAccent : HandworkStyle.canvas,
+                        in: HandworkStyle.shape(HandworkStyle.Radius.small))
+            .accessibilityLabel(isLiveActive ? "第 \(index + 1) 项，使用中" : (isChosen ? "第 \(index + 1) 项，已选节点" : "第 \(index + 1) 项"))
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(verbatim: node.name)
+                        .font(HandworkStyle.rowTitle)
+                        .foregroundStyle(isChosen ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(node.name)
+                    if isLiveActive {
+                        HandworkBadge(text: "使用中", tone: .accent)
+                    } else if isChosen {
+                        HandworkBadge(text: "已选", tone: .accent)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            if let region = node.region, !region.isEmpty { HandworkBadge(text: region) }
+            RelayProtocolBadge(kind: node.kind)
+            latencyBadge(model.nodeLatencies[node.id], nodeID: node.id)
+
+            if organizing {
+                HStack(spacing: 2) {
+                    Button { moveNode(at: index, delta: -1) } label: { Image(systemName: "arrow.up") }
+                        .disabled(index == 0).help("上移")
+                    Button { moveNode(at: index, delta: 1) } label: { Image(systemName: "arrow.down") }
+                        .disabled(index >= queue.count - 1).help("下移")
+                    if manual {
+                        Button { queue.removeAll { $0 == node.id } } label: { Image(systemName: "xmark") }
+                            .help("移出节点")
+                    }
+                }
+                .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
+            }
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(isSelected ? HandworkStyle.softAccent : HandworkStyle.surface, in: shape)
-        .overlay { shape.strokeBorder(isSelected ? HandworkStyle.accent.opacity(0.55) : HandworkStyle.stroke).allowsHitTesting(false) }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(
+            isChosen ? HandworkStyle.softAccent : (isHovered ? HandworkStyle.surface.opacity(0.95) : HandworkStyle.surface),
+            in: shape
+        )
+        .overlay {
+            shape.strokeBorder(
+                isChosen ? HandworkStyle.accent.opacity(0.75)
+                    : (isHovered ? HandworkStyle.accent.opacity(0.32) : HandworkStyle.stroke),
+                lineWidth: isChosen ? 1.4 : 1
+            ).allowsHitTesting(false)
+        }
         .contentShape(shape)
+        .onHover { hovering in
+            hoveredID = hovering ? node.id : (hoveredID == node.id ? nil : hoveredID)
+        }
+        .onTapGesture {
+            guard !model.applying, !model.starting else { return }
+            model.selectNode(node.id)
+        }
+        .contextMenu {
+            Button {
+                model.selectNode(node.id)
+            } label: {
+                Label(model.active ? "立即切换至此节点" : "设为首选节点", systemImage: "checkmark.circle")
+            }
+            Button {
+                Task { await model.probeNode(node.id) }
+            } label: {
+                Label("单独测速", systemImage: "gauge.with.dots.needle.50percent")
+            }
+            .disabled(model.probingAll)
+            Divider()
+            if index > 0 {
+                Button {
+                    var updated = queue
+                    updated.remove(at: index)
+                    updated.insert(node.id, at: 0)
+                    applyInlineReorder(updated)
+                } label: {
+                    Label("移到最前", systemImage: "arrow.up.to.line")
+                }
+            }
+            if manual {
+                Button(role: .destructive) {
+                    var updated = queue
+                    updated.removeAll { $0 == node.id }
+                    applyInlineReorder(updated)
+                } label: {
+                    Label("移出当前组", systemImage: "trash")
+                }
+            }
+        }
     }
 
-    private func latencyBadge(_ measurement: RelayProbeOutcome?) -> some View {
-        ZStack {
-            if let measurement {
-                let tone: HandworkTone = switch measurement {
-                case .measured(0..<120): .accent
-                case .measured(120..<300), .controllerUnavailable: .warning
-                default: .danger
+    private func moveNode(at index: Int, delta: Int) {
+        let target = index + delta
+        guard queue.indices.contains(index), queue.indices.contains(target) else { return }
+        var updated = queue
+        updated.swapAt(index, target)
+        queue = updated
+    }
+
+    private func applyInlineReorder(_ updated: [String]) {
+        if model.draftQueue == nil && !organizing {
+            model.changeQueue(updated)
+        } else {
+            queue = updated
+        }
+    }
+
+    private func latencyBadge(_ measurement: RelayProbeOutcome?, nodeID: String) -> some View {
+        Button {
+            Task { await model.probeNode(nodeID) }
+        } label: {
+            ZStack {
+                if let measurement {
+                    let tone: HandworkTone = switch measurement {
+                    case .measured(0..<120): .accent
+                    case .measured(120..<300), .controllerUnavailable: .warning
+                    default: .danger
+                    }
+                    Text(verbatim: measurement.label)
+                        .font(HandworkStyle.micro).foregroundStyle(tone.ink).lineLimit(1)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(tone.fill, in: Capsule())
+                        .accessibilityLabel(measurement.milliseconds.map { "延迟 \($0) 毫秒，点击重新测速" } ?? (measurement.label + "，点击重新测速"))
+                } else {
+                    Text("测速")
+                        .font(HandworkStyle.micro).foregroundStyle(HandworkStyle.textTertiary).lineLimit(1)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(HandworkStyle.canvas, in: Capsule())
+                        .accessibilityLabel("点击测量此节点延迟")
                 }
-                Text(verbatim: measurement.label)
-                    .font(HandworkStyle.micro).foregroundStyle(tone.ink).lineLimit(1)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(tone.fill, in: Capsule())
-                    .accessibilityLabel(measurement.milliseconds.map { "延迟 \($0) 毫秒" } ?? measurement.label)
-                    .help(measurement == .controllerUnavailable ? "本机核心未返回测速结果，稍后重试" : measurement.label)
-            }
-        }.frame(width: 54, height: 18)
+            }.frame(width: 56, height: 20)
+        }
+        .buttonStyle(.plain)
+        .disabled(model.probingAll || model.applying || model.starting)
+        .help(measurement == .controllerUnavailable ? "本机核心未返回测速结果，点击重试" : "点击单独测量此节点延迟")
     }
 
 }
@@ -495,6 +794,8 @@ private struct RelayQueuePage: View {
 private struct RelaySubscriptionPage: View {
     @ObservedObject var model: ProxyController
     @State private var deletion: RelaySource?
+    @State private var pendingResetImport: RelaySource?
+    @State private var maskAddress = false
     private var busy: Bool { model.syncing || model.applying || model.starting }
 
     var body: some View {
@@ -545,6 +846,19 @@ private struct RelaySubscriptionPage: View {
         } message: { source in
             Text("将从本机移除「\(source.name)」及其队列节点。" + deletionImpact(source))
         }
+        .alert("无法打开原有本地订阅库", isPresented: Binding(get: { pendingResetImport != nil }, set: { if !$0 { pendingResetImport = nil } }),
+               presenting: pendingResetImport) { source in
+            Button("取消", role: .cancel) {}
+            Button("重试读取") {
+                model.retryLoad()
+                if !model.readError { Task { await model.accept(source) } }
+            }
+            Button("备份旧文件并导入") {
+                Task { await model.resetAndAccept(source) }
+            }
+        } message: { _ in
+            Text("检测到旧订阅库因重装应用或钥匙串授权变更无法解密。是否先将原文件备份为副本并重建本地订阅库，然后立即完成本次导入？")
+        }
     }
 
     private var importCard: some View {
@@ -556,8 +870,35 @@ private struct RelaySubscriptionPage: View {
                         .toggleStyle(HandworkSwitchToggleStyle()).controlSize(.small).font(HandworkStyle.caption)
                 }
                 HStack(spacing: 8) {
-                    SecureField("HTTPS 订阅地址", text: $model.address).relayInput()
+                    HStack(spacing: 6) {
+                        Group {
+                            if maskAddress {
+                                SecureField("HTTPS 订阅地址", text: $model.address)
+                            } else {
+                                TextField("HTTPS 订阅地址", text: $model.address)
+                            }
+                        }
+                        .textFieldStyle(.plain)
                         .onSubmit { if !busy { model.fetch() } }
+                        if !model.address.isEmpty {
+                            Button { model.address = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(HandworkStyle.textTertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("清空订阅地址")
+                            .accessibilityLabel("清空订阅地址")
+                        }
+                        Button { maskAddress.toggle() } label: {
+                            Image(systemName: maskAddress ? "eye.slash" : "eye")
+                                .font(.system(size: 12))
+                                .foregroundStyle(HandworkStyle.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(maskAddress ? "显示订阅地址" : "隐藏订阅地址")
+                        .accessibilityLabel(maskAddress ? "显示订阅地址" : "隐藏订阅地址")
+                    }
+                    .relayInput()
                     Button("预览") { model.fetch() }.buttonStyle(HandworkPrimaryButtonStyle())
                         .disabled(model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("从文件导入…") { model.importFile() }.buttonStyle(HandworkSecondaryButtonStyle())
@@ -573,7 +914,18 @@ private struct RelaySubscriptionPage: View {
                 HandworkSectionHeader(title: original == nil ? "导入预览" : "更新预览", count: source.nodes.count, subtitle: source.name) {
                     HStack(spacing: 8) {
                         Button("取消", action: model.cancelPreview).buttonStyle(HandworkSecondaryButtonStyle())
-                        Button(original == nil ? "确认导入" : "确认更新") { Task { await model.accept(source) } }
+                        Button(original == nil ? "确认导入" : "确认更新") {
+                            if model.readError {
+                                model.retryLoad()
+                                if model.readError {
+                                    pendingResetImport = source
+                                } else {
+                                    Task { await model.accept(source) }
+                                }
+                            } else {
+                                Task { await model.accept(source) }
+                            }
+                        }
                             .buttonStyle(HandworkPrimaryButtonStyle())
                     }.disabled(busy)
                 }
@@ -730,7 +1082,7 @@ private struct RelayNodeDetails: View {
     }
 }
 
-private struct RelayProtocolBadge: View {
+struct RelayProtocolBadge: View {
     let kind: String
 
     var body: some View {

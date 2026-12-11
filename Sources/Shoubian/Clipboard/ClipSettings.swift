@@ -43,6 +43,12 @@ struct ClipSettings: View {
                     detail: controller.directPaste && !trusted ? "允许辅助功能后，可直接粘贴到原输入框。" : nil,
                     enabled: Binding(get: { controller.directPaste }, set: { controller.setPreference($0, key: ClipPref.paste) })
                 )
+                PreferenceRule()
+                PreferenceSwitch(
+                    title: "使用后移至最前",
+                    detail: "复制或粘贴某条历史记录后，自动将其移到列表顶部。",
+                    enabled: Binding(get: { controller.moveToTopAfterUse }, set: { controller.setPreference($0, key: ClipPref.moveToTop) })
+                )
             }
             PreferenceCard("记录范围") {
                 PreferenceSwitch(title: "保存剪贴板历史", enabled: Binding(get: { controller.historyEnabled }, set: { enabled in

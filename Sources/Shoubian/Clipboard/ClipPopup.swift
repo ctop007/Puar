@@ -403,7 +403,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         if owner.paused && tab == 0 { hint.stringValue = "已暂停记录" }
         actionHint.title = owner.canOfferPaste ? "↵  粘贴到\(owner.destination)" : "↵  复制并返回"
         actionHint.isHidden = items.isEmpty || hasError
-        let listHeight = items.prefix(8).reduce(CGFloat.zero) { $0 + ClipCell.height(for: $1) + table.intercellSpacing.height }
+        let listHeight = items.prefix(owner.caretVisibleCount).reduce(CGFloat.zero) { $0 + ClipCell.height(for: $1) + table.intercellSpacing.height }
         let wanted: CGFloat = 80 + max(86, listHeight)
         if let anchor {
             let frame = isShelf ? owner.edge.frame(in: anchor.screen.visible) : anchor.panelFrame(height: wanted)
@@ -614,6 +614,14 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
                 choice.representedObject = edge.rawValue
                 choice.state = owner.edge == edge ? .on : .off
             }
+        } else {
+            styleMenu.addItem(.separator())
+            for visibleCount in ClipPref.caretVisibleCountOptions {
+                let choice = styleMenu.addItem(withTitle: "展示 \(visibleCount) 条", action: #selector(changeCaretVisibleCount(_:)), keyEquivalent: "")
+                choice.target = self
+                choice.tag = visibleCount
+                choice.state = owner.caretVisibleCount == visibleCount ? .on : .off
+            }
         }
         menu.addItem(withTitle: "显示方式", action: nil, keyEquivalent: "").submenu = styleMenu
         menu.addItem(withTitle: "新建片段…", action: #selector(newSnippet), keyEquivalent: "").target = self
@@ -637,6 +645,9 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         if let raw = item.representedObject as? String, let edge = ClipPanelEdge(rawValue: raw) {
             owner.setPresentation(.shelf, edge: edge)
         }
+    }
+    @objc private func changeCaretVisibleCount(_ item: NSMenuItem) {
+        owner.setPreference(item.tag, key: ClipPref.caretVisibleCount)
     }
     @objc private func pause() { owner.setPreference(!owner.paused, key: ClipPref.paused) }
     @objc private func settings() { owner.showSettings() }

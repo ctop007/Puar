@@ -133,29 +133,67 @@ final class RecordingLayoutTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = RecordingController(root: root, preferences: prefs)
         defer { model.shutdown(); prefs.removePersistentDomain(forName: suite) }
+        var selectCalls = 0
         var select: ((NSScreen?, CGRect?) -> Void)?
-        model.chooseRegion = { select = $0 }
-        for audio in [false, true] {
-            let title = audio ? "录音" : "录屏"
-            func controls() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.title == title } }
-            var cancelled = false
-            model.configureRecording(audio: audio) { cancelled = true }
-            XCTAssertNil(controls())
-            try XCTUnwrap(select)(screen, box)
-            XCTAssertEqual(model.mode, audio ? .audio : .region)
-            XCTAssertEqual(model.region, RecordingScope.localRegion(box, screen: screen.frame))
-            let panel = try XCTUnwrap(controls())
-            XCTAssertLessThan(panel.frame.maxY, box.minY)
-            if audio {
-                model.microphone = false; model.systemSound = false; model.start()
-                XCTAssertEqual(model.message, "请至少选择一个音源。")
-            }
-            model.hide()
-            XCTAssertTrue(cancelled)
-            XCTAssertNil(controls())
-            XCTAssertFalse(NSApp.windows.contains { $0.isVisible && $0.title == "录制范围" })
-            XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+        model.chooseRegion = {
+            selectCalls += 1
+            select = $0
         }
+
+        // 录屏需要先划屏框选区域，再弹出录屏面板。
+        func controls(_ title: String) -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.title == title } }
+        var videoCancelled = false
+        model.configureRecording(audio: false) { videoCancelled = true }
+        XCTAssertEqual(selectCalls, 1)
+        XCTAssertNil(controls("录屏"))
+        try XCTUnwrap(select)(screen, box)
+        XCTAssertEqual(model.mode, .region)
+        XCTAssertEqual(model.region, RecordingScope.localRegion(box, screen: screen.frame))
+        let videoPanel = try XCTUnwrap(controls("录屏"))
+        XCTAssertLessThan(videoPanel.frame.maxY, box.minY)
+        model.hide()
+        XCTAssertTrue(videoCancelled)
+        XCTAssertNil(controls("录屏"))
+        XCTAssertFalse(NSApp.windows.contains { $0.isVisible && $0.title == "录制范围" })
+
+        // 录音不应触发划屏选区，应直接弹出录音控制面板且不显示全屏录制范围遮罩。
+        var audioCancelled = false
+        model.configureRecording(audio: true) { audioCancelled = true }
+        XCTAssertEqual(selectCalls, 1, "录音不应调用划屏选区")
+        XCTAssertEqual(model.mode, .audio)
+        XCTAssertNil(model.region)
+        XCTAssertNotNil(controls("录音"))
+        XCTAssertFalse(NSApp.windows.contains { $0.isVisible && $0.title == "录制范围" })
+        model.microphone = false; model.systemSound = false; model.start()
+        XCTAssertEqual(model.message, "请至少选择一个音源。")
+        model.hide()
+        XCTAssertTrue(audioCancelled)
+        XCTAssertNil(controls("录音"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @MainActor func testAudioShortcutStopsDuringCountdownWithoutRegionPicker() async throws {
+        let suite = "shoubian.recording.shortcut." + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        prefs.set(false, forKey: "record.audio.systemSound")
+        prefs.set(false, forKey: "record.audio.microphone")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let downloads = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let model = RecordingController(root: root, downloads: downloads, preferences: prefs)
+        defer {
+            model.shutdown()
+            prefs.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.removeItem(at: downloads)
+        }
+        var regionCalled = false
+        model.chooseRegion = { _ in regionCalled = true }
+        model.configureRecording(audio: true)
+        XCTAssertFalse(regionCalled)
+        XCTAssertEqual(model.mode, .audio)
+        XCTAssertEqual(model.defaultSaveFolder, downloads.path)
+        model.hide()
     }
 
     /// The input picker, permission recovery actions, and primary button should all be readable.

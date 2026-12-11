@@ -204,13 +204,17 @@ private final class GuideView: NSView {
             let circle = CGRect(x: center.x - 42, y: center.y - 42, width: 84, height: 84)
             NSColor(white: 0.08, alpha: 0.9).setFill()
             NSBezierPath(ovalIn: circle).fill()
-            let digit = NSAttributedString(string: String(number), attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 48, weight: .semibold), .foregroundColor: NSColor.white])
+            let digit = NSAttributedString(string: String(number), attributes: SafeDrawingFont.attributes(
+                font: SafeDrawingFont.monospacedDigitSystem(ofSize: 48, weight: .semibold),
+                foregroundColor: NSColor.white
+            ))
             digit.draw(at: CGPoint(x: center.x - digit.size().width / 2, y: center.y - digit.size().height / 2))
         } else {
             let (w, h) = RecordingScope.videoDimensions(target.size, scale: scale)
-            let text = NSAttributedString(string: "\(w) × \(h)", attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.white])
+            let text = NSAttributedString(string: "\(w) × \(h)", attributes: SafeDrawingFont.attributes(
+                font: SafeDrawingFont.monospacedDigitSystem(ofSize: 11, weight: .semibold),
+                foregroundColor: NSColor.white
+            ))
             let size = CGSize(width: text.size().width + 12, height: text.size().height + 4)
             let box = CaptureGeometry.inside(CGRect(origin: CGPoint(x: target.minX, y: target.maxY + 2), size: size), bounds)
             recordingSelectionColor.setFill()

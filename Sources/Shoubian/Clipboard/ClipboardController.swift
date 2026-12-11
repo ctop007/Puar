@@ -8,14 +8,19 @@ enum ClipPref {
     static let history = "clipboard.history"
     static let paused = "clipboard.paused"
     static let paste = "clipboard.directPaste"
+    static let moveToTop = "clipboard.moveToTop"
     static let days = "clipboard.days"
     static let limit = "clipboard.limit"
     static let presentation = "clipboard.presentation"
     static let edge = "clipboard.edge"
+    static let caretVisibleCount = "clipboard.caretVisibleCount"
+    static let caretVisibleCountOptions = [8, 10, 12, 15, 20, 25, 30]
+    static let defaultCaretVisibleCount = 15
     static let excluded = "clipboard.exclusions"
     static func register(_ defaults: UserDefaults) {
-        defaults.register(defaults: [history: false, paused: false, paste: false,
-            days: 7, limit: 200, excluded: "", presentation: ClipPresentation.caret.rawValue, edge: ClipPanelEdge.bottom.rawValue])
+        defaults.register(defaults: [history: false, paused: false, paste: false, moveToTop: true,
+            days: 7, limit: 200, excluded: "", presentation: ClipPresentation.caret.rawValue,
+            edge: ClipPanelEdge.bottom.rawValue, caretVisibleCount: defaultCaretVisibleCount])
     }
 }
 
@@ -79,6 +84,11 @@ final class ClipboardController: NSObject, ObservableObject {
     var historyEnabled: Bool { defaults.bool(forKey: ClipPref.history) }
     var paused: Bool { defaults.bool(forKey: ClipPref.paused) }
     var directPaste: Bool { defaults.bool(forKey: ClipPref.paste) }
+    var moveToTopAfterUse: Bool { defaults.bool(forKey: ClipPref.moveToTop) }
+    var caretVisibleCount: Int {
+        let stored = defaults.integer(forKey: ClipPref.caretVisibleCount)
+        return min(max(stored == 0 ? ClipPref.defaultCaretVisibleCount : stored, 5), 30)
+    }
     var days: Int { max(1, defaults.integer(forKey: ClipPref.days)) }
     var limit: Int { max(1, defaults.integer(forKey: ClipPref.limit)) }
     var customExclusions: [String] {
@@ -87,13 +97,23 @@ final class ClipboardController: NSObject, ObservableObject {
 
     func resetInteractionPreferences() {
         objectWillChange.send()
-        for key in [ClipPref.history, ClipPref.paste, ClipPref.paused, ClipPref.presentation, ClipPref.edge] { defaults.removeObject(forKey: key) }
+        for key in [ClipPref.history, ClipPref.paste, ClipPref.paused, ClipPref.moveToTop,
+                    ClipPref.presentation, ClipPref.edge, ClipPref.caretVisibleCount] {
+            defaults.removeObject(forKey: key)
+        }
         reconfigure()
     }
 
     func setPreference(_ value: Any, key: String) {
         objectWillChange.send()
         defaults.set(value, forKey: key)
+        if key == ClipPref.caretVisibleCount {
+            popup?.reload()
+            return
+        }
+        if key == ClipPref.moveToTop {
+            return
+        }
         reconfigure()
         refresh()
     }
@@ -168,7 +188,7 @@ final class ClipboardController: NSObject, ObservableObject {
 
     func poll() {
         guard monitoring, !readingSelection else { return }
-        if Date().timeIntervalSince(lastSweep) >= 3600 { refresh() }
+        if Date().timeIntervalSince(lastSweep) >= 3600 { sweepExpired() }
         let snapshot = pasteboard.changeCount
         guard snapshot != change else { idleTicks = min(idleTicks + 1, 30); return }
         change = snapshot
@@ -226,6 +246,30 @@ final class ClipboardController: NSObject, ObservableObject {
     }
 
     func refresh() { lastSweep = Date(); mutate { _ in } }
+
+    /// 定时清理过期历史：仅当数据库确有过期记录被移除或本地缓存为空时才重载列表，避免每小时无谓读取全部缩略图。
+    private func sweepExpired() {
+        lastSweep = Date()
+        let days = days, limit = limit
+        let hasCachedHistory = !history.isEmpty
+        storage.perform { [weak self] store in
+            do {
+                let removed = try store.prune(days: days, limit: limit, now: Date())
+                guard removed > 0 || !hasCachedHistory else { return }
+                let history = try store.items(snippets: false)
+                let library = try store.snippetLibrary()
+                DispatchQueue.main.async {
+                    guard let self, !self.stopped else { return }
+                    self.history = history
+                    self.snippetLibrary = library
+                    self.status = ""
+                    self.popup?.reload()
+                }
+            } catch {
+                AppLog.error("Clipboard", "定时清理剪贴板过期记录失败", metadata: ["error": error.localizedDescription])
+            }
+        }
+    }
 
     /// 在存储队列上执行文件操作与常用片段编辑，独立于剪贴板历史保留周期。
     func changeSnippets<T>(_ action: @escaping @Sendable (ClipRepository) throws -> T,
@@ -330,7 +374,10 @@ final class ClipboardController: NSObject, ObservableObject {
         let trigger = invocation
         let wantsPaste = !copyOnly && canOfferPaste
         if !item.isImage {
-            if copyText(item.text) { finishAccept(trigger: trigger, wantsPaste: wantsPaste) }
+            if copyText(item.text) {
+                promoteHistoryItemIfNeeded(item)
+                finishAccept(trigger: trigger, wantsPaste: wantsPaste)
+            }
             return
         }
         let session = generation
@@ -364,14 +411,37 @@ final class ClipboardController: NSObject, ObservableObject {
 
     @discardableResult
     func copyToClipboard(_ item: ClipItem) async -> Bool {
-        guard item.isImage else { return copyText(item.text) }
+        guard item.isImage else {
+            let copied = copyText(item.text)
+            if copied { promoteHistoryItemIfNeeded(item) }
+            return copied
+        }
         let request = UUID(), session = generation, counter = pasteboard.changeCount
         copyRequest = request
         let png = try? await imageData(for: item)
         guard !stopped, request == copyRequest, session == generation, pasteboard.changeCount == counter else { return false }
         guard let png, let source = CGImageSourceCreateWithData(png as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return finishWrite(false) }
-        return finishWrite(ImagePasteboard.write(image, png: png, to: pasteboard))
+        let copied = finishWrite(ImagePasteboard.write(image, png: png, to: pasteboard))
+        if copied { promoteHistoryItemIfNeeded(item) }
+        return copied
+    }
+
+    /// 启用“使用后移至最前”时，将刚取用的历史记录立即置顶并同步写入数据库。
+    private func promoteHistoryItemIfNeeded(_ item: ClipItem) {
+        guard moveToTopAfterUse, let index = history.firstIndex(where: { $0.id == item.id }), index > 0 else { return }
+        let now = Date()
+        let newest = history.first?.date ?? now
+        let promotedDate = max(now, newest.addingTimeInterval(0.001))
+        var updated = history
+        let existing = updated.remove(at: index)
+        let promoted = ClipItem(id: existing.id, text: existing.text, source: existing.source, date: promotedDate,
+                                name: existing.name, group: existing.group, thumbnail: existing.thumbnail,
+                                snippetEnabled: existing.snippetEnabled, snippetGroupID: existing.snippetGroupID)
+        updated.insert(promoted, at: 0)
+        history = updated
+        let id = existing.id
+        mutate { try $0.promoteHistory(id, now: promotedDate) }
     }
 
     private func copyText(_ text: String) -> Bool {

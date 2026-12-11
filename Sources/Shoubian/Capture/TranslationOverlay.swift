@@ -7,6 +7,7 @@ final class TranslatedDocument: NSView {
     private var viewport = CGSize.zero
     private var blocks = [OCRBlock]()
     private var original = false
+    private(set) var previewing = false
     private(set) var placements = [TranslatedPlacement]()
     private(set) var rtl = false
     override var isFlipped: Bool { true }
@@ -19,12 +20,13 @@ final class TranslatedDocument: NSView {
     }
     required init?(coder: NSCoder) { nil }
 
-    func display(_ blocks: [OCRBlock], in size: CGSize, original: Bool, rtl: Bool) {
-        guard self.blocks != blocks || viewport != size || self.original != original || self.rtl != rtl else { return }
+    func display(_ blocks: [OCRBlock], in size: CGSize, original: Bool, previewing: Bool = false, rtl: Bool) {
+        guard self.blocks != blocks || viewport != size || self.original != original || self.previewing != previewing || self.rtl != rtl else { return }
         let reset = self.blocks != blocks || self.original != original
         self.blocks = blocks
         viewport = size
         self.original = original
+        self.previewing = previewing
         self.rtl = rtl
         placements = OverlayLayout.place(blocks, in: size)
         let bottom = original ? size.height : placements.map(\.frame.maxY).max() ?? 0
@@ -54,8 +56,9 @@ final class TranslatedDocument: NSView {
                       fraction: 1, respectFlipped: true, hints: nil)
         guard !original else { return }
 
-        // 先擦除所有原文字形，避免排版变长的译文被后续段落覆盖。
-        NSColor.white.setFill()
+        // 先擦除所有原文字形，避免排版变长的译文或识别预览与底图重影。
+        let backdrop = previewing ? NSColor(srgbRed: 0.965, green: 0.972, blue: 0.968, alpha: 1) : NSColor.white
+        backdrop.setFill()
         for item in placements where item.sourceFrame.insetBy(dx: -1, dy: -1).intersects(dirtyRect) {
             item.sourceFrame.insetBy(dx: -1, dy: -1).fill()
         }
@@ -63,11 +66,22 @@ final class TranslatedDocument: NSView {
         style.baseWritingDirection = rtl ? .rightToLeft : .natural
         style.alignment = rtl ? .right : .left
         style.lineBreakMode = .byWordWrapping
+        let textColor = previewing ? NSColor(white: 0.30, alpha: 1) : NSColor(white: 0.10, alpha: 1)
+        let previewBorder = HandworkStyle.nsAccent.withAlphaComponent(0.32)
         for item in placements where item.frame.intersects(dirtyRect) {
-            NSColor.white.setFill()
-            item.frame.fill()
+            if previewing {
+                let box = NSBezierPath(roundedRect: item.frame, xRadius: 3, yRadius: 3)
+                backdrop.setFill()
+                box.fill()
+                previewBorder.setStroke()
+                box.lineWidth = 1
+                box.stroke()
+            } else {
+                NSColor.white.setFill()
+                item.frame.fill()
+            }
             (item.text as NSString).draw(with: item.textFrame, options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: item.font, .foregroundColor: NSColor(white: 0.10, alpha: 1), .paragraphStyle: style])
+                attributes: [.font: item.font, .foregroundColor: textColor, .paragraphStyle: style])
         }
     }
 }
@@ -77,6 +91,7 @@ private struct TranslatedScroll: NSViewRepresentable {
     let blocks: [OCRBlock]
     let size: CGSize
     let original: Bool
+    let previewing: Bool
     let rtl: Bool
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -90,7 +105,7 @@ private struct TranslatedScroll: NSViewRepresentable {
         return scroll
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        document.display(blocks, in: size, original: original, rtl: rtl)
+        document.display(blocks, in: size, original: original, previewing: previewing, rtl: rtl)
     }
 }
 
@@ -117,12 +132,23 @@ struct TranslationOverlay: View {
     let close: () -> Void
     @Environment(\.displayScale) private var scale
 
+    private var statusMessage: String {
+        if model.phase == .working && desktop.isPreviewingRecognizedText {
+            let count = desktop.recognizedCharacterCount
+            return count > 0 ? "已识别 \(count) 字，正在翻译…" : "已识别文字，正在翻译…"
+        }
+        return model.phase.message
+    }
+
     var body: some View {
+        let rtl = (desktop.showsOriginal || desktop.isPreviewingRecognizedText)
+            ? desktop.sourceLanguage.isRightToLeft
+            : desktop.targetLanguage.isRightToLeft
         GeometryReader { geo in
             ZStack {
                 TranslatedScroll(document: document, blocks: desktop.visibleBlocks, size: geo.size,
-                                 original: desktop.showsOriginal, rtl: desktop.targetLanguage.isRightToLeft)
-                if !desktop.showsOriginal && !model.phase.message.isEmpty {
+                                 original: desktop.showsOriginal, previewing: desktop.isPreviewingRecognizedText, rtl: rtl)
+                if !desktop.showsOriginal && !statusMessage.isEmpty {
                     statusPill
                 }
                 if !desktop.copyNotice.isEmpty {
@@ -145,7 +171,7 @@ struct TranslationOverlay: View {
             } else {
                 Image(systemName: "exclamationmark.circle").foregroundStyle(HandworkStyle.warning).accessibilityHidden(true)
             }
-            Text(verbatim: model.phase.message).multilineTextAlignment(.center)
+            Text(verbatim: statusMessage).multilineTextAlignment(.center)
         }
         .font(.system(size: 12, weight: .medium))
         .foregroundStyle(HandworkStyle.textPrimary)
@@ -205,10 +231,11 @@ struct TranslationToolbar: View {
             .background(desktop.showsOriginal ? HandworkStyle.softAccent : HandworkStyle.surfaceElevated,
                         in: HandworkStyle.shape(HandworkStyle.Radius.button))
             .disabled(desktop.original.isEmpty)
+            let copyingOriginal = desktop.showsOriginal || desktop.isPreviewingRecognizedText
             Button(action: copyAll) { Image(systemName: "doc.on.doc") }
                 .disabled(desktop.visibleBlocks.isEmpty)
-                .accessibilityLabel(desktop.showsOriginal ? "复制原文" : "复制译文")
-                .help(desktop.showsOriginal ? "复制全部原文" : "复制全部译文")
+                .accessibilityLabel(copyingOriginal ? "复制原文" : "复制译文")
+                .help(copyingOriginal ? "复制全部原文" : "复制全部译文")
             Button(action: desktop.retry) { Image(systemName: "arrow.clockwise") }
                 .disabled(model.phase == .recognizing || model.phase == .working)
                 .accessibilityLabel("重试").help("重新翻译")
@@ -223,7 +250,7 @@ struct TranslationToolbar: View {
                         }
                     }
                 }
-                Button(desktop.showsOriginal ? "复制全部原文" : "复制全部译文", action: copyAll)
+                Button(copyingOriginal ? "复制全部原文" : "复制全部译文", action: copyAll)
                     .disabled(desktop.visibleBlocks.isEmpty)
                 Button("编辑原文…", action: edit).disabled(desktop.original.isEmpty)
                 Button("翻译设置…") { settingsOpen = true }

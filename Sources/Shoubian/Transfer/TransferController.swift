@@ -719,6 +719,11 @@ final class TransferController: ObservableObject {
         }
     }
 
+    /// 在系统或显示器休眠时暂停周期性 UDP 发现广播，减少后台无意义网络发包。
+    func setDiscoveryPaused(_ paused: Bool) {
+        discovery.setPaused(paused)
+    }
+
     private func startOrUpdateDiscovery() {
         guard enableDiscovery else { return }
         let hosts = localAddresses

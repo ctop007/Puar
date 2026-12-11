@@ -6,18 +6,68 @@ package enum FinderMenuAction: Equatable {
 
 @MainActor
 package enum FinderMenu {
+    private static func templateSymbol(_ name: String) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(config) else { return nil }
+        // 访达扩展通过跨进程归档传递菜单图标，直接传 SF Symbol 在深色主题下可能丢失模板标记并显示为黑色；
+        // 渲染为 2x 标准位图并显式启用 isTemplate，确保浅色、深色及悬停高亮态均由访达自动着色。
+        let canvasSize = NSSize(width: 16, height: 16)
+        let scale = 2
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(canvasSize.width) * scale,
+            pixelsHigh: Int(canvasSize.height) * scale,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            symbol.isTemplate = true
+            return symbol
+        }
+        rep.size = canvasSize
+        NSGraphicsContext.saveGraphicsState()
+        if let context = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = context
+            context.imageInterpolation = .high
+            let sourceSize = symbol.size
+            let maxSide = max(sourceSize.width, sourceSize.height, 1)
+            let targetSide: CGFloat = 15
+            let factor = min(1, targetSide / maxSide)
+            let drawSize = NSSize(width: sourceSize.width * factor, height: sourceSize.height * factor)
+            let drawRect = NSRect(
+                x: (canvasSize.width - drawSize.width) / 2,
+                y: (canvasSize.height - drawSize.height) / 2,
+                width: drawSize.width,
+                height: drawSize.height
+            )
+            NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+                symbol.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let image = NSImage(size: canvasSize)
+        image.addRepresentation(rep)
+        image.isTemplate = true
+        return image
+    }
+
     package static func make(for selection: FinderSelection, preferences: FinderPreferences,
                              item: (String, FinderMenuAction) -> NSMenuItem) -> NSMenu? {
         guard preferences.enabled else { return nil }
         let menu = NSMenu()
         func add(_ title: String, _ symbol: String, _ action: FinderMenuAction, to parent: NSMenu) {
             let entry = item(title, action)
-            entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            entry.image = templateSymbol(symbol)
             parent.addItem(entry)
         }
         func submenu(_ title: String, _ symbol: String) -> NSMenu {
             let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            entry.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            entry.image = templateSymbol(symbol)
             entry.submenu = NSMenu(title: title)
             menu.addItem(entry)
             return entry.submenu!

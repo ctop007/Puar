@@ -107,11 +107,12 @@ struct AccentChooser: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Divider().frame(height: 16)
-            ColorPicker("自定义", selection: Binding(
+            ColorPicker("自定义主题色", selection: Binding(
                 get: { Color(nsColor: AccentPalette.color(theme.palette.rgb)) },
                 set: { if let rgb = AccentPalette.value(of: NSColor($0)) { theme.select(rgb) } }
             ), supportsOpacity: false)
-            .font(HandworkStyle.caption).accessibilityLabel("自定义主题色").help("选择自定义颜色")
+            .labelsHidden()
+            .accessibilityLabel("自定义主题色").help("选择自定义颜色")
         }
     }
 }

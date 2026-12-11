@@ -136,7 +136,10 @@ final class SelectionTranslation {
                 return event
             }
             if event.type == .keyDown {
-                if event.keyCode == 53, inside { dismiss(); return nil }
+                if event.keyCode == 53, inside {
+                    if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return event }
+                    dismiss(); return nil
+                }
                 if event.keyCode == 53, !state.pinned { dismiss() }
             } else if !inside, !state.pinned { dismiss() }
             return event

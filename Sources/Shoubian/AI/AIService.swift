@@ -2,13 +2,22 @@ import Foundation
 import SwiftUI
 
 enum AIProtocol: String, CaseIterable, Codable, Identifiable {
-    case chat = "OpenAI Chat", responses = "OpenAI Responses", anthropic = "Anthropic Messages"
+    case chat = "OpenAI Chat", responses = "OpenAI Responses", anthropic = "Anthropic Messages", gemini = "Google Gemini"
     var id: Self { self }
     var resource: String {
         switch self {
         case .chat: "chat/completions"
         case .responses: "responses"
         case .anthropic: "messages"
+        case .gemini: "models"
+        }
+    }
+    var shortLabel: String {
+        switch self {
+        case .chat: "OpenAI Chat"
+        case .responses: "Responses"
+        case .anthropic: "Anthropic"
+        case .gemini: "Gemini"
         }
     }
 }
@@ -20,15 +29,27 @@ struct AIProvider: Identifiable, Codable, Equatable {
     var baseURL: String
     var model: String
     var requiresKey = true
+    var presetID: String? = nil
 
     var endpoint: AIEndpoint {
         get throws { try AIEndpoint(baseURL: baseURL, model: model) }
     }
 
+    var matchedPreset: AIProviderPreset? {
+        AIProviderCatalog.match(provider: self)
+    }
+
+    var usesOfficialEndpoint: Bool {
+        guard let preset = matchedPreset else { return false }
+        let current = baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let official = preset.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        return current == official && format == preset.format
+    }
+
     static let legacyID = UUID(uuidString: "291738EA-2808-4B48-A8B8-A29E07847A92")!
     static func legacy(from defaults: UserDefaults = .standard) -> Self {
         AIProvider(id: legacyID, name: "DeepSeek", format: .chat, baseURL: defaults.string(forKey: "translation.baseURL") ?? ProcessInfo.processInfo.environment["PUAR_AI_BASE_URL"] ?? AIEndpoint.preset,
-                   model: defaults.string(forKey: "translation.model") ?? AIEndpoint.defaultModel)
+                   model: defaults.string(forKey: "translation.model") ?? AIEndpoint.defaultModel, presetID: "deepseek")
     }
     func key(for endpoint: AIEndpoint,
              lookup: (AIEndpoint, UUID?) throws -> String? = AIServiceKeychain.savedKey,
@@ -99,6 +120,15 @@ final class AIServiceStore: ObservableObject {
               configuration.providers.indices.contains(index + delta) else { return }
         configuration.providers.swapAt(index, index + delta)
     }
+    /// 将指定服务置顶为首选服务，便于一键切换默认线路。
+    func setPrimary(_ provider: AIProvider) {
+        guard let index = configuration.providers.firstIndex(where: { $0.id == provider.id }), index > 0 else { return }
+        var next = configuration
+        let item = next.providers.remove(at: index)
+        next.providers.insert(item, at: 0)
+        next.translationServices.insert(item.id)
+        configuration = next
+    }
 }
 
 // 各功能可复用同一故障切换队列；用户取消后不再请求备选服务。
@@ -159,27 +189,41 @@ struct AIServiceClient {
 
     func complete(system: String, input: String, timeout: TimeInterval = 35) async throws -> String {
         let base = endpoint.base
-        let url = base.path.hasSuffix("/" + format.resource) ? base : base.appendingPathComponent(format.resource)
+        let url: URL
+        if format == .gemini {
+            if base.path.contains(":generateContent") {
+                url = base
+            } else {
+                let modelPath = endpoint.model.hasPrefix("models/") ? endpoint.model : "models/\(endpoint.model)"
+                url = base.appendingPathComponent(modelPath + ":generateContent")
+            }
+        } else {
+            url = base.path.hasSuffix("/" + format.resource) ? base : base.appendingPathComponent(format.resource)
+        }
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = ["model": endpoint.model]
+        var body: [String: Any]
         switch format {
         case .chat:
-            body["messages"] = [["role": "system", "content": system], ["role": "user", "content": input]]
+            body = ["model": endpoint.model, "messages": [["role": "system", "content": system], ["role": "user", "content": input]]]
         case .responses:
-            body["instructions"] = system
-            body["input"] = input
-            body["store"] = false
+            body = ["model": endpoint.model, "instructions": system, "input": input, "store": false]
         case .anthropic:
-            body["system"] = system
-            body["messages"] = [["role": "user", "content": input]]
-            body["max_tokens"] = 4096
+            body = ["model": endpoint.model, "system": system, "messages": [["role": "user", "content": input]], "max_tokens": 4096]
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        case .gemini:
+            body = ["contents": [["role": "user", "parts": [["text": input]]]]]
+            if !system.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                body["system_instruction"] = ["parts": [["text": system]]]
+            }
         }
         if !key.isEmpty {
-            if format == .anthropic { request.setValue(key, forHTTPHeaderField: "x-api-key") }
-            else { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+            switch format {
+            case .anthropic: request.setValue(key, forHTTPHeaderField: "x-api-key")
+            case .gemini: request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+            case .chat, .responses: request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            }
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         try Task.checkCancellation()
@@ -220,6 +264,12 @@ struct AIServiceClient {
         case .anthropic:
             if json["stop_reason"] as? String == "max_tokens" { throw AIServiceError.incomplete }
             text = (json["content"] as? [[String: Any]])?.filter { $0["type"] as? String == "text" }
+                .compactMap { $0["text"] as? String }.joined()
+        case .gemini:
+            let candidate = (json["candidates"] as? [[String: Any]])?.first
+            if candidate?["finishReason"] as? String == "MAX_TOKENS" { throw AIServiceError.incomplete }
+            let content = candidate?["content"] as? [String: Any]
+            text = (content?["parts"] as? [[String: Any]])?
                 .compactMap { $0["text"] as? String }.joined()
         }
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {

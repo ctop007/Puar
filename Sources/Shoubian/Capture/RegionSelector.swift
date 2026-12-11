@@ -137,9 +137,13 @@ private final class PixelLoupe: NSVisualEffectView {
     }
 
     func follow(_ point: CGPoint, in area: CGRect) {
+        guard source.width > 0, source.height > 0, area.width > 0, area.height > 0 else {
+            hide()
+            return
+        }
         // 使用这块屏幕的原图尺寸分别换算两轴；显示坐标以原图左上角为零。
-        let column = min(source.width - 1, Int((point.x - area.minX) * CGFloat(source.width) / area.width))
-        let row = min(source.height - 1, Int((area.maxY - point.y) * CGFloat(source.height) / area.height))
+        let column = max(0, min(source.width - 1, Int((point.x - area.minX) * CGFloat(source.width) / area.width)))
+        let row = max(0, min(source.height - 1, Int((area.maxY - point.y) * CGFloat(source.height) / area.height)))
         if column != sample?.column || row != sample?.row {
             sample = read(column: column, row: row)
             copyFailed = false
@@ -176,7 +180,7 @@ private final class PixelLoupe: NSVisualEffectView {
         guard let tile = bitmap.makeImage(), let bytes = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         let offset = radius * bitmap.bytesPerRow + radius * 4
         let alpha = Int(bytes[offset + 3])
-        func channel(_ i: Int) -> Int { alpha == 0 ? 0 : (Int(bytes[offset + i]) * 255 + alpha / 2) / alpha }
+        func channel(_ i: Int) -> Int { alpha == 0 ? 0 : min(255, (Int(bytes[offset + i]) * 255 + alpha / 2) / alpha) }
         let r = channel(0), g = channel(1), b = channel(2)
         let color = NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
         return LoupeSample(column: column, row: row, tile: tile, color: color, hex: String(format: "#%02X%02X%02X", r, g, b))
@@ -219,15 +223,22 @@ private final class PixelLoupe: NSVisualEffectView {
         swatch.lineWidth = hair
         NSColor.white.withAlphaComponent(0.7).setStroke()
         swatch.stroke()
-        (sample.hex as NSString).draw(at: CGPoint(x: 28, y: 22), withAttributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white
-        ])
+        let hexAttributes = SafeDrawingFont.attributes(
+            font: SafeDrawingFont.monospacedSystem(ofSize: 13, weight: .semibold),
+            foregroundColor: NSColor.white
+        )
+        (sample.hex as NSString).draw(at: CGPoint(x: 28, y: 22), withAttributes: hexAttributes)
         let coordinates = "(\(sample.column), \(sample.row))" as NSString
-        coordinates.draw(at: CGPoint(x: 9, y: 5), withAttributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .regular), .foregroundColor: NSColor(white: 0.86, alpha: 1)
-        ])
+        let coordinateAttributes = SafeDrawingFont.attributes(
+            font: SafeDrawingFont.monospacedSystem(ofSize: 9.5, weight: .regular),
+            foregroundColor: NSColor(white: 0.86, alpha: 1)
+        )
+        coordinates.draw(at: CGPoint(x: 9, y: 5), withAttributes: coordinateAttributes)
         let hint = (copyFailed ? "按 C 重试" : "按 C 复制色值") as NSString
-        let hintStyle: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 9.5), .foregroundColor: HandworkStyle.nsInkAccent]
+        let hintStyle = SafeDrawingFont.attributes(
+            font: SafeDrawingFont.system(ofSize: 9.5),
+            foregroundColor: HandworkStyle.nsInkAccent
+        )
         hint.draw(at: CGPoint(x: footer.maxX - 9 - hint.size(withAttributes: hintStyle).width, y: 5), withAttributes: hintStyle)
         let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.65, dy: 0.65), xRadius: 9.5, yRadius: 9.5)
         edge.lineWidth = 1.3

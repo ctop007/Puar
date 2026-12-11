@@ -89,7 +89,9 @@ final class TransferDiscoveryService {
     private var readSource: DispatchSourceRead?
     private var beaconTimer: DispatchSourceTimer?
     private var currentPayload: TransferAnnouncePayload?
+    private var cachedPayloadData: Data?
     private var broadcastTargets: [String] = []
+    private var paused = false
 
     init(udpPort: UInt16 = TransferProtocol.discoveryUDPPort) {
         self.udpPort = udpPort
@@ -111,8 +113,22 @@ final class TransferDiscoveryService {
         queue.async { [weak self] in
             guard let self else { return }
             self.currentPayload = payload
+            self.cachedPayloadData = try? JSONEncoder().encode(payload)
             self.broadcastTargets = Self.normalizeBroadcasts(broadcastAddresses)
-            self.sendBeaconLocked()
+            if !self.paused {
+                self.sendBeaconLocked()
+            }
+        }
+    }
+
+    /// 系统或显示器休眠时暂停周期性 UDP 广播，亮屏唤醒后恢复；主动探测响应不受影响。
+    func setPaused(_ isPaused: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.paused != isPaused else { return }
+            self.paused = isPaused
+            if !isPaused, self.socketFD >= 0 {
+                self.sendBeaconLocked()
+            }
         }
     }
 
@@ -126,6 +142,7 @@ final class TransferDiscoveryService {
     private func startLocked(payload: TransferAnnouncePayload, broadcastAddresses: [String]) {
         stopLocked()
         currentPayload = payload
+        cachedPayloadData = try? JSONEncoder().encode(payload)
         broadcastTargets = Self.normalizeBroadcasts(broadcastAddresses)
 
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -173,11 +190,12 @@ final class TransferDiscoveryService {
         source.resume()
         readSource = source
 
-        // 周期性广播设备在线状态，便于局域网设备被动发现。
+        // 周期性广播设备在线状态（每 5 秒一次），主动探测包仍保持即时单播响应。
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .seconds(2), leeway: .milliseconds(250))
+        timer.schedule(deadline: .now(), repeating: .seconds(5), leeway: .milliseconds(500))
         timer.setEventHandler { [weak self] in
-            self?.sendBeaconLocked()
+            guard let self, !self.paused else { return }
+            self.sendBeaconLocked()
         }
         timer.resume()
         beaconTimer = timer
@@ -195,6 +213,7 @@ final class TransferDiscoveryService {
             socketFD = -1
         }
         currentPayload = nil
+        cachedPayloadData = nil
     }
 
     private func handleReadableLocked() {
@@ -247,8 +266,11 @@ final class TransferDiscoveryService {
     }
 
     private func encodedPayloadLocked() -> Data? {
+        if let cachedPayloadData { return cachedPayloadData }
         guard let payload = currentPayload else { return nil }
-        return try? JSONEncoder().encode(payload)
+        let encoded = try? JSONEncoder().encode(payload)
+        cachedPayloadData = encoded
+        return encoded
     }
 
     private static func normalizeBroadcasts(_ input: [String]) -> [String] {

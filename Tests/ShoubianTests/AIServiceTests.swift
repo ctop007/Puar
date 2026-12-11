@@ -11,8 +11,12 @@ final class AIServiceTests: XCTestCase {
             let profile = provider("Test", format)
             let service = AIServiceClient(endpoint: try profile.endpoint, format: format, key: "fixture") { request in
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
-                XCTAssertEqual(request.url?.path, "/v1/" + format.resource)
-                XCTAssertEqual(body["model"] as? String, "fixture")
+                if format == .gemini {
+                    XCTAssertEqual(request.url?.path, "/v1/models/fixture:generateContent")
+                } else {
+                    XCTAssertEqual(request.url?.path, "/v1/" + format.resource)
+                    XCTAssertEqual(body["model"] as? String, "fixture")
+                }
                 let response: [String: Any]
                 switch format {
                 case .chat:
@@ -33,6 +37,12 @@ final class AIServiceTests: XCTestCase {
                     XCTAssertEqual((body["messages"] as? [[String: String]])?.first?["role"], "user")
                     XCTAssertEqual(body["system"] as? String, "system")
                     response = ["content": [["type": "thinking", "thinking": "private"], ["type": "text", "text": "OK"]]]
+                case .gemini:
+                    XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "x-goog-api-key"), "fixture")
+                    let parts = ((body["contents"] as? [[String: Any]])?.first?["parts"] as? [[String: String]])
+                    XCTAssertEqual(parts?.first?["text"], "source")
+                    response = ["candidates": [["content": ["parts": [["text": "OK"]]]]]]
                 }
                 return try Self.response(request, response)
             }
@@ -177,6 +187,19 @@ final class AIServiceTests: XCTestCase {
         XCTAssertEqual(model.phase, .ready)
         XCTAssertEqual(model.translatedText, "本机回环")
         XCTAssertEqual(model.results.first?.id, queue.last?.id)
+    }
+
+    func testOfficialCatalogMatchingAndPrimarySelection() throws {
+        let openai = try XCTUnwrap(AIProviderCatalog.preset(id: "openai")).makeProvider()
+        XCTAssertEqual(openai.matchedPreset?.id, "openai")
+        XCTAssertTrue(openai.usesOfficialEndpoint)
+        var relayOpenAI = openai
+        relayOpenAI.baseURL = "https://relay.example.invalid/v1"
+        XCTAssertFalse(relayOpenAI.usesOfficialEndpoint)
+        // 无 presetID 的历史 DeepSeek 配置仍能按地址自动识别为官方预设。
+        let legacyDeepSeek = AIProvider(name: "DeepSeek", format: .chat, baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat")
+        XCTAssertEqual(legacyDeepSeek.matchedPreset?.id, "deepseek")
+        XCTAssertTrue(legacyDeepSeek.usesOfficialEndpoint)
     }
 
     private static func response(_ request: URLRequest, _ body: [String: Any]) throws -> (Data, URLResponse) {

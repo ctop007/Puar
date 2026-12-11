@@ -75,6 +75,14 @@ final class FinderAssistantTests: XCTestCase {
             }
         }
         XCTAssertEqual(menu()?.items.prefix(3).map(\.title), ["拷贝路径", "复制文件名", "用 \(app.name) 打开"])
+        // 验证访达菜单中的系统符号图标使用模板位图，确保深色主题下自动着色。
+        let initialMenu = try XCTUnwrap(menu())
+        for title in ["拷贝路径", "复制文件名", "指定软件打开…", "新建文件"] {
+            if let icon = initialMenu.item(withTitle: title)?.image {
+                XCTAssertTrue(icon.isTemplate, "\(title) 图标应为模板图")
+                XCTAssertEqual(icon.size, NSSize(width: 16, height: 16))
+            }
+        }
         prefs.applications[0].pinned = false
         prefs.copyNames = false
         prefs.templates = [.markdown]

@@ -325,9 +325,10 @@ private final class StyleButton: NSButton {
         func centeredText(_ text: String, color: NSColor, size: CGFloat) {
             let available = max(1, face.width - 4)
             let fitted = min(size, available / CGFloat(text.count))
-            let value = NSAttributedString(string: text, attributes: [
-                .font: NSFont.systemFont(ofSize: fitted, weight: .medium), .foregroundColor: color
-            ])
+            let value = NSAttributedString(string: text, attributes: SafeDrawingFont.attributes(
+                font: SafeDrawingFont.system(ofSize: fitted, weight: .medium),
+                foregroundColor: color
+            ))
             let size = value.size()
             value.draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
         }

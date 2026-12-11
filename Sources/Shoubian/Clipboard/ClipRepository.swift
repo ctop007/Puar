@@ -199,10 +199,14 @@ final class ClipRepository {
         } catch { try? execute("ROLLBACK"); throw error }
     }
 
-    func prune(days: Int, limit: Int, now: Date) throws {
-        guard try open(create: false) else { return }
+    @discardableResult
+    func prune(days: Int, limit: Int, now: Date) throws -> Int {
+        guard try open(create: false) else { return 0 }
         try execute("DELETE FROM clips WHERE kind='history' AND date < ?", [String(now.addingTimeInterval(-86400 * Double(max(1, days))).timeIntervalSince1970)])
+        let expiredCount = Int(sqlite3_changes(db))
         try execute("DELETE FROM clips WHERE id IN (SELECT id FROM clips WHERE kind='history' ORDER BY date DESC, rowid DESC LIMIT -1 OFFSET ?)", [String(max(1, limit))])
+        let overflowCount = Int(sqlite3_changes(db))
+        return expiredCount + overflowCount
     }
 
     func items(snippets: Bool) throws -> [ClipItem] {
@@ -287,6 +291,20 @@ final class ClipRepository {
 
     func removeSnippet(_ id: UUID) throws {
         if try open(create: false) { try execute("DELETE FROM clips WHERE id=? AND kind='snippet'", [id.uuidString]) }
+    }
+    /// 将指定历史记录的更新时间刷新为最新，使其排在剪贴板历史列表最前面。
+    func promoteHistory(_ id: UUID, now: Date = Date()) throws {
+        guard try open(create: false) else { return }
+        try transaction {
+            var latest = now.timeIntervalSince1970
+            try withStatement("SELECT MAX(date) FROM clips WHERE kind='history'") { stmt in
+                if sqlite3_step(stmt) == SQLITE_ROW, sqlite3_column_type(stmt, 0) != SQLITE_NULL {
+                    let maxDate = sqlite3_column_double(stmt, 0)
+                    if maxDate >= latest { latest = maxDate + 0.001 }
+                }
+            }
+            try execute("UPDATE clips SET date=? WHERE id=? AND kind='history'", [String(latest), id.uuidString])
+        }
     }
     func deleteHistory(_ id: UUID) throws {
         try clearHistory(recordIDs: [id])

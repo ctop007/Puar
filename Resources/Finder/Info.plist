@@ -7,7 +7,10 @@
 <key>CFBundleExecutable</key><string>PuarFinder</string>
 <key>CFBundleName</key><string>PuarFinder</string>
 <key>CFBundleDisplayName</key><string>Puar 右键助手</string>
+<key>LSUIElement</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSExtension</key><dict>
+<key>NSExtensionAttributes</key><dict/>
 <key>NSExtensionPointIdentifier</key><string>com.apple.FinderSync</string>
 <key>NSExtensionPrincipalClass</key><string>PuarFinderSync</string>
 </dict>

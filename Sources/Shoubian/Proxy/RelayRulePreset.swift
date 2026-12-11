@@ -31,7 +31,7 @@ struct RelayRulePreset: Identifiable {
     let entries: [String]
 
     var source: URL? {
-        guard id != "lan" else { return nil }
+        guard id != "lan", id != "cn-common" else { return nil }
         return URL(string: "https://github.com/v2fly/domain-list-community/blob/master/data/" + id)
     }
 
@@ -45,6 +45,7 @@ struct RelayRulePreset: Identifiable {
             "IP-CIDR,172.16.0.0/12", "IP-CIDR,192.168.0.0/16", "IP-CIDR,169.254.0.0/16",
             "IP-CIDR6,::1/128", "IP-CIDR6,fc00::/7", "IP-CIDR6,fe80::/10"
         ]),
+        RelayRulePreset(id: "cn-common", title: "国内通用", defaultAction: .direct, entries: RelayChinaCommonRules.entries),
         RelayRulePreset(id: "apple-update", title: "Apple 系统更新", defaultAction: .direct, entries: [
             "DOMAIN-SUFFIX,appldnld.apple.com",
             "DOMAIN-SUFFIX,configuration.apple.com",
@@ -126,5 +127,31 @@ extension RelayLibrary {
         }
         result.append(fallback.map { "MATCH," + $0.wire } ?? importedFallback ?? "MATCH,SHOUBIAN")
         return result
+    }
+
+    /// 默认应走直连但被设为代理或拦截的预设（例如误将「国内通用」或「局域网」设为代理，会导致国内与内网流量全走代理）。
+    var misconfiguredDirectPresets: [RelayRulePreset] {
+        RelayRulePreset.all.filter { preset in
+            guard preset.defaultAction == .direct, let action = presetActions[preset.id] else { return false }
+            return action != .direct
+        }
+    }
+
+    /// 当前是否配置了至少一条主动直连规则（自定义规则、已启用的直连预设或订阅内的直连规则）。
+    var hasConfiguredDirectRouting: Bool {
+        if rules.contains(where: { $0.action == .direct }) || appendedRules.contains(where: { $0.action == .direct }) {
+            return true
+        }
+        if presetActions.values.contains(.direct) { return true }
+        let excluded = Set(excludedRules)
+        for source in sources {
+            let originals = source.originalRules ?? source.rules
+            for (index, rule) in source.rules.enumerated() {
+                let original = originals.indices.contains(index) ? originals[index] : rule
+                guard !excluded.contains(original), !rule.hasPrefix("MATCH,") else { continue }
+                if rule.contains(",DIRECT") { return true }
+            }
+        }
+        return false
     }
 }

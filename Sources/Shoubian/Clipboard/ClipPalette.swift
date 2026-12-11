@@ -242,9 +242,10 @@ final class ClipKeycapView: NSView {
         ClipPalette.border.setStroke()
         path.lineWidth = pixel
         path.stroke()
-        let text = NSAttributedString(string: "⌘\(number)", attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium), .foregroundColor: ClipPalette.secondary
-        ])
+        let text = NSAttributedString(string: "⌘\(number)", attributes: SafeDrawingFont.attributes(
+            font: SafeDrawingFont.monospacedDigitSystem(ofSize: 10.5, weight: .medium),
+            foregroundColor: ClipPalette.secondary
+        ))
         let size = text.size()
         text.draw(at: NSPoint(x: (bounds.midX - size.width / 2).rounded(), y: (bounds.midY - size.height / 2).rounded()))
     }
@@ -310,10 +311,10 @@ final class ClipTabCell: NSSegmentedCell {
                 thumb.lineWidth = pixel
                 thumb.stroke()
             }
-            let text = NSAttributedString(string: label(forSegment: index) ?? "", attributes: [
-                .font: NSFont.systemFont(ofSize: controlSize == .small ? 11.5 : 12, weight: selected ? .semibold : .medium),
-                .foregroundColor: selected ? ClipPalette.accentInk : ClipPalette.secondary
-            ])
+            let text = NSAttributedString(string: label(forSegment: index) ?? "", attributes: SafeDrawingFont.attributes(
+                font: SafeDrawingFont.system(ofSize: controlSize == .small ? 11.5 : 12, weight: selected ? .semibold : .medium),
+                foregroundColor: selected ? ClipPalette.accentInk : ClipPalette.secondary
+            ))
             let size = text.size()
             text.draw(at: CGPoint(x: (segment.midX - size.width / 2).rounded(), y: (segment.midY - size.height / 2).rounded()))
         }

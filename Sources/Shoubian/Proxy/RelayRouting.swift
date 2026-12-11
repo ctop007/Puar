@@ -4,8 +4,12 @@ import Darwin
 struct RelayHealth {
     private(set) var frozenUntil = [String: Date]()
 
-    func probeOrder(queue: [String], current: String?, returnToPreferred: Bool, now: Date) -> [String] {
+    func probeOrder(queue: [String], preferred: String? = nil, current: String?, returnToPreferred: Bool, now: Date) -> [String] {
         var candidates = queue.filter { (frozenUntil[$0] ?? .distantPast) <= now }
+        if let preferred, let index = candidates.firstIndex(of: preferred), index != 0 {
+            candidates.remove(at: index)
+            candidates.insert(preferred, at: 0)
+        }
         if !returnToPreferred, let current, let index = candidates.firstIndex(of: current) {
             candidates.remove(at: index)
             candidates.insert(current, at: 0)
@@ -19,6 +23,8 @@ struct RelayHealth {
         }
     }
 
+    mutating func unfreeze(_ id: String) { frozenUntil[id] = nil }
+
     mutating func retain(_ ids: Set<String>) { frozenUntil = frozenUntil.filter { ids.contains($0.key) } }
 }
 
@@ -26,10 +32,10 @@ enum RelayRuleAction: String, Codable, CaseIterable {
     case direct = "直连", proxy = "代理", reject = "拦截"
 
     init?(wire: String) {
-        switch wire {
+        switch wire.trimmingCharacters(in: .whitespaces).uppercased() {
         case "DIRECT": self = .direct
         case "SHOUBIAN", "PROXY": self = .proxy
-        case "REJECT": self = .reject
+        case "REJECT", "REJECT-DROP": self = .reject
         default: return nil
         }
     }
@@ -191,7 +197,15 @@ struct RelayRequestRecord: Identifiable, Equatable {
     let target: String
     let started: String
     let rule: String
+    let rulePayload: String
+    let outbound: RelayRuleAction?
     var open: Bool
+
+    /// 供界面展示的命中规则描述（包含具体匹配值）。
+    var ruleSummary: String {
+        guard !rulePayload.isEmpty else { return rule }
+        return "\(rule)(\(rulePayload))"
+    }
 
     init?(_ raw: [String: Any]) {
         guard let id = raw["id"] as? String, let meta = raw["metadata"] as? [String: Any] else { return nil }
@@ -200,6 +214,19 @@ struct RelayRequestRecord: Identifiable, Equatable {
         guard !target.isEmpty else { return nil }
         self.id = id; self.target = target; self.started = raw["start"] as? String ?? ""
         rule = raw["rule"] as? String ?? ""
+        rulePayload = raw["rulePayload"] as? String ?? ""
+        outbound = Self.resolveOutbound(chains: raw["chains"] as? [String] ?? [])
         open = true
+    }
+
+    /// 根据 Mihomo 连接链识别实际出口策略（直连、代理或拦截）。
+    static func resolveOutbound(chains: [String]) -> RelayRuleAction? {
+        for item in chains {
+            let upper = item.trimmingCharacters(in: .whitespaces).uppercased()
+            if upper == "DIRECT" { return .direct }
+            if upper == "REJECT" || upper == "REJECT-DROP" { return .reject }
+        }
+        if !chains.isEmpty { return .proxy }
+        return nil
     }
 }

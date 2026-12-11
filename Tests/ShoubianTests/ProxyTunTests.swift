@@ -27,12 +27,130 @@ final class ProxyTunTests: XCTestCase {
         XCTAssertEqual(tun["dns-hijack"] as? [String], ["any:53", "tcp://any:53"])
         XCTAssertEqual(dns["enable"] as? Bool, true); XCTAssertEqual(dns["enhanced-mode"] as? String, "fake-ip")
         XCTAssertEqual(dns["fake-ip-range"] as? String, "198.19.0.1/16")
+        XCTAssertNil(dns["fallback"], "Fake-IP 模式下不应并发查询海外 fallback 拖慢国内直连解析")
+        XCTAssertEqual(dns["proxy-server-nameserver"] as? [String], ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "223.5.5.5"])
         XCTAssertTrue((dns["fake-ip-filter"] as? [String])?.contains("*.local") == true)
+        XCTAssertTrue((dns["fake-ip-filter"] as? [String])?.contains("time.*.com") == true)
+        let sniffer = try XCTUnwrap(object["sniffer"] as? [String: Any])
+        XCTAssertEqual(sniffer["enable"] as? Bool, true)
+        XCTAssertEqual(sniffer["parse-pure-ip"] as? Bool, true)
+        XCTAssertEqual(sniffer["force-dns-mapping"] as? Bool, true)
+        let skipped = try XCTUnwrap(sniffer["skip-dst-address"] as? [String])
+        XCTAssertFalse(skipped.contains("0.0.0.0/1"), "不能跳过公网 IPv4，否则 HTTPDNS 等纯 IP 请求无法嗅探域名走直连")
+        XCTAssertFalse(skipped.contains("::/0"), "不能跳过全部 IPv6 嗅探")
+        XCTAssertTrue(skipped.contains("192.168.0.0/16"))
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         try RelayFiles.store(data, at: dir.appendingPathComponent("config.json"))
         // 执行真实核心的版本检查和配置校验，不启动监听、不改变宿主路由。
         try ProxyController.validateCore(installedCore(), directory: dir)
+    }
+
+    func testChinaCommonPresetPassesInstalledMihomoValidation() throws {
+        var library = RelayLibrary()
+        library.presetActions["cn-common"] = .direct
+        let config = RelayCoreConfig(library: library, route: .rule, port: 17893, controller: 19843, token: "test", tun: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cn-common-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try RelayFiles.store(config.data(), at: dir.appendingPathComponent("config.json"))
+        try ProxyController.validateCore(installedCore(), directory: dir)
+    }
+
+    @MainActor func testDisconnectedProbeMeasuresLatenciesAndAutoSortsWithRealCore() async throws {
+        let core = try installedCore()
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("relay-probe-offline-" + UUID().uuidString)
+        try RelayFiles.privateDirectory(root)
+        defer { try? fm.removeItem(at: root) }
+
+        // 启动三个本地回环 HTTP 代理：slow（约 220ms）、fast（约 15ms）、dead（未监听端口）。
+        let fixture = #"""
+        import json, os, pathlib, signal, socketserver, sys, threading, time
+        folder = pathlib.Path(sys.argv[1])
+        class Server(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                self.connection.settimeout(4)
+                delay = self.server.delay
+                if delay > 0: time.sleep(delay)
+                line = self.rfile.readline(2048).decode('ascii', 'replace').strip()
+                if not line: return
+                for _ in range(30):
+                    if self.rfile.readline(2048) in (b'\r\n', b'\n', b''): break
+                if line.startswith('CONNECT '):
+                    self.wfile.write(b'HTTP/1.1 200 Connection established\r\n\r\n')
+                    line = self.rfile.readline(2048).decode('ascii', 'replace').strip()
+                    for _ in range(30):
+                        if self.rfile.readline(2048) in (b'\r\n', b'\n', b''): break
+                self.wfile.write(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
+        servers = {}
+        for name, delay in [('origin', 0.0), ('slow', 0.22), ('fast', 0.015)]:
+            s = Server(('127.0.0.1', 0), Handler)
+            s.delay = delay
+            servers[name] = s
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+        tmp = folder / 'ports.tmp'
+        tmp.write_text(json.dumps({k: v.server_address[1] for k, v in servers.items()}))
+        os.replace(tmp, folder / 'ports.json')
+        signal.pause()
+        """#
+        let py = Process()
+        py.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        py.arguments = ["-I", "-u", "-c", fixture, root.path]
+        py.standardOutput = FileHandle.nullDevice
+        py.standardError = FileHandle.nullDevice
+        try py.run()
+        defer {
+            if py.isRunning { py.terminate(); py.waitUntilExit() }
+        }
+        let portsFile = root.appendingPathComponent("ports.json")
+        for _ in 0..<80 where !fm.fileExists(atPath: portsFile.path) && py.isRunning {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let ports = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: portsFile))
+        let deadPort = try relayLoopbackPort()
+        let rows: [[String: Any]] = [
+            ["name": "离线节点", "type": "http", "server": "127.0.0.1", "port": deadPort],
+            ["name": "较慢节点", "type": "http", "server": "127.0.0.1", "port": try XCTUnwrap(ports["slow"])],
+            ["name": "最快节点", "type": "http", "server": "127.0.0.1", "port": try XCTUnwrap(ports["fast"])]
+        ]
+        let source = try RelayImport.parse(JSONSerialization.data(withJSONObject: ["proxies": rows]),
+                                           source: UUID(), address: nil, name: "离线测速")
+        let domain = "relay-offline-probe-" + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { prefs.removePersistentDomain(forName: domain) }
+        prefs.set(core, forKey: "relay.core")
+        prefs.set(2, forKey: "relay.probeTimeout")
+        prefs.set("http://127.0.0.1:\(try XCTUnwrap(ports["origin"]))/health", forKey: "relay.probeURL")
+
+        let sessionsDir = root.appendingPathComponent("sessions")
+        let model = ProxyController(defaults: prefs, sessionsRoot: sessionsDir, watchExecutable: watcher) { _ in }
+        defer { model.shutdown() }
+        await model.accept(source)
+        let deadID = source.nodes[0].id
+        let slowID = source.nodes[1].id
+        let fastID = source.nodes[2].id
+        XCTAssertFalse(model.active)
+        XCTAssertEqual(model.library.queue, [deadID, slowID, fastID])
+
+        await model.probeAllQueueNodes()
+        XCTAssertFalse(model.active)
+        XCTAssertFalse(model.probingAll)
+        let fastMs = try XCTUnwrap(model.nodeLatencies[fastID]?.milliseconds, "最快节点应测得延迟")
+        let slowMs = try XCTUnwrap(model.nodeLatencies[slowID]?.milliseconds, "较慢节点应测得延迟")
+        XCTAssertLessThan(fastMs, slowMs)
+        XCTAssertNil(model.nodeLatencies[deadID]?.milliseconds)
+        XCTAssertEqual(model.library.queue, [fastID, slowID, deadID], "测速后应自动按延迟升序排列，失效节点沉底")
+
+        // 验证临时测速核心目录已干净回收。
+        for _ in 0..<40 {
+            let entries = (try? fm.contentsOfDirectory(atPath: sessionsDir.path)) ?? []
+            if entries.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual((try? fm.contentsOfDirectory(atPath: sessionsDir.path)) ?? [], [])
     }
 
     @MainActor func testWatcherReapsOnStopParentExitAndSignals() async throws {

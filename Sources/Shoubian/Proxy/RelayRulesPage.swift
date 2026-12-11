@@ -19,8 +19,13 @@ struct RelayRulesPage: View {
                                     selection: $showConnections, title: "规则与连接").fixedSize()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    if showConnections { recentConnections }
+                    if showConnections {
+                        recentConnections
+                            .onAppear { model.setConnectionDetailVisible(true) }
+                            .onDisappear { model.setConnectionDetailVisible(false) }
+                    }
                     else {
+                        ruleHealthBanners
                         customRules; presets
                         if !model.library.appendedRules.isEmpty { appendedRules }
                         if !model.library.excludedRules.isEmpty { excludedRules }
@@ -176,32 +181,78 @@ struct RelayRulesPage: View {
         Task { await model.updateRules(reordered, appended: appended) }
     }
 
+    @ViewBuilder
+    private var ruleHealthBanners: some View {
+        let misconfigured = model.library.misconfiguredDirectPresets
+        if !misconfigured.isEmpty {
+            let names = misconfigured.map(\.title).joined(separator: "、")
+            HandworkStatusBanner(
+                tone: .warning,
+                message: "「\(names)」当前未设为「直连」，会导致对应国内域名和内网流量被送往代理节点并明显变慢。",
+                actionTitle: "一键改为直连"
+            ) {
+                Task { await model.fixMisconfiguredDirectPresets() }
+            }
+            .disabled(model.applying || model.starting)
+        } else if model.route == .rule,
+                  !model.library.hasConfiguredDirectRouting,
+                  let chinaPreset = RelayRulePreset.all.first(where: { $0.id == "cn-common" }) {
+            HandworkStatusBanner(
+                tone: .info,
+                message: "当前未配置任何国内直连规则，规则模式下大部分国内流量将走默认代理。",
+                actionTitle: "启用国内通用直连"
+            ) {
+                Task { await model.setPreset(chinaPreset, action: .direct) }
+            }
+            .disabled(model.applying || model.starting)
+        }
+    }
+
     private var presets: some View {
         HandworkCard {
             VStack(alignment: .leading, spacing: 10) {
                 HandworkSectionHeader(title: "常用预设")
                 ForEach(RelayRulePreset.all) { preset in
+                    let currentAction = model.library.presetActions[preset.id]
+                    let isDirectMisconfigured = preset.defaultAction == .direct && currentAction != nil && currentAction != .direct
+                    let menuOptions: [RelayRuleAction?] = [nil, preset.defaultAction] + RelayRuleAction.allCases.filter { $0 != preset.defaultAction }
                     HStack(spacing: 7) {
                         Text(preset.title)
                         if let url = preset.source {
                             Link(destination: url) { Image(systemName: "arrow.up.right.square") }
                                 .accessibilityLabel(preset.title + "规则来源").help("查看规则来源")
                         }
+                        if isDirectMisconfigured {
+                            HandworkBadge(text: "建议直连", tone: .warning)
+                        } else if let currentAction {
+                            HandworkBadge(text: currentAction.rawValue, tone: actionTone(currentAction))
+                        }
                         Spacer()
                         Text("\(preset.entries.count) 条").font(HandworkStyle.caption).foregroundStyle(.secondary)
                         Picker(preset.title, selection: Binding(get: { model.library.presetActions[preset.id] }, set: { selected in
                             Task { await model.setPreset(preset, action: selected) }
                         })) {
-                            Text("停用").tag(nil as RelayRuleAction?)
-                            Text(preset.defaultAction.rawValue).tag(Optional(preset.defaultAction))
-                            ForEach(RelayRuleAction.allCases.filter { $0 != preset.defaultAction }, id: \.self) {
-                                Text($0.rawValue).tag(Optional($0))
+                            ForEach(menuOptions, id: \.self) { option in
+                                Text(presetOptionTitle(option, defaultAction: preset.defaultAction)).tag(option)
                             }
-                        }.labelsHidden().frame(width: 90)
+                        }.labelsHidden().frame(width: 112)
                     }
                 }
             }
         }.disabled(model.applying || model.starting)
+    }
+
+    private func presetOptionTitle(_ action: RelayRuleAction?, defaultAction: RelayRuleAction) -> String {
+        guard let action else { return "停用" }
+        return action == defaultAction ? "\(action.rawValue)（推荐）" : action.rawValue
+    }
+
+    private func actionTone(_ action: RelayRuleAction) -> HandworkTone {
+        switch action {
+        case .direct: .accent
+        case .proxy: .info
+        case .reject: .danger
+        }
     }
 
     private var finalRule: some View {
@@ -245,7 +296,11 @@ struct RelayRulesPage: View {
                                 .accessibilityLabel(connection.open ? "进行中" : "已结束")
                             Text(verbatim: connection.target).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                             Spacer()
-                            Text(verbatim: connection.rule).foregroundStyle(.secondary).font(HandworkStyle.caption)
+                            if let outbound = connection.outbound {
+                                HandworkBadge(text: outbound.rawValue, tone: actionTone(outbound))
+                            }
+                            Text(verbatim: connection.ruleSummary).foregroundStyle(.secondary).font(HandworkStyle.caption)
+                                .lineLimit(1).truncationMode(.middle).help(connection.ruleSummary)
                             Menu("添加规则") {
                                 ForEach(RelayRuleAction.allCases, id: \.self) { action in
                                     Button(action.rawValue) { Task { await model.addConnectionRule(connection.target, action: action) } }

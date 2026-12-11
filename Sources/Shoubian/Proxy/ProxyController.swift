@@ -78,6 +78,10 @@ private final class RelayConnection {
         try await mutate { try await $0.activateGroups(nodes: library.nodes.map(\.coreName), selected: selected, timeout: timeout) }
     }
 
+    func waitForProxies(_ names: [String], timeout: TimeInterval = 4) async throws {
+        try await withCore { try await $0.waitForProxies(names, timeout: timeout) }
+    }
+
     func requireMixedPort(_ port: Int, tun: Bool = false) async throws {
         try await withCore { try await $0.requireMixedPort(port, tun: tun) }
     }
@@ -178,20 +182,37 @@ final class ProxyController: ObservableObject {
     private var subscriptionTask: Task<Void, Never>?
     private var lastAttempts = [UUID:Date]()
     private var revision = UUID() {
-        didSet { if probingAll { probingAll = false } }
+        didSet {
+            if probingAll {
+                manualProbeToken = UUID()
+                probingAll = false
+                probeCompleted = 0
+                probeTotal = 0
+            }
+        }
     }
     @Published var selectedNode: String?
     @Published var latency: Int?
+    /// 当前界面应高亮展示的节点：连接中优先显示核心实际出口，未连接时显示当前节点组的首选节点。
+    var displayedNodeID: String? { active ? (selectedNode ?? library.preferredNodeID) : library.preferredNodeID }
+    var preferredNodeID: String? { library.preferredNodeID }
     @Published private(set) var nodeLatencies: [String: RelayProbeOutcome] = [:]
     @Published private(set) var probingAll = false
+    @Published private(set) var probeCompleted = 0
+    @Published private(set) var probeTotal = 0
+    @Published var autoSortByLatency: Bool { didSet { prefs.set(autoSortByLatency, forKey: "relay.autoSortByLatency") } }
     @Published var needsRecovery: Bool
     private var ready = false
-    private var readError = false
+    @Published private(set) var readError = false
+    @Published private(set) var readErrorMessage: String?
     private var version = UUID()
     private var subscriptionVersion = UUID()
     private var session: RelayCoreSession?
     private var retiringSession: RelayCoreSession?
     private var api: RelayConnection?
+    private var standaloneProbeSession: RelayCoreSession?
+    private var standaloneProbeAPI: RelayConnection?
+    private var manualProbeToken = UUID()
     private var config: RelayCoreConfig?
     private var health = RelayHealth()
     @Published private(set) var frozenUntil = [String: Date]()
@@ -213,22 +234,40 @@ final class ProxyController: ObservableObject {
     private var trafficLoop: Task<Void, Never>?
     private var standbyLoop: Task<Void, Never>?
     private static let probeBatchSize = 6
+    /// 批量测速采用滑动窗口高并发，避免少量超时节点阻塞整批进度。
+    private static let probeConcurrency = 24
     private static let maxControlFailuresBeforeStop = 3
     @Published private(set) var probing = false
     private var probeAfterReload = false
     private var appliedSelection: String?
     private var consecutiveControlFailures = 0
     private var systemSleeping = false
+    private var screenSleeping = false
     private var wakeGraceUntil: Date = .distantPast
     private var activityToken: NSObjectProtocol?
     private var loop: Task<Void,Never>?
     private var window: NSWindow?
     private var wake: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private var screenSleepObserver: NSObjectProtocol?
+    private var screenWakeObserver: NSObjectProtocol?
+    /// 后台按需采集控制：单测或未托管模式默认开启全量采集；真实应用在无可见界面时自动降频并跳过连接明细解析。
+    private var managedSampling = false
+    private var connectionDetailObservers = 0
+    private var telemetryPanelObservers = 0
+    private var menuBarSpeedEnabled = true
+    private var shouldParseConnections: Bool { !managedSampling || connectionDetailObservers > 0 }
+    private var currentTrafficPollInterval: TimeInterval {
+        guard managedSampling else { return 1.0 }
+        if connectionDetailObservers > 0 || telemetryPanelObservers > 0 { return 1.0 }
+        return menuBarSpeedEnabled ? 2.0 : 5.0
+    }
     private let prefs: UserDefaults
     private let sessionsRoot: URL
     private let watchExecutable: URL?
     private let systemSettings: RelaySystemSettings
+    private let readLibrary: () throws -> RelayLibrary
+    private let resetLibraryStore: () throws -> URL?
     private let saveLibrary: (RelayLibrary) throws -> Void
     private let subscriptionConfiguration: URLSessionConfiguration?
     // 订阅地址可能带有凭据，日志只记录固定提示和本地校验错误。
@@ -245,10 +284,14 @@ final class ProxyController: ObservableObject {
          watchExecutable: URL? = Bundle.main.executableURL,
          subscriptionConfiguration: URLSessionConfiguration? = nil,
          systemSettings: RelaySystemSettings = RelaySystemSettings(),
+         readLibrary: @escaping () throws -> RelayLibrary = RelayFiles.read,
+         resetLibraryStore: @escaping () throws -> URL? = { try RelayFiles.backupAndReset() },
          bundle: Bundle = .main,
          saveLibrary: @escaping (RelayLibrary) throws -> Void = RelayFiles.save) {
         self.systemSettings = systemSettings
         needsRecovery = systemSettings.pending()
+        self.readLibrary = readLibrary
+        self.resetLibraryStore = resetLibraryStore
         self.saveLibrary = saveLibrary
         self.subscriptionConfiguration = subscriptionConfiguration
         self.sessionsRoot = sessionsRoot; self.watchExecutable = watchExecutable
@@ -256,7 +299,8 @@ final class ProxyController: ObservableObject {
         probeInterval = min(3600, max(1, defaults.object(forKey: "relay.probeInterval") as? Int ?? 10))
         freezeSeconds = min(86400, max(1, defaults.object(forKey: "relay.freezeSeconds") as? Int ?? 120))
         returnToPreferred = defaults.object(forKey: "relay.returnToPreferred") as? Bool ?? true
-        coreLogLevel = AppLogLevel(rawValue: defaults.string(forKey: "relay.coreLogLevel") ?? "") ?? .info
+        autoSortByLatency = defaults.object(forKey: "relay.autoSortByLatency") as? Bool ?? true
+        coreLogLevel = AppLogLevel(rawValue: defaults.string(forKey: "relay.coreLogLevel") ?? "") ?? .warning
         automatic = defaults.bool(forKey:"relay.automatic")
         probeURL = defaults.string(forKey:"relay.probeURL") ?? RelayAPI.defaultProbeURL
         probeTimeout = min(30, max(1, defaults.object(forKey: "relay.probeTimeout") as? Int ?? RelayAPI.defaultProbeTimeout))
@@ -370,19 +414,62 @@ final class ProxyController: ObservableObject {
         if resolved != corePath { corePath = resolved }
     }
 
-    func load(read: () throws -> RelayLibrary = RelayFiles.read) {
+    func load(read: (() throws -> RelayLibrary)? = nil) {
         guard !ready || readError else { return }
+        let loader = read ?? readLibrary
         do {
-            library = try read(); ready = true; readError = false
+            let hadError = readError
+            library = try loader(); ready = true; readError = false; readErrorMessage = nil
+            if hadError { status = active ? "已连接" : "未连接" }
             AppLog.info("Proxy", "订阅库已载入",
                         metadata: ["sources": String(library.sources.count),
                                    "nodes": String(library.nodes.count),
                                    "queue": String(library.queue.count)])
         } catch {
             readError = true
-            status = "订阅库未能打开，原文件已保留。请解锁钥匙串并重试。"
+            readErrorMessage = error.localizedDescription
+            status = "订阅库未能打开，原文件已保留。可重试打开或备份后重建。"
             AppLog.error("Proxy", "载入订阅库失败", metadata: ["error": error.localizedDescription])
         }
+    }
+
+    /// 重新尝试读取本地订阅库（例如解锁钥匙串后）。
+    func retryLoad() {
+        load()
+    }
+
+    /// 将无法解密的旧订阅库安全备份为副本后重建空库，解除写入锁定。
+    @discardableResult
+    func resetUnreadableLibrary() -> Bool {
+        guard !active, !starting, !applying else {
+            status = "请先断开连接后再重建本地订阅库。"
+            return false
+        }
+        do {
+            let backup = try resetLibraryStore()
+            library = RelayLibrary()
+            draftQueue = nil
+            ready = true
+            readError = false
+            readErrorMessage = nil
+            nodeLatencies = [:]
+            if let backup {
+                event("已备份原订阅库（\(backup.lastPathComponent)）并重建本地订阅库")
+            } else {
+                event("已重建本地订阅库，现在可以导入订阅")
+            }
+            return true
+        } catch {
+            status = "备份并重建订阅库失败：" + error.localizedDescription
+            AppLog.error("Proxy", "备份并重建订阅库失败", metadata: ["error": error.localizedDescription])
+            return false
+        }
+    }
+
+    /// 备份无法读取的旧订阅库后立即导入当前预览订阅。
+    func resetAndAccept(_ source: RelaySource) async {
+        guard resetUnreadableLibrary() else { return }
+        await accept(source)
     }
     func resumeSync() { if automatic { load(); scheduleSync() } }
     private func scheduleSync() {
@@ -498,7 +585,8 @@ final class ProxyController: ObservableObject {
         status = active ? "已连接" : "未连接"
     }
     func accept(_ source: RelaySource) async {
-        guard !readError else { status = "请先成功打开本地订阅库。"; return }
+        if readError { load() }
+        guard !readError else { status = "请先打开或重建本地订阅库后再导入。"; return }
         var next = library; next.replace(source)
         guard await replace(next) else { return }
         if preview?.id == source.id && preview?.updated == source.updated {
@@ -516,15 +604,83 @@ final class ProxyController: ObservableObject {
         if preview?.id == source.id { preview = nil }
         event("订阅已删除")
     }
-    func changeQueue(_ queue: [String]) {
-        guard !applying, !starting, !readError, Set(queue).count == queue.count,
-              Set(queue).isSubset(of:library.nodes.map(\.id)) else { return }
-        var next = library; next.queue = queue
-        guard next.queue == queue else { event("动态组的成员由正则表达式决定，请编辑匹配规则。"); return }
-        persistGroups(next, message: "节点顺序已保存")
+    /// 一键选择/切换当前节点：未连接时立即保存为首选节点，已连接时立即热切换核心出口。
+    func selectNode(_ id: String) {
+        guard !applying, !starting, !readError else { return }
+        if let draft = draftQueue, draft.contains(id) {
+            guard applyQueueOrder(draft, message: nil) else { return }
+        }
+        guard library.queue.contains(id) else { return }
+        let nodeName = library.nodes.first(where: { $0.id == id })?.name ?? id
+        var next = library
+        let needsNetworkReload = next.networkSettings != library.networkSettings
+        next.preferredNodeID = id
+        if next.selectedGroup?.preferredNodeID != library.selectedGroup?.preferredNodeID {
+            do { try saveLibrary(next) }
+            catch { event("节点选择保存失败，原设置已保留。"); return }
+            library = next
+            config?.library = next
+        }
+        health.unfreeze(id)
+        if frozenUntil != health.frozenUntil { frozenUntil = health.frozenUntil }
+
+        guard active, let api else {
+            status = "已选择节点：\(nodeName)（连接后将优先使用）"
+            return
+        }
+        guard route != .direct else {
+            event("已设为首选节点：\(nodeName)（当前为直连模式）")
+            return
+        }
+        let ticket = version
+        let previousNode = selectedNode
+        let targetSelection = "n-" + id
+        selectedNode = id
+        latency = nodeLatencies[id]?.milliseconds
+        revision = UUID()
+        let switchRevision = revision
+        Task {
+            do {
+                if needsNetworkReload, let config {
+                    try await api.reload(config, selected: targetSelection)
+                } else {
+                    try await api.setSelection("SHOUBIAN", name: targetSelection)
+                }
+                guard version == ticket else { return }
+                appliedSelection = targetSelection
+                consecutiveControlFailures = 0
+                event("已切换至节点：\(nodeName)")
+                // 若目标节点暂无测速读数，顺手补测一次更新延迟徽标。
+                if nodeLatencies[id] == nil, RelayAPI.validProbeURL(probeURL) {
+                    let outcome = await api.delay(for: id, url: probeURL, timeout: probeTimeout, revision: switchRevision)
+                    guard version == ticket, revision == switchRevision else { return }
+                    nodeLatencies[id] = outcome
+                    if selectedNode == id { latency = outcome.milliseconds }
+                }
+            } catch {
+                guard version == ticket else { return }
+                selectedNode = previousNode
+                latency = previousNode.flatMap { nodeLatencies[$0]?.milliseconds }
+                AppLog.warn("Proxy", "手动切换节点失败", metadata: ["node": nodeName, "error": error.localizedDescription])
+                event("切换节点失败，请检查本机核心状态。", level: .warning)
+            }
+        }
     }
 
-    @discardableResult func saveGroup(_ group: RelayNodeGroup) -> Bool {
+    func changeQueue(_ queue: [String]) {
+        _ = applyQueueOrder(queue, message: "节点顺序已保存")
+    }
+
+    @discardableResult
+    private func applyQueueOrder(_ queue: [String], message: String?) -> Bool {
+        guard !applying, !starting, !readError, Set(queue).count == queue.count,
+              Set(queue).isSubset(of: library.nodes.map(\.id)) else { return false }
+        var next = library; next.queue = queue
+        guard next.queue == queue else { event("动态组的成员由正则表达式决定，请编辑匹配规则。"); return false }
+        return persistGroups(next, message: message)
+    }
+
+    @discardableResult func saveGroup(_ group: RelayNodeGroup, activate: Bool = false) -> Bool {
         let name = group.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !library.groups.contains(where: { $0.name == name && $0.id != group.id }) else {
             event("请使用尚未存在的节点组名称。"); return false
@@ -540,9 +696,34 @@ final class ProxyController: ObservableObject {
                 saved.followedSource = next.groups[index].followedSource
             }
             next.groups[index] = saved
+        } else {
+            next.groups.append(saved)
         }
-        else { next.groups.append(saved) }
-        return persistGroups(next, message: "节点组已保存")
+        if activate {
+            next.selectedGroupID = saved.id
+        }
+        let message = activate ? "已保存并启用「\(saved.name)」" : "节点组已保存"
+        return persistGroups(next, message: message)
+    }
+
+    @discardableResult func duplicateGroup(_ id: UUID) -> RelayNodeGroup? {
+        guard let original = library.groups.first(where: { $0.id == id }) else { return nil }
+        let existingNames = Set(library.groups.map(\.name))
+        var candidate = "\(original.name) 副本"
+        var index = 2
+        while existingNames.contains(candidate) {
+            candidate = "\(original.name) 副本 \(index)"
+            index += 1
+        }
+        let copy = RelayNodeGroup(
+            id: UUID(),
+            name: candidate,
+            nodeIDs: original.nodeIDs,
+            followedSource: nil,
+            matchPattern: original.matchPattern,
+            preferredNodeID: original.preferredNodeID
+        )
+        return saveGroup(copy) ? copy : nil
     }
 
     func selectGroup(_ id: UUID) {
@@ -560,16 +741,18 @@ final class ProxyController: ObservableObject {
         persistGroups(next, message: "节点组已删除")
     }
 
-    @discardableResult private func persistGroups(_ next: RelayLibrary, message: String) -> Bool {
+    @discardableResult private func persistGroups(_ next: RelayLibrary, message: String?) -> Bool {
         guard !applying, !starting, !readError else { return false }
-        let changed = next.queue != library.queue || next.selectedGroupID != library.selectedGroupID
+        let groupChanged = next.selectedGroupID != library.selectedGroupID
+        let changed = next.queue != library.queue || groupChanged
         let needsNetworkReload = next.networkSettings != library.networkSettings
         do { try saveLibrary(next) }
         catch { event("节点组保存失败，原设置已保留。"); return false }
         draftQueue = nil
         library = next
         config?.library = next
-        event(message)
+        if let message { event(message) }
+        if groupChanged { cancelManualProbe() }
         guard changed, active, let api else { return true }
         revision = UUID()
         let ticket = version, groupRevision = revision
@@ -664,7 +847,23 @@ final class ProxyController: ObservableObject {
 
     func setPreset(_ preset: RelayRulePreset, action: RelayRuleAction?) async {
         var next = library; next.presetActions[preset.id] = action
-        if await replace(next) { event("规则预设已更新") }
+        if await replace(next) {
+            event("规则预设已更新", metadata: ["preset": preset.id, "action": action?.rawValue ?? "停用"])
+        }
+    }
+
+    /// 一键将所有误设为代理或拦截的默认直连预设（如「国内通用」「局域网」）恢复为直连。
+    func fixMisconfiguredDirectPresets() async {
+        let misconfigured = library.misconfiguredDirectPresets
+        guard !misconfigured.isEmpty else { return }
+        var next = library
+        for preset in misconfigured {
+            next.presetActions[preset.id] = .direct
+        }
+        if await replace(next) {
+            event("已将「\(misconfigured.map(\.title).joined(separator: "、"))」恢复为直连",
+                  metadata: ["presets": misconfigured.map(\.id).joined(separator: ",")])
+        }
     }
 
     func setFallback(_ action: RelayRuleAction?) async {
@@ -741,6 +940,7 @@ final class ProxyController: ObservableObject {
     }
     private func replace(_ next: RelayLibrary) async -> Bool {
         guard !applying, !starting, !readError else { return false }
+        cancelManualProbe()
         let currentVersion = version
         revision = UUID(); applying = true
         defer { if version == currentVersion { applying = false } }
@@ -816,6 +1016,7 @@ final class ProxyController: ObservableObject {
         guard !readError, !library.queue.isEmpty || route == .direct else { status = "先导入节点并加入队列。"; return }
         refreshCorePath()
         guard !corePath.isEmpty else { status = "请重新安装完整的应用，或在「本地核心」中选择 Mihomo。"; return }
+        cancelManualProbe()
         accessError = nil
         let ticket = UUID(); version = ticket; starting = true; event("正在验证核心与端口")
         Task { [self] in
@@ -925,11 +1126,27 @@ final class ProxyController: ObservableObject {
             guard p.terminationStatus == 0, args != ["-v"] || String(decoding:bytes,as:UTF8.self).lowercased().contains("mihomo") else { throw RelayError("Mihomo 核心或节点配置校验失败。") }
         }
     }
+    func configureBackgroundSampling(menuBarSpeedEnabled: Bool) {
+        managedSampling = true
+        self.menuBarSpeedEnabled = menuBarSpeedEnabled
+    }
+
+    func setConnectionDetailVisible(_ visible: Bool) {
+        managedSampling = true
+        connectionDetailObservers = max(0, connectionDetailObservers + (visible ? 1 : -1))
+    }
+
+    func setTelemetryPanelVisible(_ visible: Bool) {
+        managedSampling = true
+        telemetryPanelObservers = max(0, telemetryPanelObservers + (visible ? 1 : -1))
+    }
+
     private func startMonitoring(_ ticket: UUID) {
         health = RelayHealth()
         frozenUntil = [:]
         consecutiveControlFailures = 0
         systemSleeping = false
+        screenSleeping = false
         wakeGraceUntil = .distantPast
         // 代理活跃期间禁止 macOS App Nap 挂起本进程定时器与本地 HTTP 控制请求，同时仍允许系统正常休眠。
         if let existing = activityToken { ProcessInfo.processInfo.endActivity(existing) }
@@ -948,7 +1165,8 @@ final class ProxyController: ObservableObject {
                     stop(reason: "核心已退出")
                     return
                 }
-                if !systemSleeping {
+                let paused = systemSleeping || (managedSampling && screenSleeping)
+                if !paused {
                     do {
                         let stats = try await api.request("/connections", deadline: 6)
                         guard !Task.isCancelled, version == ticket else { return }
@@ -962,13 +1180,15 @@ final class ProxyController: ObservableObject {
                         consecutiveControlFailures = 0
                         traffic.record(upload: upload.int64Value, download: download.int64Value,
                                        time: ProcessInfo.processInfo.systemUptime)
-                        let open = (stats["connections"] as? [[String: Any]] ?? []).compactMap(RelayRequestRecord.init)
-                        let ids = Set(open.map(\.id))
-                        let closed = connections.filter { !ids.contains($0.id) }.map { old in
-                            var copy = old; copy.open = false; return copy
+                        if shouldParseConnections {
+                            let open = (stats["connections"] as? [[String: Any]] ?? []).compactMap(RelayRequestRecord.init)
+                            let ids = Set(open.map(\.id))
+                            let closed = connections.filter { !ids.contains($0.id) }.map { old in
+                                var copy = old; copy.open = false; return copy
+                            }
+                            let next = Array((open.sorted { $0.started > $1.started } + closed).prefix(150))
+                            if next != connections { connections = next }
                         }
-                        let next = Array((open.sorted { $0.started > $1.started } + closed).prefix(150))
-                        if next != connections { connections = next }
                     } catch {
                         guard !Task.isCancelled, version == ticket else { return }
                         trafficFailureStreak += 1
@@ -978,9 +1198,10 @@ final class ProxyController: ObservableObject {
                         }
                         traffic.unavailable()
                     }
+                    trafficHistory = Array((trafficHistory + [traffic]).suffix(60))
                 }
-                trafficHistory = Array((trafficHistory + [traffic]).suffix(60))
-                try? await Task.sleep(for: .seconds(1))
+                let interval = paused ? 5.0 : currentTrafficPollInterval
+                try? await Task.sleep(for: .seconds(interval))
             }
         }
         loop = Task { [weak self] in
@@ -989,13 +1210,14 @@ final class ProxyController: ObservableObject {
                 if !systemSleeping {
                     await probe()
                 }
-                // 最早到期的冻结节点可以提前唤醒探测，修改探测间隔也在一秒内生效。
+                // 精准休眠至下一探测时间或最早到期解冻节点，减少空转唤醒次数。
                 repeat {
                     let next = started.addingTimeInterval(Double(max(1, probeInterval)))
                     let thaw = library.queue.compactMap { self.frozenUntil[$0] }.filter { $0 > started }.min() ?? .distantFuture
                     let delay = min(next, thaw).timeIntervalSinceNow
                     guard delay > 0 else { break }
-                    try? await Task.sleep(for: .seconds(min(1, delay)))
+                    let slice = min(5.0, delay)
+                    try? await Task.sleep(for: .seconds(slice))
                 } while !Task.isCancelled
             }
         }
@@ -1007,10 +1229,23 @@ final class ProxyController: ObservableObject {
                 AppLog.info("Proxy", "系统即将休眠，暂停代理探测与流量轮询", metadata: ["access": self.access.rawValue])
             }
         }
+        screenSleepObserver = center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.version == ticket else { return }
+                self.screenSleeping = true
+            }
+        }
+        screenWakeObserver = center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.version == ticket else { return }
+                self.screenSleeping = false
+            }
+        }
         wake = center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.version == ticket else { return }
                 self.systemSleeping = false
+                self.screenSleeping = false
                 self.consecutiveControlFailures = 0
                 let grace: TimeInterval = self.access == .tun ? 2.5 : 0.6
                 self.wakeGraceUntil = Date().addingTimeInterval(grace)
@@ -1030,11 +1265,11 @@ final class ProxyController: ObservableObject {
     }
 
     private func resetProbeMeasurements() {
+        nodeLatencies = [:]
         guard active else { return }
         revision = UUID()
         health = RelayHealth()
         frozenUntil = [:]
-        nodeLatencies = [:]
         if !applying { probeAfterChange() }
     }
 
@@ -1070,9 +1305,285 @@ final class ProxyController: ObservableObject {
         }
     }
 
+    /// 按延迟结果对节点队列做稳定排序：可用节点按毫秒升序靠前，未测节点居中，超时/失败沉底。
+    nonisolated static func sortByLatency(_ ids: [String], latencies: [String: RelayProbeOutcome]) -> [String] {
+        func rank(_ outcome: RelayProbeOutcome?) -> (Int, Int) {
+            switch outcome {
+            case .measured(let ms): return (0, ms)
+            case nil: return (1, 0)
+            case .controllerUnavailable: return (2, 0)
+            case .timedOut, .unreachable: return (3, 0)
+            }
+        }
+        return ids.enumerated().sorted { lhs, rhs in
+            let l = rank(latencies[lhs.element])
+            let r = rank(latencies[rhs.element])
+            if l != r { return l < r }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    /// 立即按当前测速延迟对队列排序；若无未保存草稿则直接保存队列顺序。
+    @discardableResult
+    func sortQueueByLatency(persist: Bool = true, silent: Bool = false) -> Bool {
+        let current = draftQueue ?? library.queue
+        let sorted = Self.sortByLatency(current, latencies: nodeLatencies)
+        let preferredNeedsUpdate: Bool = {
+            guard let first = sorted.first, nodeLatencies[first]?.milliseconds != nil else { return false }
+            guard let currentPreferred = library.selectedGroup?.preferredNodeID else { return false }
+            return nodeLatencies[currentPreferred]?.milliseconds == nil
+        }()
+        guard sorted != current || preferredNeedsUpdate else { return false }
+        if persist && draftQueue == nil && !applying && !starting && !readError {
+            var next = library
+            next.queue = sorted
+            guard next.queue == sorted else {
+                if !silent { event("动态组的成员由正则表达式决定，请编辑匹配规则。") }
+                return false
+            }
+            if preferredNeedsUpdate, let fastest = sorted.first {
+                next.preferredNodeID = fastest
+            }
+            return persistGroups(next, message: silent ? nil : "已按延迟从低到高排序")
+        }
+        draftQueue = sorted == library.queue ? nil : sorted
+        if !silent { status = "已按延迟排序，请点击「保存」生效。" }
+        return true
+    }
+
+    /// 中止当前手动测速并回收独立测速核心（若存在）。
+    func cancelManualProbe() {
+        manualProbeToken = UUID()
+        probingAll = false
+        probeCompleted = 0
+        probeTotal = 0
+        teardownStandaloneProbeSession()
+    }
+
+    private func teardownStandaloneProbeSession() {
+        standaloneProbeAPI?.close()
+        standaloneProbeAPI = nil
+        guard let probeWatch = standaloneProbeSession else { return }
+        standaloneProbeSession = nil
+        if probeWatch.isRunning {
+            try? probeWatch.requestStop()
+            Task {
+                try? await probeWatch.waitForExit()
+            }
+        } else {
+            try? FileManager.default.removeItem(at: probeWatch.directory)
+        }
+    }
+
+    /// 滑动窗口高并发探测：任意节点返回立即写入延迟并补位下一个节点，彻底消除分批等待长尾超时的瓶颈。
+    private func probeConcurrent(
+        _ ids: [String],
+        using connection: RelayConnection,
+        probeRevision: UUID,
+        includeFrozen: Bool,
+        recordHealth: Bool,
+        trackProgress: Bool,
+        isStillValid: @escaping () -> Bool
+    ) async -> Bool {
+        let targetIDs = includeFrozen ? ids : ids.filter { (frozenUntil[$0] ?? .distantPast) <= Date() }
+        guard !targetIDs.isEmpty, isStillValid() else { return isStillValid() }
+        let url = probeURL, timeout = probeTimeout
+        let maxWorkers = min(targetIDs.count, Self.probeConcurrency)
+        var nextIndex = 0
+        var controllerErrors = 0
+
+        return await withTaskGroup(of: (String, RelayProbeOutcome).self) { group in
+            while nextIndex < maxWorkers {
+                let id = targetIDs[nextIndex]
+                nextIndex += 1
+                group.addTask { (id, await connection.delay(for: id, url: url, timeout: timeout, revision: probeRevision)) }
+            }
+            for await (id, outcome) in group {
+                guard isStillValid() else {
+                    group.cancelAll()
+                    return false
+                }
+                if trackProgress { probeCompleted += 1 }
+                if !includeFrozen, (health.frozenUntil[id] ?? .distantPast) > Date() {
+                    if nextIndex < targetIDs.count {
+                        let nextID = targetIDs[nextIndex]
+                        nextIndex += 1
+                        group.addTask { (nextID, await connection.delay(for: nextID, url: url, timeout: timeout, revision: probeRevision)) }
+                    }
+                    continue
+                }
+                if nodeLatencies[id] != outcome { nodeLatencies[id] = outcome }
+                if outcome == .controllerUnavailable {
+                    controllerErrors += 1
+                } else if recordHealth {
+                    let delay = outcome.milliseconds ?? -1
+                    health.record([id: delay], now: .now, freezeSeconds: max(1, freezeSeconds))
+                    if frozenUntil != health.frozenUntil { frozenUntil = health.frozenUntil }
+                }
+                if nextIndex < targetIDs.count {
+                    let nextID = targetIDs[nextIndex]
+                    nextIndex += 1
+                    group.addTask { (nextID, await connection.delay(for: nextID, url: url, timeout: timeout, revision: probeRevision)) }
+                }
+            }
+            return controllerErrors < targetIDs.count
+        }
+    }
+
+    /// 测速当前队列中的全部节点；支持未连接状态下自动拉起轻量临时核心测速，并在完成后按设置自动排序。
     func probeAllQueueNodes() async {
-        let ids = health.probeOrder(queue: library.queue, current: nil, returnToPreferred: true, now: .now)
-        await probeStandbys(ids)
+        let queue = draftQueue ?? library.queue
+        await probeManualNodes(queue, allowAutoSort: true)
+    }
+
+    /// 对单个节点发起即时测速（未连接时同样可用）。
+    func probeNode(_ id: String) async {
+        await probeManualNodes([id], allowAutoSort: false)
+    }
+
+    private func probeManualNodes(_ rawIDs: [String], allowAutoSort: Bool) async {
+        let knownIDs = Set(library.nodes.map(\.id))
+        var seen = Set<String>()
+        let ids = rawIDs.filter { knownIDs.contains($0) && seen.insert($0).inserted }
+        guard !ids.isEmpty, !probingAll, !starting, !applying else { return }
+        guard RelayAPI.validProbeURL(probeURL) else {
+            status = "请填写有效的 HTTP 或 HTTPS 探测网址。"
+            return
+        }
+        let probeTicket = UUID()
+        manualProbeToken = probeTicket
+        probingAll = true
+        probeCompleted = 0
+        probeTotal = ids.count
+        let probeRevision = revision
+        let connectedTicket = version
+
+        defer {
+            if manualProbeToken == probeTicket {
+                probingAll = false
+                probeCompleted = 0
+                probeTotal = 0
+            }
+        }
+
+        if active, let api {
+            // 已连接时直接复用运行中的本机核心，零额外启动耗时。
+            let completed = await probeConcurrent(
+                ids,
+                using: api,
+                probeRevision: probeRevision,
+                includeFrozen: true,
+                recordHealth: true,
+                trackProgress: true
+            ) { [weak self] in
+                guard let self else { return false }
+                return self.manualProbeToken == probeTicket
+                    && self.probeIsCurrent(connectedTicket, revision: probeRevision)
+            }
+            guard completed, manualProbeToken == probeTicket, !Task.isCancelled else { return }
+            finishManualProbe(ids: ids, allowAutoSort: allowAutoSort)
+            return
+        }
+
+        // 未连接状态下按需拉起无端口、无系统代理、无 TUN 的独立临时核心完成测速，结束后立即销毁。
+        refreshCorePath()
+        guard !corePath.isEmpty else {
+            status = "请重新安装完整的应用，或在「本地核心」中选择 Mihomo。"
+            return
+        }
+        guard let watchExecutable else {
+            status = "找不到 Puar 的核心看护程序，无法测速。"
+            return
+        }
+        teardownStandaloneProbeSession()
+        let dir = sessionsRoot.appendingPathComponent("probe-" + probeTicket.uuidString)
+        let probeWatch = RelayCoreSession(directory: dir, tun: false)
+        var localAPI: RelayConnection?
+        defer {
+            localAPI?.close()
+            if standaloneProbeAPI === localAPI { standaloneProbeAPI = nil }
+            if standaloneProbeSession === probeWatch { standaloneProbeSession = nil }
+            if probeWatch.isRunning {
+                try? probeWatch.requestStop()
+                Task { try? await probeWatch.waitForExit() }
+            } else {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+
+        do {
+            let controllerPort = try relayLoopbackPort()
+            let token = UUID().uuidString + UUID().uuidString
+            let probeConfig = RelayCoreConfig(
+                library: library,
+                route: .rule,
+                port: 0,
+                controller: controllerPort,
+                token: token,
+                tun: false,
+                logLevel: .error,
+                probeOnly: true
+            )
+            try RelayFiles.store(probeConfig.data(), at: dir.appendingPathComponent("config.json"))
+            standaloneProbeSession = probeWatch
+            try await probeWatch.launch(watcher: watchExecutable, core: corePath,
+                                        authorize: systemSettings.authorizeTun,
+                                        helperClient: nil,
+                                        coreLogDirectory: nil)
+            guard manualProbeToken == probeTicket, !Task.isCancelled else { return }
+            let connection = RelayConnection(port: controllerPort, token: token)
+            localAPI = connection
+            standaloneProbeAPI = connection
+
+            var coreReady = false
+            for _ in 0..<80 {
+                guard manualProbeToken == probeTicket, !Task.isCancelled else { return }
+                guard probeWatch.isRunning else { throw RelayError("临时测速核心未能启动，请检查 Mihomo 核心配置。") }
+                if await connection.pingVersion(deadline: 2) {
+                    coreReady = true
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            guard coreReady else { throw RelayError("临时测速核心响应超时，请稍后重试。") }
+            try await connection.waitForProxies(ids.map { "n-" + $0 }, timeout: 4)
+            guard manualProbeToken == probeTicket, !Task.isCancelled else { return }
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("config.json"))
+
+            let completed = await probeConcurrent(
+                ids,
+                using: connection,
+                probeRevision: probeTicket,
+                includeFrozen: true,
+                recordHealth: false,
+                trackProgress: true
+            ) { [weak self] in
+                guard let self else { return false }
+                return self.manualProbeToken == probeTicket
+                    && !self.active && !self.starting && !self.applying && !Task.isCancelled
+            }
+            guard completed, manualProbeToken == probeTicket, !Task.isCancelled else { return }
+            finishManualProbe(ids: ids, allowAutoSort: allowAutoSort)
+        } catch {
+            guard manualProbeToken == probeTicket, !Task.isCancelled else { return }
+            let detail = (error as? RelayError)?.message ?? "独立测速失败，请检查本机 Mihomo 核心。"
+            event(detail, level: .warning)
+        }
+    }
+
+    private func finishManualProbe(ids: [String], allowAutoSort: Bool) {
+        let reachable = ids.filter { nodeLatencies[$0]?.milliseconds != nil }.count
+        let failed = ids.count - reachable
+        var sorted = false
+        if allowAutoSort && autoSortByLatency && reachable > 0 {
+            sorted = sortQueueByLatency(persist: draftQueue == nil, silent: true)
+        }
+        guard ids.count > 1 else { return }
+        if sorted {
+            status = "测速完成：\(reachable) 个可用，\(failed) 个超时或失败，已按延迟排序。"
+        } else {
+            status = "测速完成：\(reachable) 个可用，\(failed) 个超时或失败。"
+        }
     }
 
     private func probeStandbys(_ ids: [String]) async {
@@ -1080,9 +1591,15 @@ final class ProxyController: ObservableObject {
         let ticket = version, probeRevision = revision
         probingAll = true
         defer { if version == ticket, revision == probeRevision { probingAll = false } }
-        for offset in stride(from: 0, to: ids.count, by: Self.probeBatchSize) {
-            let batch = ids[offset..<min(offset + Self.probeBatchSize, ids.count)]
-            guard await probeBatch(batch, using: api, ticket: ticket, revision: probeRevision) != nil else { return }
+        _ = await probeConcurrent(
+            ids,
+            using: api,
+            probeRevision: probeRevision,
+            includeFrozen: false,
+            recordHealth: true,
+            trackProgress: false
+        ) { [weak self] in
+            self?.probeIsCurrent(ticket, revision: probeRevision) == true
         }
     }
 
@@ -1106,25 +1623,49 @@ final class ProxyController: ObservableObject {
                 return
             }
         }
-        let order = health.probeOrder(queue: ids, current: selectedNode, returnToPreferred: returnToPreferred, now: .now)
+        let now = Date()
+        let order = health.probeOrder(queue: ids, preferred: library.preferredNodeID, current: selectedNode, returnToPreferred: returnToPreferred, now: now)
+        // 识别刚刚到期解冻的节点，避免周期心跳遗漏冻结期满的节点恢复检测。
+        let thawed = order.filter { id in
+            guard let until = health.frozenUntil[id] else { return false }
+            return until <= now
+        }
         if route == .direct {
             status = "已连接 · 直连"
-            await probeStandbys(order)
+            let targets = Array(NSOrderedSet(array: (order.first.map { [$0] } ?? []) + thawed)) as? [String] ?? []
+            if !targets.isEmpty {
+                _ = await probeBatch(targets[...], using: api, ticket: ticket, revision: probeRevision)
+            }
             return
         }
         var next: String?
         var delay: Int?
-        var tested = 0
-        for offset in stride(from: 0, to: order.count, by: Self.probeBatchSize) {
-            let end = min(offset + Self.probeBatchSize, order.count)
-            let batch = order[offset..<end]
-            guard let results = await probeBatch(batch, using: api, ticket: ticket, revision: probeRevision),
+        var probedIDs = Set<String>()
+        // 已有健康出口时，首轮仅探测首位候选节点（外加刚解冻的节点），不再每轮扫射全部备用节点。
+        if let primary = order.first, selectedNode != nil {
+            var initial = [primary]
+            for id in thawed where id != primary { initial.append(id) }
+            guard let results = await probeBatch(initial[...], using: api, ticket: ticket, revision: probeRevision),
                   probeIsCurrent(ticket, revision: probeRevision) else { return }
-            tested = end
-            if let selected = batch.first(where: { (results[$0] ?? -1) >= 0 }) {
-                next = selected
-                delay = results[selected]
-                break
+            probedIDs.formUnion(initial)
+            if let latencyValue = results[primary], latencyValue >= 0 {
+                next = primary
+                delay = latencyValue
+            }
+        }
+        if next == nil {
+            let remainingOrder = order.filter { !probedIDs.contains($0) }
+            for offset in stride(from: 0, to: remainingOrder.count, by: Self.probeBatchSize) {
+                let end = min(offset + Self.probeBatchSize, remainingOrder.count)
+                let batch = remainingOrder[offset..<end]
+                guard let results = await probeBatch(batch, using: api, ticket: ticket, revision: probeRevision),
+                      probeIsCurrent(ticket, revision: probeRevision) else { return }
+                probedIDs.formUnion(batch)
+                if let selected = batch.first(where: { (results[$0] ?? -1) >= 0 }) {
+                    next = selected
+                    delay = results[selected]
+                    break
+                }
             }
         }
         let targetSelection = next.map { "n-" + $0 } ?? "REJECT"
@@ -1140,11 +1681,11 @@ final class ProxyController: ObservableObject {
                 event(next == nil ? "队列全部不可用，继续探测" : "新连接已切换至队列第 \((ids.firstIndex(of: next!) ?? 0) + 1) 项")
             }
             selectedNode = next; latency = delay
-            // 已选定出口即可通行，剩余节点分批后台探测，不阻塞当前节点下一轮故障检测。
-            if tested < order.count, !probingAll {
-                let remaining = Array(order.dropFirst(tested))
+            // 若存在尚未探测的刚解冻节点，仅补测这些节点，避免后台高频全量探测整个队列。
+            let pendingThawed = thawed.filter { !probedIDs.contains($0) }
+            if !pendingThawed.isEmpty, !probingAll {
                 standbyLoop?.cancel()
-                standbyLoop = Task { await self.probeStandbys(remaining) }
+                standbyLoop = Task { await self.probeStandbys(pendingThawed) }
             }
         } catch {
             guard version == ticket, revision == probeRevision else { return }
@@ -1224,10 +1765,12 @@ final class ProxyController: ObservableObject {
         traffic = RelayTraffic(); trafficHistory = []; connections = []; frozenUntil = [:]; health = RelayHealth()
         applying = false
         probing = false
-        probingAll = false
-        nodeLatencies.removeAll()
+        cancelManualProbe()
         if let wake { NSWorkspace.shared.notificationCenter.removeObserver(wake) }; wake = nil
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }; sleepObserver = nil
+        if let screenSleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(screenSleepObserver) }; screenSleepObserver = nil
+        if let screenWakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(screenWakeObserver) }; screenWakeObserver = nil
+        screenSleeping = false
         accessError = nil
         api?.close(); api = nil; config = nil; session = nil
         active = false; starting = false; needsRecovery = systemSettings.pending(); selectedNode = nil; latency = nil
@@ -1274,6 +1817,7 @@ final class ProxyController: ObservableObject {
         syncing = false
     }
     func shutdown() {
+        cancelManualProbe()
         closeWindow()
         window?.contentView = nil
         window?.close(); window = nil

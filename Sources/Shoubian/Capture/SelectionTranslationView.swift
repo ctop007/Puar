@@ -41,7 +41,7 @@ struct SelectionResultView: View {
                                 Button("打开辅助功能设置") { close(); PermissionState.openAccessibilitySettings() }
                             }
                         } else {
-                            textCard(editor.input, section: "source", title: nil, language: editor.effectiveSource)
+                            sourceCard
                             languageBar
                             results
                         }
@@ -141,6 +141,76 @@ struct SelectionResultView: View {
         }
     }
 
+    private func retranslate() {
+        guard editor.valid else { return }
+        speech.stop()
+        editor.run()
+    }
+
+    private var sourceCard: some View {
+        let language = editor.effectiveSource
+        let needsRetranslate = model.phase == .idle && model.results.isEmpty && model.translatedText.isEmpty && editor.valid
+        return VStack(alignment: .leading, spacing: 7) {
+            SelectionSourceEditor(text: $editor.input, language: language, onSubmit: retranslate)
+            if editor.exceedsLimit {
+                Text("请将原文分段至每段 \(TextTranslator.limit) 字以内。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(HandworkStyle.dangerInk)
+            }
+            HStack(spacing: 2) {
+                let playing = speech.speaking == "source"
+                Button { speech.toggle(editor.input, language: language, section: "source") } label: {
+                    Image(systemName: playing ? "stop.fill" : "speaker.wave.2")
+                }
+                .buttonStyle(ReaderIconStyle(selected: playing))
+                .disabled(editor.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel(playing ? "停止朗读原文" : "朗读原文").help(playing ? "停止朗读" : "朗读原文")
+
+                Button { state.chooser = .voice("source") } label: { Image(systemName: "chevron.down") }
+                    .buttonStyle(ReaderIconStyle(small: true))
+                    .accessibilityLabel("切换原文声音").help("切换朗读声音")
+                    .popover(isPresented: showing(.voice("source"))) {
+                        SelectionVoiceList(language: language, speech: speech) { voice in
+                            speech.choose(voice, language: language, text: editor.input, section: "source")
+                            state.chooser = nil
+                        }
+                    }
+                ReaderCopyButton(text: editor.input, role: "原文", board: board).padding(.leading, 5)
+                if editor.source == .automatic, language != .automatic {
+                    Text("识别为 " + language.name)
+                        .font(.system(size: 10.5, weight: .medium)).foregroundStyle(HandworkStyle.textSecondary)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(HandworkStyle.surface.opacity(0.8), in: Capsule())
+                        .padding(.leading, 6)
+                }
+                if speech.unavailable == "source" {
+                    Text("此语言没有可用的系统声音").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button(action: retranslate) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("重新翻译")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: 23)
+                    .foregroundStyle(needsRetranslate ? HandworkStyle.onAccent : HandworkStyle.textSecondary)
+                    .background(
+                        needsRetranslate ? HandworkStyle.accent : Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!editor.valid || model.phase == .working)
+                .opacity(!editor.valid || model.phase == .working ? 0.45 : 1)
+                .accessibilityLabel("重新翻译")
+                .help("重新翻译（回车或 ⌘↩，⇧↩ 换行）")
+            }.frame(height: 23)
+        }.modifier(ReaderCard())
+    }
+
     private func textCard(_ text: String, section: String, title: String?, language: CaptureLanguage) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             if let title { serviceName(title) }
@@ -184,6 +254,187 @@ struct SelectionResultView: View {
             if show { state.chooser = chooser }
             else if state.chooser == chooser { state.chooser = nil }
         })
+    }
+}
+
+// 支持在划词翻译框中直接编辑原文，高度随行数自适应（最多十行，超出后滚动），回车或 ⌘↩ 触发重新翻译。
+struct SelectionSourceEditor: View {
+    @Binding var text: String
+    let language: CaptureLanguage
+    let onSubmit: () -> Void
+
+    private var sizingText: String {
+        if text.isEmpty { return " " }
+        return text.hasSuffix("\n") ? text + " " : text
+    }
+
+    var body: some View {
+        Text(verbatim: sizingText)
+            .font(.system(size: 15))
+            .lineSpacing(3)
+            .lineLimit(SelectionPassageView.lineLimit)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .hidden()
+            .accessibilityHidden(true)
+            .overlay {
+                SelectionSourceTextView(text: $text, language: language, onSubmit: onSubmit)
+            }
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("输入要翻译的文字…")
+                        .font(.system(size: 15))
+                        .foregroundStyle(HandworkStyle.textSecondary)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .environment(\.layoutDirection, language.isRightToLeft ? .rightToLeft : .leftToRight)
+    }
+}
+
+private struct SelectionSourceTextView: NSViewRepresentable {
+    @Binding var text: String
+    let language: CaptureLanguage
+    let onSubmit: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+
+        let textView = SelectionEditableTextView()
+        textView.delegate = context.coordinator
+        textView.onSubmit = { context.coordinator.submit() }
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsUndo = true
+        textView.drawsBackground = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isHorizontallyResizable = false
+        textView.isVerticallyResizable = true
+        textView.autoresizingMask = [.width]
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = true
+        textView.setAccessibilityLabel("原文")
+        textView.applyTypography(rtl: language.isRightToLeft)
+        textView.string = text
+        textView.applyTypography(rtl: language.isRightToLeft)
+
+        scroll.documentView = textView
+        return scroll
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scrollView.documentView as? SelectionEditableTextView else { return }
+        let rtl = language.isRightToLeft
+        let direction: NSWritingDirection = rtl ? .rightToLeft : .leftToRight
+        if textView.baseWritingDirection != direction {
+            textView.applyTypography(rtl: rtl)
+        }
+        if !context.coordinator.updating, !textView.hasMarkedText(), textView.string != text {
+            textView.string = text
+            textView.applyTypography(rtl: rtl)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: SelectionSourceTextView
+        var updating = false
+
+        init(_ parent: SelectionSourceTextView) {
+            self.parent = parent
+        }
+
+        func submit() {
+            parent.onSubmit()
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            let value = textView.string
+            guard parent.text != value else { return }
+            updating = true
+            parent.text = value
+            updating = false
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                let flags = NSApp.currentEvent?.modifierFlags.intersection(.deviceIndependentFlagsMask) ?? []
+                if flags.contains(.shift) || flags.contains(.option) {
+                    return false
+                }
+                parent.onSubmit()
+                return true
+            }
+            return false
+        }
+    }
+}
+
+final class SelectionEditableTextView: NSTextView {
+    var onSubmit: (() -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func applyTypography(rtl: Bool) {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 3
+        style.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 15),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: style
+        ]
+        font = .systemFont(ofSize: 15)
+        textColor = .labelColor
+        insertionPointColor = .labelColor
+        defaultParagraphStyle = style
+        baseWritingDirection = style.baseWritingDirection
+        typingAttributes = attributes
+        if let storage = textStorage, storage.length > 0 {
+            storage.addAttributes(attributes, range: NSRange(location: 0, length: storage.length))
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, !hasMarkedText() else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == .command, event.keyCode == 36 || event.keyCode == 76 {
+            onSubmit?()
+            return true
+        }
+        // 非激活悬浮面板在宿主应用前台时不会经过主菜单，主动转发标准编辑快捷键。
+        if mods == .command, let key = event.charactersIgnoringModifiers?.lowercased() {
+            switch key {
+            case "a": selectAll(nil); return true
+            case "c": copy(nil); return true
+            case "x": cut(nil); return true
+            case "v": pasteAsPlainText(nil); return true
+            case "z": undoManager?.undo(); return true
+            default: break
+            }
+        }
+        if mods == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "z" {
+            undoManager?.redo()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }
 

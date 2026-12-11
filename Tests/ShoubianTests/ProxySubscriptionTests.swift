@@ -182,6 +182,60 @@ final class ProxySubscriptionTests: XCTestCase {
         XCTAssertThrowsError(try RelayImport.parse(Data(invalid.utf8), source: UUID(), address: nil, name: "测试"))
     }
 
+    func testDuplicateNodeNamesAreAutomaticallyDeduplicated() throws {
+        let id = "8e558945-fba1-44cf-89d3-487d244e23b3"
+        let links = [
+            "vless://" + id + "@node1.invalid:443?security=tls&type=ws#EU-France-VLESS-07",
+            "vless://" + id + "@node2.invalid:443?security=tls&type=ws#EU-France-VLESS-07",
+            "vless://" + id + "@node3.invalid:443?security=tls&type=ws#EU-France-VLESS-07"
+        ].joined(separator: "\n")
+        let source = try RelayImport.parse(Data(b64(links).utf8), source: UUID(), address: nil, name: "重名测试")
+        XCTAssertEqual(source.nodes.map(\.name), ["EU-France-VLESS-07", "EU-France-VLESS-07 (2)", "EU-France-VLESS-07 (3)"])
+        XCTAssertEqual(Set(source.nodes.map(\.id)).count, 3)
+    }
+
+    @MainActor func testRelayFilesLocalKeyPersistenceAndReadErrorRecoveryFlow() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("relay-store-" + UUID().uuidString)
+        try RelayFiles.privateDirectory(dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. 本地密钥文件正常加解密，且写入后可反复打开。
+        var lib = RelayLibrary()
+        let fixture = #"{"proxies":[{"name":"节点甲","type":"http","server":"127.0.0.1","port":18001}]}"#
+        let source = try RelayImport.parse(Data(fixture.utf8), source: UUID(), address: nil, name: "测试订阅")
+        lib.replace(source)
+        try RelayFiles.save(lib, to: dir)
+        let reopened = try RelayFiles.read(from: dir)
+        XCTAssertEqual(reopened.nodes.map(\.name), ["节点甲"])
+
+        // 2. 模拟重装后密钥丢失导致 library.sealed 无法解密。
+        try FileManager.default.removeItem(at: dir.appendingPathComponent(".library-key"))
+        XCTAssertThrowsError(try RelayFiles.read(from: dir))
+
+        // 3. 控制器进入 readError 后，可通过备份并重建恢复，并立即成功导入新订阅。
+        let domain = "relay-recovery-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let model = ProxyController(
+            defaults: defaults,
+            sessionsRoot: dir,
+            readLibrary: { try RelayFiles.read(from: dir) },
+            resetLibraryStore: { try RelayFiles.backupAndReset(in: dir) },
+            saveLibrary: { try RelayFiles.save($0, to: dir) }
+        )
+        model.corePath = ""
+        model.load()
+        XCTAssertTrue(model.readError)
+        XCTAssertNotNil(model.readErrorMessage)
+
+        await model.resetAndAccept(source)
+        XCTAssertFalse(model.readError)
+        XCTAssertEqual(model.library.nodes.map(\.name), ["节点甲"])
+        let items = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        XCTAssertTrue(items.contains(where: { $0.hasPrefix("library.sealed.backup-") }))
+        XCTAssertEqual(try RelayFiles.read(from: dir).nodes.map(\.name), ["节点甲"])
+    }
+
     func testCoreDiscoveryPrefersUsableSavedPath() {
         let bundled = URL(fileURLWithPath: "/usr/bin/true")
         let missing = URL(fileURLWithPath: "/missing-core")

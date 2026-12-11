@@ -244,9 +244,104 @@ final class ClipboardTests: XCTestCase {
         ClipPref.register(defaults)
         XCTAssertFalse(defaults.bool(forKey: ClipPref.history))
         XCTAssertFalse(defaults.bool(forKey: ClipPref.paste))
+        XCTAssertTrue(defaults.bool(forKey: ClipPref.moveToTop))
+        XCTAssertEqual(defaults.integer(forKey: ClipPref.caretVisibleCount), ClipPref.defaultCaretVisibleCount)
         XCTAssertEqual(defaults.integer(forKey: ClipPref.days), 7)
         XCTAssertEqual(defaults.integer(forKey: ClipPref.limit), 200)
         defaults.set(true, forKey: ClipPref.history)
         XCTAssertFalse(defaults.bool(forKey: ClipPref.paste))
+    }
+
+    @MainActor
+    func testMoveToTopAfterUsePreferenceReordersHistoryAndPersists() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let db = folder.appendingPathComponent("clips.sqlite")
+        let domain = "shoubian.synthetic.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let store = ClipRepository(url: db)
+        let base = Date(timeIntervalSince1970: 2_000_000_000)
+        try store.record("第一条", source: "测试", now: base, days: 30, limit: 50)
+        try store.record("第二条", source: "测试", now: base.addingTimeInterval(1), days: 30, limit: 50)
+        try store.record("第三条", source: "测试", now: base.addingTimeInterval(2), days: 30, limit: 50)
+        let controller = ClipboardController(defaults: defaults, pasteboard: board, database: db)
+        defer { controller.shutdown() }
+        controller.refresh()
+        let loadDeadline = ContinuousClock.now + .seconds(3)
+        while controller.history.count != 3 && ContinuousClock.now < loadDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(controller.history.map(\.text), ["第三条", "第二条", "第一条"])
+        XCTAssertTrue(controller.moveToTopAfterUse)
+
+        // 开启时，取用历史记录后立即置顶并持久化到数据库。
+        let oldest = try XCTUnwrap(controller.history.last)
+        controller.accept(oldest, copyOnly: true)
+        XCTAssertEqual(controller.history.map(\.text), ["第一条", "第三条", "第二条"])
+        let persistDeadline = ContinuousClock.now + .seconds(3)
+        while (try ClipRepository(url: db).items(snippets: false).first?.text) != "第一条" && ContinuousClock.now < persistDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(try ClipRepository(url: db).items(snippets: false).map(\.text), ["第一条", "第三条", "第二条"])
+
+        // 关闭时，取用历史记录不改变原有顺序。
+        controller.setPreference(false, key: ClipPref.moveToTop)
+        let lastAfterDisable = try XCTUnwrap(controller.history.last)
+        let copied = await controller.copyToClipboard(lastAfterDisable)
+        XCTAssertTrue(copied)
+        XCTAssertEqual(controller.history.map(\.text), ["第一条", "第三条", "第二条"])
+        XCTAssertEqual(try ClipRepository(url: db).items(snippets: false).map(\.text), ["第一条", "第三条", "第二条"])
+    }
+
+    @MainActor
+    func testCaretPanelHeightFollowsConfiguredVisibleCountAndFullScreenPointerSpace() async throws {
+        _ = NSApplication.shared
+        let screen = ClipScreen(frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                visible: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                quartz: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let pointer = CGPoint(x: 720, y: 450)
+        let anchor = try XCTUnwrap(ClipAnchor.resolve(caret: nil, selectionLength: nil, pointer: pointer, screens: [screen]))
+        let tallFrame = anchor.panelFrame(height: 650)
+        XCTAssertEqual(tallFrame.height, 650, accuracy: 1)
+        XCTAssertTrue(screen.visible.contains(tallFrame))
+        let arrow = CGRect(x: pointer.x, y: pointer.y - 22, width: 17, height: 22)
+        XCTAssertFalse(tallFrame.intersects(arrow))
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let db = folder.appendingPathComponent("clips.sqlite")
+        let domain = "shoubian.synthetic.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let store = ClipRepository(url: db)
+        let start = Date()
+        for index in 1...25 {
+            try store.record("记录 \(index)", source: "测试", now: start.addingTimeInterval(Double(index)), days: 7, limit: 100)
+        }
+        let controller = ClipboardController(defaults: defaults, pasteboard: board, database: db)
+        defer { controller.shutdown() }
+        let trigger = ClipInvocation(app: nil, element: nil, range: nil, anchor: anchor, canTargetPaste: false)
+        controller.show(invocation: trigger)
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "快捷剪贴板" && $0.isVisible })
+        let deadline = ContinuousClock.now + .seconds(3)
+        while controller.history.count != 25 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let defaultHeight = window.frame.height
+        controller.setPreference(8, key: ClipPref.caretVisibleCount)
+        let compactHeight = window.frame.height
+        controller.setPreference(20, key: ClipPref.caretVisibleCount)
+        let expandedHeight = window.frame.height
+        XCTAssertGreaterThan(defaultHeight, compactHeight + 180)
+        XCTAssertGreaterThan(expandedHeight, defaultHeight + 120)
     }
 }

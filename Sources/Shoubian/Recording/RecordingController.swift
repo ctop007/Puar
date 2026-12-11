@@ -68,6 +68,8 @@ final class RecordingController: NSObject, ObservableObject {
     private var onCancelSetup: (() -> Void)?
     private var lastWindowFrame: CGRect?
     private let root: URL
+    private let fallbackSaveFolder: URL?
+    private var autoSaveOnStop = false
     private static let saveFolderKey = "recording.saveFolder"
     private let preferences: UserDefaults
     private let availableBytes: (URL) throws -> Int64?
@@ -100,6 +102,7 @@ final class RecordingController: NSObject, ObservableObject {
          }) {
         self.availableBytes = availableBytes
         self.root = root
+        self.fallbackSaveFolder = downloads ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         self.preferences = preferences
         defaultSaveFolder = preferences.string(forKey: Self.saveFolderKey) ?? downloads?.path ?? ""
         super.init()
@@ -152,14 +155,30 @@ final class RecordingController: NSObject, ObservableObject {
         deviceID = preferences.string(forKey: source + "device") ?? ""
         showClicks = preferences.object(forKey: "record.showClicks") as? Bool ?? true
         showCursor = preferences.object(forKey: "record.showCursor") as? Bool ?? true
-        let seconds = preferences.integer(forKey: "record.countdown")
-        countdownSeconds = [3, 5, 10].contains(seconds) ? seconds : 3
+        let seconds = preferences.object(forKey: "record.countdown") as? Int ?? 3
+        countdownSeconds = [0, 3, 5, 10].contains(seconds) ? seconds : 3
         if let (screen, rect) = selection {
             acceptSelection(screen, rect)
             start()
+        } else if audio {
+            // 录音不需要划屏选区，直接弹出紧凑的录音控制面板。
+            prepareAudioSession()
         } else {
             selectRegion()
         }
+    }
+
+    private func prepareAudioSession() {
+        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main ?? NSScreen.screens.first
+        if let screen { display = screenID(screen) }
+        mode = .audio
+        region = nil
+        message = nil
+        permission = nil
+        devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
+        presentingSession = true
+        controlsHidden = false
+        updatePresentation()
     }
 
     private func rememberOptions() {
@@ -249,11 +268,19 @@ final class RecordingController: NSObject, ObservableObject {
         guard presentingSession, let target else { return }
         switch stage {
         case .setup:
-            guide.show(.setup, target: target.rect, screen: target.screen, clicks: false, adjustable: mode == .region || mode == .audio)
+            if mode == .audio {
+                guide.hide()
+            } else {
+                guide.show(.setup, target: target.rect, screen: target.screen, clicks: false, adjustable: mode == .region)
+            }
         case .countdown:
-            panel?.orderOut(nil)
-            guide.show(.countdown(remaining), target: target.rect, screen: target.screen, clicks: false)
-            return
+            if mode == .audio {
+                guide.hide()
+            } else {
+                panel?.orderOut(nil)
+                guide.show(.countdown(remaining), target: target.rect, screen: target.screen, clicks: false)
+                return
+            }
         case .running, .paused, .pausing:
             if mode == .audio { guide.hide() }
             else { guide.show(stage == .running ? .running : .paused, target: target.rect, screen: target.screen, clicks: showClicks) }
@@ -402,15 +429,17 @@ final class RecordingController: NSObject, ObservableObject {
             do {
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
                 guard try hasSpace() else { throw RecordingProblem("磁盘空间不足，请释放空间后重试。") }
-                remaining = countdownSeconds
-                stage = .countdown
-                while remaining > 0 {
-                    try await Task.sleep(for: .seconds(1))
-                    remaining -= 1
-                    if remaining > 0 { updatePresentation() }
+                if countdownSeconds > 0 {
+                    remaining = countdownSeconds
+                    stage = .countdown
+                    while remaining > 0 {
+                        try await Task.sleep(for: .seconds(1))
+                        remaining -= 1
+                        if remaining > 0 { updatePresentation() }
+                    }
+                    guard stage == .countdown, !Task.isCancelled, !isTerminating else { return }
+                    stage = .starting
                 }
-                guard stage == .countdown, !Task.isCancelled, !isTerminating else { return }
-                stage = .starting
                 let draft = RecordingDraft(id: id, created: Date(), mode: spec.mode, systemSound: spec.systemSound, microphone: spec.microphone)
                 try draft.create(in: root)
                 selectedDraft = draft
@@ -528,7 +557,13 @@ final class RecordingController: NSObject, ObservableObject {
         }
     }
     func stop() {
+        stop(autoSave: false)
+    }
+
+    /// 结束当前录制；当通过快捷键再次触发时可强制自动保存到默认或下载目录。
+    func stop(autoSave: Bool) {
         guard isRecording, stage != .stopping else { return }
+        autoSaveOnStop = autoSave
         let start = startTask, pause = pauseTask, restore = onCancelSetup
         if stage == .countdown || stage == .starting { start?.cancel() }
         onCancelSetup = nil
@@ -544,19 +579,38 @@ final class RecordingController: NSObject, ObservableObject {
             input = nil; sink = nil; scope = nil; activeID = nil
             lastWindowFrame = nil
             discardEmptySession()
-            guard let draft = selectedDraft else { stage = .setup; return }
+            guard let draft = selectedDraft else {
+                autoSaveOnStop = false
+                stage = .setup
+                return
+            }
             interruptionNotice = message
             // 磁盘空间不足时原地保留片段，待空间足够后再导出。
-            if (try? hasSpace()) == false { stage = .draft; refreshPendingDrafts(); return }
+            if (try? hasSpace()) == false {
+                autoSaveOnStop = false
+                stage = .draft
+                refreshPendingDrafts()
+                return
+            }
             finishRecording(draft)
         }
     }
 
     private func finishRecording(_ draft: RecordingDraft) {
-        guard !defaultSaveFolder.isEmpty else { askWhereToSave(); return }
+        let shouldAutoSave = autoSaveOnStop
+        autoSaveOnStop = false
+        let targetFolder: URL?
+        if !defaultSaveFolder.isEmpty {
+            targetFolder = saveFolderURL
+        } else if shouldAutoSave {
+            targetFolder = fallbackSaveFolder
+        } else {
+            targetFolder = nil
+        }
+        guard let folder = targetFolder else { askWhereToSave(); return }
         var isDirectory: ObjCBool = false
         let files = FileManager.default
-        guard let folder = saveFolderURL, files.fileExists(atPath: folder.path, isDirectory: &isDirectory),
+        guard files.fileExists(atPath: folder.path, isDirectory: &isDirectory),
               isDirectory.boolValue, files.isWritableFile(atPath: folder.path) else {
             message = "默认保存文件夹不可用，请另选位置。录制片段已保留。"
             askWhereToSave()

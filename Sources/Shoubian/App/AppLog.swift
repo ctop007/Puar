@@ -64,6 +64,13 @@ final class AppFileLogger: @unchecked Sendable {
     private let mirrorToOSLog: Bool
     private var loggers = [String: Logger]()
     private let isoFormatter: ISO8601DateFormatter
+    private var fileHandle: FileHandle?
+    private var currentBytes: UInt64 = 0
+    private var currentInode: UInt64?
+
+    deinit {
+        try? fileHandle?.close()
+    }
 
     init(directory: URL,
          fileName: String,
@@ -121,15 +128,32 @@ final class AppFileLogger: @unchecked Sendable {
         if sync { queue.sync(execute: work) } else { queue.async(execute: work) }
     }
 
-    /// 直接追加外部进程（如 Mihomo 核心）输出的行，保留脱敏和滚动能力。
+    /// 直接追加外部进程（如 Mihomo 核心）输出的单行，保留脱敏和滚动能力。
     func appendProcessLine(_ rawLine: String, source: String) {
-        let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        appendProcessLines([rawLine], source: source)
+    }
+
+    /// 批量追加外部进程输出的多行，合并为单次落盘写入以大幅降低磁盘 I/O 与锁竞争。
+    func appendProcessLines(_ rawLines: [String], source: String) {
+        let trimmedLines = rawLines.compactMap { line -> String? in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        guard !trimmedLines.isEmpty else { return }
         let now = Date()
         queue.async { [self] in
             let timestamp = isoFormatter.string(from: now)
-            let safe = Self.redact(trimmed)
-            appendRaw("\(timestamp) [\(source)] \(safe)\n")
+            var buffer = ""
+            buffer.reserveCapacity(trimmedLines.count * 128)
+            for trimmed in trimmedLines {
+                buffer.append(timestamp)
+                buffer.append(" [")
+                buffer.append(source)
+                buffer.append("] ")
+                buffer.append(Self.redact(trimmed))
+                buffer.append("\n")
+            }
+            appendRaw(buffer)
         }
     }
 
@@ -137,22 +161,58 @@ final class AppFileLogger: @unchecked Sendable {
         queue.sync {}
     }
 
+    private func closeHandle() {
+        if let handle = fileHandle {
+            try? handle.close()
+            fileHandle = nil
+        }
+        currentInode = nil
+        currentBytes = 0
+    }
+
+    private func openHandleIfNeeded() throws -> FileHandle {
+        if let handle = fileHandle {
+            // 仅通过轻量 stat 检查文件是否被外部移除或替换，避免每条日志反复 open/close。
+            var info = stat()
+            if stat(fileURL.path, &info) == 0, UInt64(info.st_ino) == currentInode {
+                return handle
+            }
+            closeHandle()
+        }
+        try ensureDirectory()
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: fileURL.path) {
+            fm.createFile(atPath: fileURL.path, contents: nil,
+                          attributes: [.posixPermissions: filePermissions])
+        }
+        let handle = try FileHandle(forWritingTo: fileURL)
+        try handle.seekToEnd()
+        var info = stat()
+        if stat(fileURL.path, &info) == 0 {
+            currentInode = UInt64(info.st_ino)
+            currentBytes = UInt64(max(0, info.st_size))
+        } else {
+            currentInode = nil
+            currentBytes = 0
+        }
+        fileHandle = handle
+        return handle
+    }
+
     private func appendRaw(_ line: String) {
         do {
-            try ensureDirectory()
-            try rotateIfNeeded(incomingBytes: UInt64(line.utf8.count))
             let data = Data(line.utf8)
-            let fm = FileManager.default
-            if !fm.fileExists(atPath: fileURL.path) {
-                fm.createFile(atPath: fileURL.path, contents: data,
-                              attributes: [.posixPermissions: filePermissions])
-                return
+            let incoming = UInt64(data.count)
+            _ = try openHandleIfNeeded()
+            if currentBytes + incoming > maxFileBytes && currentBytes > 0 {
+                closeHandle()
+                try rotateFiles()
             }
-            let handle = try FileHandle(forWritingTo: fileURL)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
+            let handle = try openHandleIfNeeded()
             try handle.write(contentsOf: data)
+            currentBytes += incoming
         } catch {
+            closeHandle()
             // 落盘失败不能影响主业务，回退输出到标准错误。
             fputs("[PuarLog] 写入日志失败: \(error.localizedDescription)\n", stderr)
         }
@@ -166,12 +226,9 @@ final class AppFileLogger: @unchecked Sendable {
         }
     }
 
-    private func rotateIfNeeded(incomingBytes: UInt64) throws {
+    private func rotateFiles() throws {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: fileURL.path),
-              let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
-              let size = attrs[.size] as? UInt64,
-              size + incomingBytes > maxFileBytes else { return }
+        guard fm.fileExists(atPath: fileURL.path) else { return }
 
         let stem = fileURL.deletingPathExtension().lastPathComponent
         let ext = fileURL.pathExtension
@@ -199,6 +256,8 @@ final class AppFileLogger: @unchecked Sendable {
         try fm.moveItem(at: fileURL, to: first)
     }
 
+    private static let redactionKeywords = ["bearer", "token", "key", "secret", "pass", "auth", "uuid", "sub="]
+
     private static let redactionRules: [(NSRegularExpression, String)] = {
         let patterns: [(String, String)] = [
             (#"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]+"#, "$1***"),
@@ -213,6 +272,8 @@ final class AppFileLogger: @unchecked Sendable {
 
     /// 脱敏规则：遮蔽 Bearer 令牌、节点密码字段与订阅查询凭据，防止敏感信息写入磁盘日志。
     static func redact(_ text: String) -> String {
+        let lowered = text.lowercased()
+        guard redactionKeywords.contains(where: { lowered.contains($0) }) else { return text }
         var result = text
         for (regex, template) in redactionRules {
             let range = NSRange(result.startIndex..., in: result)

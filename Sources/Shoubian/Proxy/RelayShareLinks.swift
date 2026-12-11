@@ -10,7 +10,7 @@ enum RelayShareLinks {
             text = decoded
         }
         let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard lines.count <= 256 else { throw RelayError("订阅超过 256 个节点。") }
+        guard lines.count <= 512 else { throw RelayError("订阅超过 512 个节点。") }
         var clientOptions = Set<String>()
         let rows = try lines.enumerated().map { index, link in
             do { return try node(link, clientOptions: &clientOptions) }

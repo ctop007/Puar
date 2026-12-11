@@ -50,7 +50,18 @@ struct ClipAppearanceSettings: View {
                 }
             }
             .padding(13)
-            if controller.presentation == .shelf {
+            if controller.presentation == .caret {
+                PreferenceRule()
+                PreferenceRow("默认展示条数", detail: "控制跟随输入框面板的高度，按当前屏幕可用空间自动适配。") {
+                    Picker("默认展示条数", selection: Binding(
+                        get: { controller.caretVisibleCount },
+                        set: { controller.setPreference($0, key: ClipPref.caretVisibleCount) }
+                    )) {
+                        ForEach(ClipPref.caretVisibleCountOptions, id: \.self) { Text("\($0) 条").tag($0) }
+                    }
+                    .labelsHidden().monospacedDigit().fixedSize()
+                }
+            } else {
                 PreferenceRule()
                 PreferenceRow("停靠位置") {
                     HandworkSegmentedPicker(

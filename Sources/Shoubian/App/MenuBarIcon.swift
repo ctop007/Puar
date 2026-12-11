@@ -66,12 +66,14 @@ enum MenuBarIcon {
         return image
     }
 
-    private static let brandTitle = NSAttributedString(string: PuarBrand.name, attributes: [
-        .font: NSFont.menuBarFont(ofSize: 0), .foregroundColor: NSColor.black
-    ])
-    private static let rateAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium), .foregroundColor: NSColor.black
-    ]
+    private static let brandTitle = NSAttributedString(string: PuarBrand.name, attributes: SafeDrawingFont.attributes(
+        font: SafeDrawingFont.menuBar(ofSize: 0),
+        foregroundColor: NSColor.black
+    ))
+    private static let rateAttributes: [NSAttributedString.Key: Any] = SafeDrawingFont.attributes(
+        font: SafeDrawingFont.monospacedDigitSystem(ofSize: 9, weight: .medium),
+        foregroundColor: NSColor.black
+    )
     private static let ratesWidth: CGFloat = {
         // 为小数、最宽单位和超出量程的读数预留同一列。
         let valueWidth = max("99.9 M/s".size(withAttributes: rateAttributes).width,

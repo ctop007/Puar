@@ -270,7 +270,7 @@ private struct RecordingQuickPreferences: View {
     @AppStorage("record.video.device") private var videoDeviceID = ""
     @AppStorage("record.audio.systemSound") private var audioSound = false
     @AppStorage("record.audio.device") private var audioDeviceID = ""
-    private let durations = [3, 5, 10]
+    private let durations = [0, 3, 5, 10]
     private var editingCurrentMode: Bool { audio == (model.mode == .audio) }
 
     var body: some View {
@@ -284,8 +284,8 @@ private struct RecordingQuickPreferences: View {
                 HandworkDivider()
                 HStack(spacing: 8) {
                     Label("倒计时", systemImage: "timer").font(HandworkStyle.bodyFont)
-                    HandworkSegmentedPicker(options: durations.map { .init(value: $0, title: "\($0) 秒") },
-                                            selection: countdownSelection, title: "倒计时").frame(width: 159)
+                    HandworkSegmentedPicker(options: durations.map { .init(value: $0, title: $0 == 0 ? "无" : "\($0) 秒") },
+                                            selection: countdownSelection, title: "倒计时").frame(width: 198)
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible())],
                           alignment: .leading, spacing: 8) {

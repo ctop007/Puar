@@ -32,7 +32,9 @@ private enum PreferencePage: String, CaseIterable {
         case .permissions: "查看系统授权，按需开启录制、定位与粘贴"
         case .windows: "设置拖动贴靠和排列窗口的快捷键"
         case .clipboard: "设置面板位置、历史保留时间与排除应用"
-        case .translation, .ai, .routing, .finder: nil
+        case .ai: "接入常用官方 AI 服务或自定义兼容协议，支持一键填 Key 与测速"
+        case .routing: "管理代理节点组，支持一键切换启用、展开查看节点与自动故障切换"
+        case .translation, .finder: nil
         case .data: "导出笔记与待办，管理资料和偏好设置"
         case .about: "查看版本、软件更新、项目致谢与问题反馈所需的信息"
         }
@@ -54,10 +56,9 @@ private enum PreferenceGroup: String, CaseIterable {
 struct SettingsView: View {
     @ObservedObject var app: AppDelegate
     @ObservedObject var keys: Shortcuts
+    @ObservedObject private var login = LaunchAtLoginManager.shared
     @State private var recordingKey: ToolAction?
     @State private var shortcutQuery = ""
-    @State private var loginStatus = SMAppService.mainApp.status
-    @State private var updatingLogin = false
     @State private var diagnosticCopySucceeded: Bool?
 
     private var page: PreferencePage { PreferencePage(rawValue: app.settingsPage) ?? .general }
@@ -166,8 +167,9 @@ struct SettingsView: View {
             if page != .shortcuts { shortcutQuery = "" }
             stopRecording()
         }
+        .onAppear { login.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            loginStatus = SMAppService.mainApp.status
+            login.refresh()
         }
         .onDisappear(perform: stopRecording)
     }
@@ -193,16 +195,26 @@ struct SettingsView: View {
                 PreferenceRule()
                 PreferenceSwitch(title: "连接时显示代理网速", enabled: $app.menuRelaySpeed)
                 PreferenceRule()
-                PreferenceSwitch(title: "登录时启动", enabled: Binding(
-                    get: { loginStatus == .enabled || loginStatus == .requiresApproval },
-                    set: updateLogin
-                ))
-                .disabled(updatingLogin)
-                if loginStatus == .requiresApproval {
+                PreferenceSwitch(
+                    title: "开机自启动",
+                    detail: login.requiresApproval
+                        ? "已登记系统登录项，请在系统设置中允许 Puar"
+                        : (login.usingLaunchAgentFallback ? "已通过用户启动项启用，登录时自动静默启动" : "登录 macOS 时自动静默启动到菜单栏"),
+                    enabled: Binding(
+                        get: { login.isEnabled },
+                        set: { login.setEnabled($0) }
+                    )
+                )
+                .disabled(login.isUpdating)
+                if login.requiresApproval {
                     PreferenceRule()
-                    Button("在登录项设置中允许") { SMAppService.openSystemSettingsLoginItems() }
+                    Button("在登录项设置中允许") { login.openSystemLoginItems() }
                         .buttonStyle(HandworkSecondaryButtonStyle())
                         .padding(14)
+                }
+                if !login.statusMessage.isEmpty {
+                    HandworkStatusBanner(tone: .warning, message: login.statusMessage)
+                        .padding(.horizontal, 14).padding(.bottom, 12)
                 }
             }
         case .shortcuts:
@@ -243,7 +255,10 @@ struct SettingsView: View {
                 }
             }
         case .permissions:
-            PermissionSettings(window: { [weak app] in app?.settingsWindow })
+            PermissionSettings(
+                window: { [weak app] in app?.settingsWindow },
+                openGuide: { [weak app] in app?.showPermissionOnboarding(openWorkspaceOnFinish: false) }
+            )
         case .clipboard:
             ClipSettings(controller: app.clip, hostWindow: { [weak app] in app?.settingsWindow }, embedded: true,
                          shortcut: keys.chords[.clipboard]?.display ?? "未设置", configureShortcut: { app.settingsPage = "快捷键" })
@@ -393,21 +408,6 @@ struct SettingsView: View {
             } else if !app.enabled(action), chord != nil {
                 Text("模块已关闭，启用后快捷键生效").font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
                     .padding(.trailing, 16).padding(.bottom, 9)
-            }
-        }
-    }
-
-    private func updateLogin(_ enabled: Bool) {
-        guard !updatingLogin else { return }
-        updatingLogin = true
-        Task { @MainActor in
-            defer { loginStatus = SMAppService.mainApp.status; updatingLogin = false }
-            do {
-                if enabled { try SMAppService.mainApp.register() }
-                else { try await SMAppService.mainApp.unregister() }
-                app.settingMessage = ""
-            } catch {
-                app.settingMessage = "登录项未变更。请将应用安装到「应用程序」后重试。"
             }
         }
     }

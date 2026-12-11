@@ -42,6 +42,37 @@ final class PermissionAndMenuIconTests: XCTestCase {
         XCTAssertEqual(denied, revoked)
     }
 
+    @MainActor func testOnboardingTriggerAndLaunchAgentFallbackPlist() throws {
+        let suite = "test.onboarding." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let missingState = PermissionState(screen: false, microphone: .authorized, accessibility: true)
+        let readyState = PermissionState(screen: true, microphone: .authorized, accessibility: true)
+        XCTAssertTrue(PermissionOnboardingStore.shouldShowOnLaunch(state: missingState, defaults: defaults))
+        XCTAssertFalse(PermissionOnboardingStore.shouldShowOnLaunch(state: readyState, defaults: defaults))
+        PermissionOnboardingStore.setAutoShow(false, in: defaults)
+        XCTAssertFalse(PermissionOnboardingStore.shouldShowOnLaunch(state: missingState, defaults: defaults))
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let plistURL = tempDir.appendingPathComponent("com.tiwei.puar.login.plist")
+        let manager = LaunchAtLoginManager(
+            launchAgentURL: plistURL,
+            bundlePathProvider: { "/Applications/Puar.app" },
+            executablePathProvider: { "/Applications/Puar.app/Contents/MacOS/Puar" }
+        )
+        try manager.installLaunchAgent()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: plistURL.path))
+        let data = try Data(contentsOf: plistURL)
+        let parsed = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        XCTAssertEqual(parsed["Label"] as? String, "com.tiwei.puar.login")
+        XCTAssertEqual(parsed["RunAtLoad"] as? Bool, true)
+        XCTAssertEqual(parsed["ProgramArguments"] as? [String], ["/usr/bin/open", "-g", "-a", "/Applications/Puar.app", "--args", "--login-launch"])
+        try manager.removeLaunchAgent()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plistURL.path))
+    }
+
     @MainActor func testMenuPaperHasTransparentBackgroundAndFoldContrastAtBothScales() throws {
         let paper = MenuBarIcon.paper
         XCTAssertTrue(paper.isTemplate)

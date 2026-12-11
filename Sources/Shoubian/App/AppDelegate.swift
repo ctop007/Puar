@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private(set) lazy var capture = CaptureController()
     private(set) lazy var clip = ClipboardController()
     private lazy var recorder: RecordingController = {
-        let r = RecordingController()
+        let r = RecordingController(downloads: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
         r.chooseRegion = { [weak self] done in self?.capture.chooseRecordingRegion(done) }
         r.cancelRegion = { [weak self] in self?.capture.cancelRecordingRegion() }
         r.onStateChange = { [weak self, weak r] in if let r { self?.recordState(r) } }
@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var workspaceRelay: ProxyController {
         if let relay { return relay }
         let controller = ProxyController()
+        controller.configureBackgroundSampling(menuBarSpeedEnabled: menuRelaySpeed)
         relay = controller
         controller.$active.receive(on: DispatchQueue.main).sink { [weak self] active in
             self?.relayActive = active
@@ -82,10 +83,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return controller
     }
     private(set) var workspaceWindow: NSWindow?
+    private(set) var onboardingWindow: NSWindow?
     @Published private(set) var workspacePage: WorkspacePage = .home
     @Published var workspacePalettePresented = false
     private var awaitingFirstActivation = false
+    private var pendingPermissionOnboarding = false
+    private var openWorkspaceAfterOnboarding = false
     private var receivedFinderAction = false
+    private static var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
     private let prefs = UserDefaults.standard
     private var status: NSStatusItem?
     private(set) var settingsWindow: NSWindow?
@@ -101,9 +108,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @Published var settingMessage = ""
     @Published var disabled = Set<String>()
     @Published var appearance = "跟随系统"
+    private struct StatusItemSnapshot: Equatable {
+        let recording: Bool
+        let paused: Bool
+        let label: String
+        let showsName: Bool
+        let relayRates: MenuBarRates?
+    }
+    private var lastStatusSnapshot: StatusItemSnapshot?
     private var relayRates: MenuBarRates?
     @Published var menuRelaySpeed = UserDefaults.standard.object(forKey: "menu.relaySpeed") as? Bool ?? true {
-        didSet { prefs.set(menuRelaySpeed, forKey: "menu.relaySpeed"); refreshItem() }
+        didSet {
+            prefs.set(menuRelaySpeed, forKey: "menu.relaySpeed")
+            relay?.configureBackgroundSampling(menuBarSpeedEnabled: menuRelaySpeed)
+            refreshItem()
+        }
     }
     @Published var menuTitle = false {
         didSet {
@@ -181,16 +200,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let event = NSAppleEventManager.shared().currentAppleEvent
         let launchKind = event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
         let isLogin = launchKind == OSType(keyAELaunchedAsLogInItem) ||
-            event?.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) != nil
+            event?.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) != nil ||
+            CommandLine.arguments.contains("--login-launch")
         if !isLogin && !receivedFinderAction {
+            let needsOnboarding = !Self.isRunningTests && PermissionOnboardingStore.shouldShowOnLaunch(state: .current(), defaults: prefs)
+            pendingPermissionOnboarding = needsOnboarding
             // 后台启动时等到首次进入前台再显示界面，登录项启动时保持安静。
             awaitingFirstActivation = true
-            if NSApp.isActive { showWorkspace() }
+            if NSApp.isActive { presentInitialWindow() }
         }
         AppUpdater.shared.checkSilentlyIfNeeded()
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        if awaitingFirstActivation { showWorkspace() }
+        if awaitingFirstActivation { presentInitialWindow() }
+    }
+    private func presentInitialWindow() {
+        awaitingFirstActivation = false
+        if pendingPermissionOnboarding {
+            pendingPermissionOnboarding = false
+            showPermissionOnboarding(openWorkspaceOnFinish: true)
+        } else {
+            showWorkspace()
+        }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "puar-finder" {
@@ -210,6 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let appItem = NSMenuItem(), appMenu = NSMenu()
         appMenu.addItem(withTitle:"打开主界面", action:#selector(openWorkspace), keyEquivalent:"0").target = self
         appMenu.addItem(withTitle:"打开快捷面板", action:#selector(toggleMenu), keyEquivalent:"").target = self
+        appMenu.addItem(withTitle:"权限引导向导…", action:#selector(openPermissionOnboarding), keyEquivalent:"").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle:"设置…",action:#selector(openSettings),keyEquivalent:",").target = self
         appMenu.addItem(withTitle:"检查更新…",action:#selector(checkForUpdates),keyEquivalent:"").target = self
@@ -238,6 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
     @objc private func openWorkspace() { showWorkspace() }
+    @objc private func openPermissionOnboarding() { showPermissionOnboarding(openWorkspaceOnFinish: false) }
     private var acceptsWorkspacePageShortcut: Bool {
         guard let window = workspaceWindow else { return false }
         return window.isKeyWindow && window.attachedSheet == nil && NSApp.modalWindow == nil && !workspacePalettePresented
@@ -280,16 +313,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func retryBindings() { shortcuts.sync(hotKeyEnabled) }
     @objc private func systemWillSleep(_ note: Notification) {
         AppLog.info("System", "系统进入休眠", metadata: ["relayActive": String(relayActive)])
+        existingTransfer?.setDiscoveryPaused(true)
     }
     @objc private func systemDidWake(_ note: Notification) {
         AppLog.info("System", "系统已唤醒", metadata: ["relayActive": String(relayActive)])
+        existingTransfer?.setDiscoveryPaused(false)
         existingTransfer?.refreshNetwork()
     }
     @objc private func screensDidSleep(_ note: Notification) {
         AppLog.debug("System", "显示器已休眠")
+        existingTransfer?.setDiscoveryPaused(true)
     }
     @objc private func screensDidWake(_ note: Notification) {
         AppLog.debug("System", "显示器已唤醒")
+        existingTransfer?.setDiscoveryPaused(false)
     }
     func invoke(_ action: ToolAction) {
         guard enabled(action) else { return }
@@ -306,7 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .pins: capture.showPins()
         case .todo: openOrganizer("待办")
         case .notes: openOrganizer("笔记")
-        case .recording, .audioRecording: beginRecording(audio: action == .audioRecording)
+        case .recording, .audioRecording: handleRecordingShortcut(audio: action == .audioRecording)
         case .brightness: showWorkspace(.brightness)
         case .proxy:
             showWorkspace(.proxy)
@@ -358,6 +395,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func pauseRecording() { if usedRecorder { recorder.pauseOrResume() } }
     func stopRecording() { if usedRecorder { recorder.stop() } }
+    /// 响应录屏/录音全局快捷键：录制进行中再次按下则直接结束并自动保存，未录制时启动对应流程。
+    func handleRecordingShortcut(audio: Bool) {
+        guard enabled(.recording) else { return }
+        let controller = workspaceRecorder
+        if controller.isRecording {
+            let sameKind = (controller.mode == .audio) == audio
+            if sameKind && controller.stage != .stopping {
+                controller.stop(autoSave: true)
+            } else {
+                controller.show()
+            }
+            return
+        }
+        beginRecording(audio: audio)
+    }
     func beginRecording(audio: Bool, fromWorkspace: Bool = false) {
         guard enabled(.recording) else { return }
         let controller = workspaceRecorder
@@ -388,9 +440,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func refreshItem() {
         guard let button = status?.button else { return }
+        let rates = menuRelaySpeed && relayActive ? relayRates : nil
+        let snapshot = StatusItemSnapshot(recording: recordActive, paused: recordPaused,
+                                          label: recordLabel, showsName: menuTitle, relayRates: rates)
+        guard snapshot != lastStatusSnapshot else { return }
+        lastStatusSnapshot = snapshot
         MenuBarIcon.update(button, recording: recordActive, paused: recordPaused,
                            label: recordLabel, showsName: menuTitle,
-                           relayRates: menuRelaySpeed && relayActive ? relayRates : nil)
+                           relayRates: rates)
     }
     func applyAppearance() {
         NSApp.appearance = appearance == "跟随系统" ? nil : NSAppearance(named:appearance == "深色" ? .darkAqua : .aqua)
@@ -467,6 +524,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             workspaceWindow = nil
             workspacePage = .home
             workspacePalettePresented = false
+        } else if let window = notification.object as? NSWindow, window === onboardingWindow {
+            let shouldOpenWorkspace = openWorkspaceAfterOnboarding
+            openWorkspaceAfterOnboarding = false
+            onboardingWindow = nil
+            if shouldOpenWorkspace && workspaceWindow == nil {
+                showWorkspace()
+            }
+        }
+    }
+
+    /// 显示独立的权限分步引导面板，并在完成后按需平滑进入工作台。
+    func showPermissionOnboarding(openWorkspaceOnFinish: Bool = false) {
+        awaitingFirstActivation = false
+        menu.close(restore: false)
+        openWorkspaceAfterOnboarding = openWorkspaceOnFinish
+        if let existing = onboardingWindow {
+            present(existing)
+            return
+        }
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: NSSize(width: 580, height: 610)),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = PuarBrand.name + " 权限引导"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = NSColor(HandworkStyle.canvas)
+        window.delegate = self
+        window.contentView = NSHostingView(
+            rootView: PermissionOnboardingView(
+                window: { [weak window] in window },
+                defaults: prefs,
+                onFinish: { [weak self] in self?.finishPermissionOnboarding() }
+            )
+        )
+        window.center()
+        onboardingWindow = window
+        present(window)
+    }
+
+    private func finishPermissionOnboarding() {
+        let shouldOpenWorkspace = openWorkspaceAfterOnboarding
+        openWorkspaceAfterOnboarding = false
+        onboardingWindow?.close()
+        onboardingWindow = nil
+        if shouldOpenWorkspace {
+            showWorkspace()
         }
     }
 

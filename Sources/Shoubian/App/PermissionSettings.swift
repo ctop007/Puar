@@ -64,6 +64,15 @@ struct PermissionState: Equatable {
         openPrivacyPane("Privacy_Accessibility")
     }
 
+    static func requestAndOpenScreenCapture() {
+        if !CGPreflightScreenCaptureAccess() {
+            _ = CGRequestScreenCaptureAccess()
+        }
+        if !CGPreflightScreenCaptureAccess() {
+            openPrivacyPane("Privacy_ScreenCapture")
+        }
+    }
+
     static func openPrivacyPane(_ name: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + name) {
             NSWorkspace.shared.open(url)
@@ -105,18 +114,24 @@ struct ObservePermissionChanges: ViewModifier {
 struct PermissionSettings: View {
     let window: () -> NSWindow?
     var read: () -> PermissionState = PermissionState.current
+    var openGuide: (() -> Void)? = nil
     @State private var state = PermissionState.current()
     @State private var requestingMicrophone = false
     @State private var requestedAccessibility = false
+    @State private var autoShowOnboarding = PermissionOnboardingStore.autoShowEnabled()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             let missing = state.missingCount
-            HandworkStatusBanner(tone: missing == 0 ? .accent : .warning,
-                                 message: missing == 0 ? "三项权限均已就绪" : "还有 \(missing) 项权限未就绪")
+            HandworkStatusBanner(
+                tone: missing == 0 ? .accent : .warning,
+                message: missing == 0 ? "三项权限均已就绪" : "还有 \(missing) 项权限未就绪",
+                actionTitle: openGuide != nil ? (missing == 0 ? "查看引导" : "分步权限引导") : nil,
+                action: openGuide
+            )
             PreferenceCard {
                 row("屏幕与系统声音", icon: "display", grant: state.screenGrant, purpose: "截图、屏幕翻译、录屏与系统声音") {
-                    PermissionState.openPrivacyPane("Privacy_ScreenCapture")
+                    PermissionState.requestAndOpenScreenCapture()
                 }
                 PreferenceRule()
                 row("麦克风", icon: "mic", grant: state.microphoneGrant, purpose: "录制时选择的麦克风",
@@ -144,6 +159,22 @@ struct PermissionSettings: View {
                 HandworkStatusBanner(message: "开关已打开？请在系统设置中移除旧的「Puar」，再将当前应用拖入列表并打开开关。",
                                      actionTitle: "在访达中显示当前应用") {
                     NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                }
+            }
+            if openGuide != nil {
+                PreferenceCard("权限引导") {
+                    PreferenceSwitch(
+                        title: "启动时缺失权限自动弹出引导面板",
+                        detail: "启动应用检测到有未开通权限时，弹出独立向导逐步引导授权",
+                        icon: "checklist.checked",
+                        enabled: Binding(
+                            get: { autoShowOnboarding },
+                            set: {
+                                autoShowOnboarding = $0
+                                PermissionOnboardingStore.setAutoShow($0)
+                            }
+                        )
+                    )
                 }
             }
         }

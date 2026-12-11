@@ -130,6 +130,73 @@ final class DeepSeekTranslationTests: XCTestCase {
     }
 
     @MainActor
+    func testOverlayDisplaysRecognizedTextPreviewWhileTranslating() async throws {
+        _ = NSApplication.shared
+        let size = CGSize(width: 440, height: 90)
+        let paper = NSImage(size: size, flipped: false) { bounds in
+            NSColor.white.setFill(); bounds.fill()
+            ("Good morning." as NSString).draw(at: NSPoint(x: 42, y: 20),
+                withAttributes: [.font: NSFont.systemFont(ofSize: 36), .foregroundColor: NSColor.black])
+            return true
+        }
+        let image = try XCTUnwrap(paper.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let endpoint = try TranslationEndpoint(baseURL: "https://example.test/v1", model: "fixture")
+        var releaseReply: CheckedContinuation<Void, Never>?
+        let clientFactory: DeepSeekClient.Factory = {
+            DeepSeekClient(endpoint: endpoint, key: "fixture") { request in
+                await withCheckedContinuation { continuation in
+                    Task { @MainActor in releaseReply = continuation }
+                }
+                let reply = #"{"segments":[{"id":0,"text":"早上好。"}]}"#
+                let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": reply]]]])
+                return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+        }
+        let controller = CaptureController(translationClient: clientFactory)
+        defer {
+            releaseReply?.resume()
+            controller.shutdown()
+        }
+        let session = DesktopTranslation(image: image, client: clientFactory)
+        session.target = .chinese
+        let panel = controller.presentTranslation(session, in: CGRect(x: 80, y: 120, width: size.width, height: size.height), orderFront: false)
+        let view = try XCTUnwrap(panel.contentView?.subviews.first as? NSHostingView<TranslationOverlay>)
+        let document = view.rootView.document
+        session.retry()
+        // 等待识别完成并进入翻译中状态
+        let end = ContinuousClock.now + .seconds(10)
+        while (session.translation.phase != .working || releaseReply == nil) && ContinuousClock.now < end {
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(session.translation.phase, .working)
+        XCTAssertTrue(session.isPreviewingRecognizedText)
+        XCTAssertFalse(session.original.isEmpty)
+        XCTAssertEqual(session.visibleBlocks, session.original)
+        // 确认浮层在翻译返回前已经刷新显示识别到的原文
+        let previewDeadline = ContinuousClock.now + .seconds(2)
+        while (document.placements.isEmpty || !document.previewing) && ContinuousClock.now < previewDeadline {
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertTrue(document.previewing)
+        XCTAssertTrue(document.placements.first?.text.lowercased().contains("good morning") == true)
+        // 放行翻译结果，确认无缝切换为译文并退出预览态
+        let resume = try XCTUnwrap(releaseReply)
+        releaseReply = nil
+        resume.resume()
+        try await waitForResult(session.translation)
+        XCTAssertFalse(session.isPreviewingRecognizedText)
+        let readyDeadline = ContinuousClock.now + .seconds(2)
+        while (document.previewing || document.placements.first?.text != "早上好。") && ContinuousClock.now < readyDeadline {
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertFalse(document.previewing)
+        XCTAssertEqual(document.placements.first?.text, "早上好。")
+    }
+
+    @MainActor
     func testDeadlinesPreventLateResultsOverwritingRetry() async throws {
         let model = TranslationModel(recognitionTimeout: .milliseconds(60), translationTimeout: .milliseconds(60), client: {
             try await Task.sleep(for: .seconds(10))
