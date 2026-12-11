@@ -733,6 +733,11 @@ final class RecordingController: NSObject, ObservableObject {
         refreshPendingDrafts()
         stage = .setup
     }
+    /// 是否存在尚未结束的录制或后台导出任务，用于决定退出时是否需要异步等待。
+    var hasActiveTerminationWork: Bool {
+        isRecording || stopTask != nil || exportTask != nil || !backgroundExports.isEmpty
+    }
+
     func stopForTermination(_ completion: @escaping () -> Void) {
         isTerminating = true
         windowLoadTask?.cancel()
@@ -744,6 +749,12 @@ final class RecordingController: NSObject, ObservableObject {
         dismissPresentation()
         let preview = takePreview()
         if isRecording { stop() }
+        if preview == nil && stopTask == nil && exportTask == nil && backgroundExports.isEmpty {
+            panel?.contentView = nil
+            panel?.close(); panel = nil
+            completion()
+            return
+        }
         Task {
             await preview?.value
             await stopTask?.value

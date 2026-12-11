@@ -464,6 +464,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     }
 
     func handle(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if let previewPanel, event.window === previewPanel || event.keyCode == 53 || event.keyCode == 49 {
             switch event.keyCode {
             case 49, 53:
@@ -471,6 +472,14 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
                 return true
             case 36, 76:
                 accept()
+                return true
+            case 123, 124, 125, 126:
+                guard mods.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+                let horizontalKey = event.keyCode == 123 || event.keyCode == 124
+                if horizontalKey && (!isShelf || !owner.edge.isHorizontal) { return false }
+                let delta = event.keyCode == 125 || event.keyCode == 124 ? 1 : -1
+                moveSelection(delta: delta, keepPreviewFocus: true)
+                syncPreviewToSelection()
                 return true
             default: return false
             }
@@ -480,7 +489,6 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         // 全键盘控制聚焦到按钮或分段器时，激活与导航交给原生控件。
         if window.firstResponder is NSButton || window.firstResponder is NSSegmentedControl,
            [36, 49, 76, 123, 124, 125, 126].contains(event.keyCode) { return false }
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if mods.intersection([.command, .control, .option, .shift]) == .command {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "f":
@@ -511,14 +519,8 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
             let horizontalKey = event.keyCode == 123 || event.keyCode == 124
             if horizontalKey && (!isShelf || !owner.edge.isHorizontal || editor != nil) { return false }
             let delta = event.keyCode == 125 || event.keyCode == 124 ? 1 : -1
-            let previous = items.firstIndex { $0.id == selection[tab] } ?? 0
-            window.makeFirstResponder(resultsView)
-            guard !items.isEmpty else { return true }
-            let idx = (editor != nil && delta == 1) ? max(previous, 0) : max(0, min(items.count - 1, previous + delta))
-            if isShelf { selectCard(items[idx]) } else {
-                table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
-                table.scrollRowToVisible(idx)
-            }
+            moveSelection(delta: delta, fromEditor: editor != nil, keepPreviewFocus: false)
+            if previewPanel != nil { syncPreviewToSelection() }
         case 49 where editor == nil && !mods.contains(.command):
             openPreview()
         case 48 where mods.contains(.control):
@@ -528,6 +530,30 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         }
         return true
     }
+
+    private func moveSelection(delta: Int, fromEditor: Bool = false, keepPreviewFocus: Bool) {
+        let previous = items.firstIndex { $0.id == selection[tab] } ?? 0
+        if !keepPreviewFocus { window.makeFirstResponder(resultsView) }
+        guard !items.isEmpty else { return }
+        let idx = (fromEditor && delta == 1) ? max(previous, 0) : max(0, min(items.count - 1, previous + delta))
+        if isShelf {
+            selectCard(items[idx], takeFocus: !keepPreviewFocus)
+        } else {
+            table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+            table.scrollRowToVisible(idx)
+            selection[tab] = items[idx].id
+            count.stringValue = "\(idx + 1) / \(items.count)"
+        }
+    }
+
+    private func syncPreviewToSelection() {
+        guard let panel = previewPanel, let selected, selected.id != panel.itemID,
+              let screen = window.screen?.visibleFrame ?? anchor?.screen.visible ?? NSScreen.main?.visibleFrame else { return }
+        if !panel.update(item: selected, owner: owner, beside: window.frame, in: screen) {
+            closePreview(restoreFocus: true)
+        }
+    }
+
     private func openPreview() {
         guard let selected, let screen = window.screen?.visibleFrame ?? anchor?.screen.visible ?? NSScreen.main?.visibleFrame else { return }
         guard let panel = ClipPreviewPanel(item: selected, owner: owner, parent: window, screen: screen) else { return }
@@ -563,12 +589,12 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         if showing { window.makeFirstResponder(resultsView) }
     }
 
-    private func selectCard(_ item: ClipItem) {
+    private func selectCard(_ item: ClipItem, takeFocus: Bool = true) {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         selection[tab] = item.id
         shelf.selected = item.id
         count.stringValue = "\(index + 1) / \(items.count)"
-        window.makeFirstResponder(shelfHost)
+        if takeFocus { window.makeFirstResponder(shelfHost) }
     }
 
     @objc private func clickRow() {

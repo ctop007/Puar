@@ -59,6 +59,7 @@ struct MenuContent: View {
     @ObservedObject var app: AppDelegate
     @ObservedObject var keys: Shortcuts
     @ObservedObject var desk: OrganizerController
+    @ObservedObject private var updater = AppUpdater.shared
     let width: CGFloat
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var scale
@@ -580,6 +581,9 @@ struct MenuContent: View {
                 .background(hovered ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(7))
             }.accessibilityLabel("打开主界面").help("打开主界面")
             Spacer()
+            if let release = updater.availableRelease {
+                menuUpdateButton(for: release)
+            }
             iconButton("设置", "gearshape") {
                 model.close(restore: false)
                 app.showSettings()
@@ -589,6 +593,46 @@ struct MenuContent: View {
         }
         .padding(.horizontal, 9).padding(.vertical, 6)
         .background(HandworkStyle.surface.opacity(0.52))
+    }
+
+    /// 状态栏面板底部更新胶囊（参考 Magpie 紧凑提示样式），有新版本时直观展示并一键直达更新页。
+    private func menuUpdateButton(for release: AppReleaseInfo) -> some View {
+        let info: (symbol: String, text: String, ready: Bool) = {
+            switch updater.state {
+            case .downloading(_, let progress, _, _):
+                return ("arrow.down", "\(Int(progress * 100))%", false)
+            case .readyToInstall:
+                return ("arrow.up", "重启更新", true)
+            default:
+                return ("arrow.up", "更新", false)
+            }
+        }()
+        return MenuHoverButton {
+            model.close(restore: false)
+            app.showSettings(page: "关于")
+        } label: { hovered in
+            HStack(spacing: 4) {
+                Image(systemName: info.symbol).font(.system(size: 11, weight: .bold))
+                Text(info.text).font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
+            }
+            .foregroundStyle(info.ready ? HandworkStyle.onAccent : HandworkStyle.inkAccent)
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(
+                info.ready
+                    ? (hovered ? HandworkStyle.accent.opacity(0.90) : HandworkStyle.accent)
+                    : (hovered ? HandworkStyle.accent.opacity(0.18) : HandworkStyle.softAccent),
+                in: Capsule()
+            )
+            .overlay {
+                if !info.ready {
+                    Capsule().strokeBorder(HandworkStyle.accent.opacity(hovered ? 0.55 : 0.30),
+                                           lineWidth: HandworkStyle.hairline(scale))
+                }
+            }
+        }
+        .accessibilityLabel("发现新版本 \(release.tagName)，\(info.text)")
+        .help("发现新版本 \(release.tagName)，点击查看更新详情")
     }
 
     private func iconButton(_ name: String, _ symbol: String, tint: Color = HandworkStyle.inkAccent,

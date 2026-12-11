@@ -1008,6 +1008,12 @@ final class ProxyController: ObservableObject {
             return false
         }
     }
+    static let resumeOnLaunchKey = "relay.resumeOnLaunch"
+
+    static func savedResumeOnLaunch(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: resumeOnLaunchKey)
+    }
+
     func start() { start(using: access) }
 
     private func start(using target: RelayAccess) {
@@ -1016,6 +1022,7 @@ final class ProxyController: ObservableObject {
         guard !readError, !library.queue.isEmpty || route == .direct else { status = "先导入节点并加入队列。"; return }
         refreshCorePath()
         guard !corePath.isEmpty else { status = "请重新安装完整的应用，或在「本地核心」中选择 Mihomo。"; return }
+        prefs.set(true, forKey: Self.resumeOnLaunchKey)
         cancelManualProbe()
         accessError = nil
         let ticket = UUID(); version = ticket; starting = true; event("正在验证核心与端口")
@@ -1719,11 +1726,16 @@ final class ProxyController: ObservableObject {
                 AppLog.error("Proxy", "本机核心连续多次失去响应，强制断开连接",
                              metadata: ["consecutiveFailures": String(consecutiveControlFailures),
                                         "error": error.localizedDescription])
-                stop(reason: "本机核心失去响应")
+                stop(reason: "本机核心失去响应", rememberStopped: false)
             }
         }
     }
-    func stop(reason: String = "已断开") { _ = disconnect(reason: reason, changingAccess: false) }
+    func stop(reason: String = "已断开", rememberStopped: Bool = true) {
+        if rememberStopped {
+            prefs.set(false, forKey: Self.resumeOnLaunchKey)
+        }
+        _ = disconnect(reason: reason, changingAccess: false)
+    }
 
     private func disconnect(reason: String, changingAccess: Bool) -> Bool {
         AppLog.info("Proxy", "执行断开代理流程",
@@ -1821,6 +1833,7 @@ final class ProxyController: ObservableObject {
         closeWindow()
         window?.contentView = nil
         window?.close(); window = nil
-        if active || starting { stop() }
+        // 应用退出或升级重启时保留“上次开启状态”，以便下次启动自动恢复代理。
+        if active || starting { stop(reason: "已断开", rememberStopped: false) }
     }
 }

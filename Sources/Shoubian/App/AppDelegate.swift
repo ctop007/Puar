@@ -197,6 +197,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 settingMessage = "上次系统代理设置待核对。请打开网络代理处理。"; item.button?.toolTip = settingMessage
             }
         }
+        if !Self.isRunningTests, enabled(.proxy), ProxyController.savedResumeOnLaunch(defaults: prefs) {
+            let relay = workspaceRelay
+            relay.load()
+            if !relay.readError, (!relay.library.queue.isEmpty || relay.route == .direct) {
+                AppLog.info("Proxy", "启动时按上次状态自动恢复代理连接",
+                            metadata: ["access": relay.access.rawValue, "route": relay.route.rawValue])
+                relay.start()
+            }
+        }
         let event = NSAppleEventManager.shared().currentAppleEvent
         let launchKind = event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
         let isLogin = launchKind == OSType(keyAELaunchedAsLogInItem) ||
@@ -208,6 +217,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             // 后台启动时等到首次进入前台再显示界面，登录项启动时保持安静。
             awaitingFirstActivation = true
             if NSApp.isActive { presentInitialWindow() }
+        }
+        AppUpdater.shared.prepareForTermination = { [weak self] in
+            self?.confirmReadyToTerminate() ?? true
         }
         AppUpdater.shared.checkSilentlyIfNeeded()
     }
@@ -628,13 +640,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         prefs.removeObject(forKey:"capture.translation.target"); prefs.removeObject(forKey:"menu.collapsed")
         settingMessage = keysReset ? "已恢复默认偏好。" : "有默认组合键已被占用，快捷键保留原设置。"
     }
+    private func confirmReadyToTerminate() -> Bool {
+        capture.canLeaveEditors() && capture.canLeaveTranslationDrafts() && organizer.canQuit() && relay?.prepareForExit() != false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if quitPending { return .terminateLater }
-        guard capture.canLeaveEditors(), capture.canLeaveTranslationDrafts(), organizer.canQuit(), relay?.prepareForExit() != false else { return .terminateCancel }
+        guard confirmReadyToTerminate() else { return .terminateCancel }
         if usedRecorder {
-            quitPending = true
-            recorder.stopForTermination { sender.reply(toApplicationShouldTerminate:true) }
-            return .terminateLater
+            if recorder.hasActiveTerminationWork {
+                quitPending = true
+                recorder.stopForTermination { sender.reply(toApplicationShouldTerminate: true) }
+                return .terminateLater
+            }
+            recorder.shutdown()
         }
         return .terminateNow
     }

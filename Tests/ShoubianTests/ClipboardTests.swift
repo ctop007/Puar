@@ -344,4 +344,83 @@ final class ClipboardTests: XCTestCase {
         XCTAssertGreaterThan(defaultHeight, compactHeight + 180)
         XCTAssertGreaterThan(expandedHeight, defaultHeight + 120)
     }
+
+    @MainActor
+    func testPreviewPanelSwitchesContentOnArrowKeysWithoutClosing() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let db = folder.appendingPathComponent("clips.sqlite")
+        let domain = "shoubian.synthetic.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let store = ClipRepository(url: db)
+        let base = Date()
+        try store.record("第一条文本内容", source: "测试", now: base, days: 7, limit: 20)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 12,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let imageClip = try XCTUnwrap(ClipImage(data: png))
+        try store.record(imageClip, source: "测试", now: base.addingTimeInterval(1), days: 7, limit: 20)
+        try store.record("最新文本内容", source: "测试", now: base.addingTimeInterval(2), days: 7, limit: 20)
+
+        let controller = ClipboardController(defaults: defaults, pasteboard: board, database: db)
+        defer { controller.shutdown() }
+        let screen = try XCTUnwrap(ClipScreen.connected.first)
+        let anchor = ClipAnchor(rect: CGRect(x: screen.visible.midX, y: screen.visible.midY, width: 1, height: 16),
+                                screen: screen, atCaret: true)
+        controller.show(invocation: ClipInvocation(app: nil, element: nil, range: nil, anchor: anchor, canTargetPaste: false))
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "快捷剪贴板" && $0.isVisible })
+        let table = try XCTUnwrap(window.contentView?.subviews.first { $0 is NSStackView }
+            .flatMap { root -> NSTableView? in
+                func find(_ v: NSView) -> NSTableView? {
+                    if let t = v as? NSTableView { return t }
+                    return v.subviews.lazy.compactMap(find).first
+                }
+                return find(root)
+            })
+        let popup = try XCTUnwrap(table.delegate as? ClipPopup)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while controller.history.count != 3 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        func key(_ code: UInt16, _ chars: String, in targetWindow: NSWindow) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: targetWindow.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
+        }
+
+        // 按空格打开第一条（最新文本）预览。
+        XCTAssertTrue(popup.handle(try key(49, " ", in: window)))
+        let preview = try XCTUnwrap(window.childWindows?.first as? ClipPreviewPanel)
+        XCTAssertEqual(preview.title, "文本预览")
+        XCTAssertEqual(preview.itemID, controller.history[0].id)
+
+        // 预览打开状态下直接按 ↓ 切换到第 2 条（图片），预览窗口原地刷新不关闭。
+        XCTAssertTrue(popup.handle(try key(125, "\u{f701}", in: preview)))
+        XCTAssertTrue(preview.isVisible)
+        XCTAssertEqual(table.selectedRow, 1)
+        XCTAssertEqual(preview.title, "图片预览")
+        XCTAssertEqual(preview.itemID, controller.history[1].id)
+
+        // 继续按 ↓ 切换到第 3 条（文本），预览再次同步切换。
+        XCTAssertTrue(popup.handle(try key(125, "\u{f701}", in: preview)))
+        XCTAssertTrue(preview.isVisible)
+        XCTAssertEqual(table.selectedRow, 2)
+        XCTAssertEqual(preview.title, "文本预览")
+        XCTAssertEqual(preview.itemID, controller.history[2].id)
+        XCTAssertEqual((preview.initialFirstResponder as? NSTextView)?.string, "第一条文本内容")
+
+        // 按 ↑ 切回图片预览。
+        XCTAssertTrue(popup.handle(try key(126, "\u{f700}", in: preview)))
+        XCTAssertEqual(table.selectedRow, 1)
+        XCTAssertEqual(preview.title, "图片预览")
+        XCTAssertEqual(preview.itemID, controller.history[1].id)
+    }
 }

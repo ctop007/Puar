@@ -2,8 +2,8 @@ import AppKit
 
 @MainActor
 final class ClipPreviewPanel: NSPanel {
-    let itemID: UUID
-    private let preferredSize: CGSize
+    private(set) var itemID: UUID
+    private var preferredSize: CGSize
     private var dockingArea: CGRect?
     private var loadImage: Task<Void, Never>?
     override var canBecomeKey: Bool { true }
@@ -38,12 +38,34 @@ final class ClipPreviewPanel: NSPanel {
         standardWindowButton(.miniaturizeButton)?.isHidden = true
         minSize = Self.minimum
         apply(dock)
+        display(item: item, owner: owner)
+    }
 
+    /// 预览展开期间切换选中记录时，原地刷新预览内容与停靠尺寸，避免反复销毁重建窗口闪烁。
+    @discardableResult
+    func update(item: ClipItem, owner: ClipboardController, beside parent: CGRect, in screen: CGRect) -> Bool {
+        let thumbnail = item.thumbnail.flatMap(NSImage.init(data:))
+        let nextSize = Self.previewSize(text: item.text, image: thumbnail)
+        guard let dock = Self.placement(beside: parent, in: screen, size: nextSize) else { return false }
+        itemID = item.id
+        preferredSize = nextSize
+        apply(dock)
+        display(item: item, owner: owner)
+        return true
+    }
+
+    private func display(item: ClipItem, owner: ClipboardController) {
+        loadImage?.cancel()
+        loadImage = nil
+        title = item.isImage ? "图片预览" : "文本预览"
+        let thumbnail = item.thumbnail.flatMap(NSImage.init(data:))
         if item.isImage {
             let view = ClipMattedImageView()
             view.image = thumbnail
             view.setAccessibilityLabel(item.title)
             contentView = view
+            initialFirstResponder = nil
+            if isKeyWindow { makeFirstResponder(nil) }
             loadImage = Task { [weak view] in
                 guard let data = try? await owner.imageData(for: item), !Task.isCancelled,
                       let image = NSImage(data: data) else { return }
@@ -70,6 +92,7 @@ final class ClipPreviewPanel: NSPanel {
             text.textStorage?.setAttributedString(NSAttributedString(string: item.text, attributes: Self.textAttributes))
             scroll.documentView = text
             initialFirstResponder = text
+            if isKeyWindow { makeFirstResponder(text) }
             text.scrollToBeginningOfDocument(nil)
         }
     }

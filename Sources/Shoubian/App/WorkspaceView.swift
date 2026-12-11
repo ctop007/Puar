@@ -211,9 +211,11 @@ private struct WorkspaceSidebar: View {
     @ObservedObject var pins: PinCollection
     @ObservedObject var clipboard: ClipboardController
     @ObservedObject var organizer: OrganizerController
+    @ObservedObject private var updater = AppUpdater.shared
     let showCommands: () -> Void
     @Environment(\.displayScale) private var scale
     @State private var searchHovered = false
+    @State private var updateHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -222,8 +224,16 @@ private struct WorkspaceSidebar: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(PuarBrand.name)
                         .font(.system(size: 20, weight: .semibold)).foregroundStyle(HandworkStyle.textPrimary)
-                    Text(verbatim: "v" + SettingsDiagnostics.appVersion)
-                        .font(HandworkStyle.caption.monospacedDigit()).foregroundStyle(HandworkStyle.textSecondary)
+                    HStack(spacing: 5) {
+                        Text(verbatim: "v" + SettingsDiagnostics.appVersion)
+                            .font(HandworkStyle.caption.monospacedDigit()).foregroundStyle(HandworkStyle.textSecondary)
+                        if updater.availableRelease != nil {
+                            Circle()
+                                .fill(HandworkStyle.accent)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 }
             }
             .accessibilityElement(children: .combine)
@@ -259,6 +269,10 @@ private struct WorkspaceSidebar: View {
                     }
                 }.padding(.vertical, 2)
             }
+            if let release = updater.availableRelease {
+                sidebarUpdateBanner(for: release)
+                    .padding(.top, 6)
+            }
             HandworkDivider().padding(.horizontal, 5).padding(.vertical, 7)
             Button { app.showSettings() } label: {
                 HStack(spacing: 9) {
@@ -274,6 +288,58 @@ private struct WorkspaceSidebar: View {
         .background(HandworkStyle.surfaceElevated.ignoresSafeArea())
         .overlay(alignment: .trailing) { HandworkDivider(vertical: true).ignoresSafeArea() }
         .onChange(of: app.enabled(.todo), initial: true) { if app.enabled(.todo) { organizer.openStore() } }
+    }
+
+    private func sidebarUpdateBanner(for release: AppReleaseInfo) -> some View {
+        let shape = HandworkStyle.shape(HandworkStyle.Radius.button)
+        let status: (symbol: String, title: String, badge: String, ready: Bool) = {
+            switch updater.state {
+            case .downloading(_, let progress, _, _):
+                return ("arrow.down.circle", "正在下载更新", "\(Int(progress * 100))%", false)
+            case .readyToInstall:
+                return ("arrow.up.circle.fill", "新版本已就绪", "重启", true)
+            default:
+                return ("arrow.up.circle", "新版本 \(release.tagName)", "更新", false)
+            }
+        }()
+        return Button {
+            app.showSettings(page: "关于")
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: status.symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(status.ready ? HandworkStyle.onAccent : HandworkStyle.inkAccent)
+                    .accessibilityHidden(true)
+                Text(verbatim: status.title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(status.ready ? HandworkStyle.onAccent : HandworkStyle.textPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(status.badge)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(status.ready ? HandworkStyle.onAccent.opacity(0.92) : HandworkStyle.inkAccent)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(
+                status.ready
+                    ? HandworkStyle.accent
+                    : (updateHovered ? HandworkStyle.accent.opacity(0.16) : HandworkStyle.softAccent),
+                in: shape
+            )
+            .overlay {
+                if !status.ready {
+                    shape.strokeBorder(HandworkStyle.accent.opacity(updateHovered ? 0.55 : 0.28),
+                                       lineWidth: HandworkStyle.hairline(scale))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { updateHovered = $0 }
+        .accessibilityLabel("软件更新：\(status.title)")
+        .help("发现新版本 \(release.tagName)，点击前往更新")
     }
 
     private func group(_ section: WorkspacePage.Section, pages: [WorkspacePage]) -> some View {

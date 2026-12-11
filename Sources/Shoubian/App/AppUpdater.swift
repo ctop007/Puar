@@ -106,6 +106,9 @@ final class AppUpdater: NSObject, ObservableObject {
         }
     }
 
+    /// 在真正启动替换脚本前检查当前是否允许退出，避免取消退出后遗留后台脚本或卡死在安装态。
+    var prepareForTermination: (@MainActor () -> Bool)?
+
     private var downloadSession: URLSession?
     private var downloadTask: URLSessionDownloadTask?
     private var activeDownloadRelease: AppReleaseInfo?
@@ -235,6 +238,8 @@ final class AppUpdater: NSObject, ObservableObject {
         }
 
         state = .installing("正在解压并校验新版应用…")
+        let logDirectory = AppLog.ensureLogDirectory()
+        let updaterLogURL = logDirectory.appendingPathComponent("updater.log")
         Task.detached(priority: .userInitiated) {
             let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("puar-update-\(UUID().uuidString)", isDirectory: true)
             do {
@@ -242,6 +247,9 @@ final class AppUpdater: NSObject, ObservableObject {
                 let unzip = Process()
                 unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
                 unzip.arguments = ["-xk", archiveURL.path, tempRoot.path]
+                unzip.standardInput = FileHandle.nullDevice
+                unzip.standardOutput = FileHandle.nullDevice
+                unzip.standardError = FileHandle.nullDevice
                 try unzip.run()
                 unzip.waitUntilExit()
                 guard unzip.terminationStatus == 0 else {
@@ -253,28 +261,40 @@ final class AppUpdater: NSObject, ObservableObject {
                     throw NSError(domain: "AppUpdater", code: 2, userInfo: [NSLocalizedDescriptionKey: "更新包内未找到 Puar.app"])
                 }
 
+                let verify = Process()
+                verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+                verify.arguments = ["--verify", "--strict", newAppURL.path]
+                verify.standardInput = FileHandle.nullDevice
+                verify.standardOutput = FileHandle.nullDevice
+                verify.standardError = FileHandle.nullDevice
+                try verify.run()
+                verify.waitUntilExit()
+                guard verify.terminationStatus == 0 else {
+                    throw NSError(domain: "AppUpdater", code: 3, userInfo: [NSLocalizedDescriptionKey: "新版应用签名校验失败，请重新下载"])
+                }
+
                 let pid = ProcessInfo.processInfo.processIdentifier
                 let scriptURL = tempRoot.appendingPathComponent("apply_update.sh")
-                let script = """
-                #!/bin/bash
-                set -e
-                while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-                /bin/rm -rf "\(currentAppURL.path)"
-                /usr/bin/ditto "\(newAppURL.path)" "\(currentAppURL.path)"
-                /usr/bin/xattr -dr com.apple.quarantine "\(currentAppURL.path)" 2>/dev/null || true
-                /usr/bin/open -n "\(currentAppURL.path)"
-                /bin/rm -rf "\(tempRoot.path)" "\(archiveURL.path)"
-                """
+                let script = Self.buildInstallScript(
+                    pid: pid,
+                    currentAppPath: currentAppURL.path,
+                    newAppPath: newAppURL.path,
+                    tempRootPath: tempRoot.path,
+                    archivePath: archiveURL.path,
+                    logPath: updaterLogURL.path
+                )
                 try script.write(to: scriptURL, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
 
-                let runner = Process()
-                runner.executableURL = URL(fileURLWithPath: "/bin/bash")
-                runner.arguments = [scriptURL.path]
-                try runner.run()
-
-                await MainActor.run {
-                    NSApp.terminate(nil)
+                // 切回主线程通过 GCD 触发退出，绝不在 MainActor Task 内部同步调用 NSApp.terminate，
+                // 防止 .terminateLater 异步清理任务与 MainActor 串行执行器互锁导致整个应用假死。
+                DispatchQueue.main.async {
+                    self.launchInstallerAndTerminate(
+                        release: release,
+                        archiveURL: archiveURL,
+                        tempRoot: tempRoot,
+                        scriptURL: scriptURL
+                    )
                 }
             } catch {
                 try? FileManager.default.removeItem(at: tempRoot)
@@ -283,6 +303,93 @@ final class AppUpdater: NSObject, ObservableObject {
                 }
             }
         }
+    }
+
+    /// 在主线程校验可退出状态后以脱离会话方式启动替换脚本，并安全触发应用退出与超时兜底。
+    private func launchInstallerAndTerminate(release: AppReleaseInfo, archiveURL: URL, tempRoot: URL, scriptURL: URL) {
+        if let prepareForTermination, !prepareForTermination() {
+            try? FileManager.default.removeItem(at: tempRoot)
+            state = .readyToInstall(release: release, downloadedFile: archiveURL)
+            return
+        }
+
+        state = .installing("正在退出当前版本并重启安装…")
+        let runner = Process()
+        runner.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
+        runner.arguments = ["/bin/bash", scriptURL.path]
+        runner.standardInput = FileHandle.nullDevice
+        runner.standardOutput = FileHandle.nullDevice
+        runner.standardError = FileHandle.nullDevice
+        do {
+            try runner.run()
+        } catch {
+            try? FileManager.default.removeItem(at: tempRoot)
+            state = .failed("启动安装脚本失败：\(error.localizedDescription)")
+            return
+        }
+
+        AppLog.info("Updater", "已启动安装脚本并准备重启升级", metadata: ["version": release.tagName], sync: true)
+        DispatchQueue.main.async {
+            NSApp.terminate(nil)
+        }
+        // 兜底保护：若退出流程被意外中断或超时未结束，终止等待中的替换脚本并恢复可重试状态。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, case .installing = self.state else { return }
+            if runner.isRunning { runner.terminate() }
+            try? FileManager.default.removeItem(at: tempRoot)
+            self.state = .readyToInstall(release: release, downloadedFile: archiveURL)
+            AppLog.warn("Updater", "应用未在预期时间内退出，已取消本次自动替换并恢复待安装状态")
+        }
+    }
+
+    /// 生成具备等待超时、访达扩展重注册、原子回滚与日志记录的替换脚本。
+    nonisolated static func buildInstallScript(pid: Int32, currentAppPath: String, newAppPath: String,
+                                               tempRootPath: String, archivePath: String, logPath: String) -> String {
+        """
+        #!/bin/bash
+        set -euo pipefail
+        exec >>"\(logPath)" 2>&1
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] 开始应用更新 pid=\(pid)"
+        waited=0
+        while kill -0 \(pid) 2>/dev/null; do
+            sleep 0.2
+            waited=$((waited + 1))
+            if [ "$waited" -ge 100 ]; then
+                echo "[$(date '+%Y-%m-%d %H:%M:%S')] 等待旧进程退出超时，放弃本次替换"
+                exit 1
+            fi
+        done
+
+        APP_PATH="\(currentAppPath)"
+        NEW_APP="\(newAppPath)"
+        BACKUP_APP="\(tempRootPath)/previous-backup.app"
+        LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+        if [ -d "$APP_PATH/Contents/PlugIns/PuarFinder.appex" ]; then
+            /usr/bin/pluginkit -r "$APP_PATH/Contents/PlugIns/PuarFinder.appex" >/dev/null 2>&1 || true
+            [ -x "$LSREGISTER" ] && "$LSREGISTER" -u "$APP_PATH" >/dev/null 2>&1 || true
+        fi
+
+        if [ -e "$APP_PATH" ]; then
+            /bin/mv "$APP_PATH" "$BACKUP_APP"
+        fi
+        if ! /usr/bin/ditto "$NEW_APP" "$APP_PATH"; then
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] 复制新版应用失败，回滚旧版"
+            /bin/rm -rf "$APP_PATH"
+            [ -e "$BACKUP_APP" ] && /bin/mv "$BACKUP_APP" "$APP_PATH"
+            exit 1
+        fi
+
+        /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+        [ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$APP_PATH" >/dev/null 2>&1 || true
+        if [ -d "$APP_PATH/Contents/PlugIns/PuarFinder.appex" ]; then
+            /usr/bin/pluginkit -a "$APP_PATH/Contents/PlugIns/PuarFinder.appex" >/dev/null 2>&1 || true
+        fi
+
+        /usr/bin/open -n "$APP_PATH"
+        /bin/rm -rf "\(tempRootPath)" "\(archivePath)"
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] 更新完成并已重新启动"
+        """
     }
 
     /// 比较候选版本是否高于当前版本。

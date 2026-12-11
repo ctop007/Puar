@@ -57,6 +57,7 @@ struct SettingsView: View {
     @ObservedObject var app: AppDelegate
     @ObservedObject var keys: Shortcuts
     @ObservedObject private var login = LaunchAtLoginManager.shared
+    @ObservedObject private var updater = AppUpdater.shared
     @State private var recordingKey: ToolAction?
     @State private var shortcutQuery = ""
     @State private var diagnosticCopySucceeded: Bool?
@@ -86,7 +87,12 @@ struct SettingsView: View {
                                         .padding(.leading, 12).padding(.bottom, short ? 0 : 2)
                                         .accessibilityAddTraits(.isHeader)
                                     ForEach(group.pages, id: \.self) { item in
-                                        SidebarPreferenceButton(item: item, selected: item == page, compact: short) {
+                                        SidebarPreferenceButton(
+                                            item: item,
+                                            selected: item == page,
+                                            compact: short,
+                                            showsBadge: item == .about && updater.availableRelease != nil
+                                        ) {
                                             app.settingsPage = item.rawValue
                                         }
                                     }
@@ -430,6 +436,7 @@ private struct SidebarPreferenceButton: View {
     let item: PreferencePage
     let selected: Bool
     let compact: Bool
+    var showsBadge = false
     let action: () -> Void
 
     var body: some View {
@@ -437,6 +444,13 @@ private struct SidebarPreferenceButton: View {
             HStack(spacing: 7) {
                 Image(systemName: item.symbol).frame(width: 18).accessibilityHidden(true)
                 Text(item.rawValue).lineLimit(1)
+                if showsBadge {
+                    Spacer(minLength: 2)
+                    Circle()
+                        .fill(HandworkStyle.accent)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .buttonStyle(HandworkSidebarRowStyle(selected: selected, compact: compact))
