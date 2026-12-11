@@ -630,6 +630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard ask.runModal() == .alertSecondButtonReturn else { return }
         appearance = "跟随系统"; applyAppearance(); menuTitle = false
         HandworkTheme.shared.select(AccentPalette.defaultRGB)
+        TodoPriorityTheme.shared.resetToDefault()
         menuRelaySpeed = true
         for name in modules { changeModule(name,on:true) }
         let keysReset = shortcuts.restoreDefaults()

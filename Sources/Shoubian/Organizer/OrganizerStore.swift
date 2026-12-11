@@ -1,6 +1,65 @@
 import Foundation
 import SQLite3
 
+/// 待办优先级档位：1档最高，2档居中，3档较低，0 为未设置。
+enum TodoPriority: Int, Codable, CaseIterable, Hashable, Identifiable {
+    case none = 0
+    case high = 1
+    case medium = 2
+    case low = 3
+
+    var id: Int { rawValue }
+
+    /// 具备颜色梯度的 1-3 档优先级（按优先级从高到低排列）。
+    static let levels: [TodoPriority] = [.high, .medium, .low]
+
+    /// 排序权重：1档优先，未设置排在最后。
+    var sortRank: Int {
+        switch self {
+        case .high: 1
+        case .medium: 2
+        case .low: 3
+        case .none: 4
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .high: "1档 · 高优先级"
+        case .medium: "2档 · 中优先级"
+        case .low: "3档 · 低优先级"
+        case .none: "无优先级"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .high: "1档"
+        case .medium: "2档"
+        case .low: "3档"
+        case .none: "无"
+        }
+    }
+
+    var levelName: String {
+        switch self {
+        case .high: "高"
+        case .medium: "中"
+        case .low: "低"
+        case .none: "普通"
+        }
+    }
+}
+
+/// 批量重排待办时写入数据库的单项变更。
+struct TodoReorderPatch {
+    let id: UUID
+    let priority: TodoPriority
+    let sortOrder: Double
+    /// 非空时同步更新计划时间；外层为 nil 表示保持原计划时间不变。
+    let scheduledUpdate: Date??
+}
+
 struct DeskItem: Identifiable, Codable, Hashable {
     enum Kind: String, Codable { case todo, note }
     var id = UUID()
@@ -14,8 +73,33 @@ struct DeskItem: Identifiable, Codable, Hashable {
     var scheduled: Date?
     var tags: [String] = []
     var noteIDs: [UUID] = []
+    /// 待办优先级（1-3 档或无优先级）。
+    var priority: TodoPriority = .none
+    /// 手动拖动排序权重（同优先级内升序排列，未设置时按时间排序并位于已手动排序项之前）。
+    var sortOrder: Double?
     // 阅读或编辑时按需载入图片，列表不持有图片数据。
     var images: [String: Data]?
+
+    /// 统一待办排序规则：优先按优先级（1档 -> 2档 -> 3档 -> 无），同档内按手动排序权重，再按计划时间与更新时间。
+    static func compareTodos(_ a: DeskItem, _ b: DeskItem) -> Bool {
+        if a.priority.sortRank != b.priority.sortRank {
+            return a.priority.sortRank < b.priority.sortRank
+        }
+        switch (a.sortOrder, b.sortOrder) {
+        case let (lhs?, rhs?) where lhs != rhs:
+            return lhs < rhs
+        case (nil, _?):
+            return true
+        case (_?, nil):
+            return false
+        default:
+            break
+        }
+        if let lhs = a.scheduled, let rhs = b.scheduled, lhs != rhs {
+            return lhs < rhs
+        }
+        return (a.updated, a.id.uuidString) > (b.updated, b.id.uuidString)
+    }
 }
 
 extension DeskItem {
@@ -32,6 +116,8 @@ extension DeskItem {
         scheduled = try values.decodeIfPresent(Date.self, forKey: .scheduled)
         tags = try values.decodeIfPresent([String].self, forKey: .tags) ?? []
         noteIDs = try values.decodeIfPresent([UUID].self, forKey: .noteIDs) ?? []
+        priority = try values.decodeIfPresent(TodoPriority.self, forKey: .priority) ?? .none
+        sortOrder = try values.decodeIfPresent(Double.self, forKey: .sortOrder)
         images = try values.decodeIfPresent([String: Data].self, forKey: .images)
     }
 }
@@ -184,6 +270,37 @@ final class OrganizerStore {
     }
 
     func save(_ item: DeskItem) throws { try transaction { try writeItem(item) } }
+
+    /// 在单个事务内批量更新待办的优先级与排序权重，仅改写 records 表，避免误删图片附件。
+    func reorderTodos(_ patches: [TodoReorderPatch]) throws {
+        guard !patches.isEmpty else { return }
+        try transaction {
+            let now = Date()
+            let encoder = JSONEncoder()
+            for patch in patches {
+                guard var record = try items(includeImages: false, id: patch.id).first, record.kind == .todo else {
+                    continue
+                }
+                var changed = false
+                if record.priority != patch.priority {
+                    record.priority = patch.priority
+                    changed = true
+                }
+                if record.sortOrder != patch.sortOrder {
+                    record.sortOrder = patch.sortOrder
+                    changed = true
+                }
+                if let scheduledUpdate = patch.scheduledUpdate, record.scheduled != scheduledUpdate {
+                    record.scheduled = scheduledUpdate
+                    changed = true
+                }
+                guard changed else { continue }
+                record.updated = now
+                record.images = nil
+                try write("INSERT OR REPLACE INTO records(id, payload) VALUES (?, ?)", record.id, data: encoder.encode(record))
+            }
+        }
+    }
 
     private func deleteItem(_ id: UUID) throws {
         try write("DELETE FROM records WHERE id=?", id)

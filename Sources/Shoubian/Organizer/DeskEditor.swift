@@ -17,6 +17,7 @@ struct DeskEditor: View {
     @State private var showTags = false
     @State private var showLinks = false
     @State private var showDate = false
+    @State private var showPriorityColors = false
     @State private var selection: TextSelection?
     @State private var editorWindow = DeskEditorWindow.Reference()
     @FocusState private var focus: Field?
@@ -122,6 +123,20 @@ struct DeskEditor: View {
                         DeskPill(title: item.scheduled?.formatted(date: .abbreviated, time: .shortened) ?? "安排时间",
                                  icon: "calendar", accented: item.scheduled != nil) { showDate = true }
                             .popover(isPresented: $showDate) { DeskSchedule(date: $item.scheduled) { showDate = false } }
+                        TodoPriorityMenuButton(
+                            priority: item.priority,
+                            compact: false,
+                            rowHovered: true,
+                            onSelect: { priority in
+                                item.priority = priority
+                                item.sortOrder = nil
+                            },
+                            onCustomize: { showPriorityColors = true }
+                        )
+                        .popover(isPresented: $showPriorityColors) {
+                            TodoPriorityColorEditor(compact: true)
+                                .background(HandworkStyle.surface)
+                        }
                     }
                     DeskPill(title: item.tags.isEmpty ? "标签" : item.tags.map { "#" + $0 }.joined(separator: " "),
                              icon: "tag", accented: !item.tags.isEmpty) { showTags = true }

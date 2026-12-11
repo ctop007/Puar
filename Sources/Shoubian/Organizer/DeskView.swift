@@ -21,9 +21,11 @@ struct DeskDay: Identifiable {
         }
         return groups.map { day, values in
             let sorted = values.sorted { a, b in
-                if history, a.completed != b.completed { return (a.completed ?? .distantPast) > (b.completed ?? .distantPast) }
-                if let a = a.scheduled, let b = b.scheduled, a != b { return a < b }
-                return (a.updated, a.id.uuidString) > (b.updated, b.id.uuidString)
+                if history {
+                    if a.completed != b.completed { return (a.completed ?? .distantPast) > (b.completed ?? .distantPast) }
+                    return (a.updated, a.id.uuidString) > (b.updated, b.id.uuidString)
+                }
+                return DeskItem.compareTodos(a, b)
             }
             return DeskDay(id: day, items: sorted)
         }.sorted { lhs, rhs in
@@ -56,15 +58,17 @@ struct DeskLibraryFilters: Equatable {
     var query = ""
     var tag: String?
     var schedule = "全部时间"
+    var priority: TodoPriority?
 
     func includes(_ item: DeskItem) -> Bool {
-        item.matches(query) && matchesTag(item) && matchesSchedule(item)
+        item.matches(query) && matchesTag(item) && matchesSchedule(item) && matchesPriority(item)
     }
 
     mutating func reveal(_ item: DeskItem) {
         if !item.matches(query) { query = "" }
         if !matchesTag(item) { tag = nil }
         if !matchesSchedule(item) { schedule = "全部时间" }
+        if !matchesPriority(item) { priority = nil }
     }
 
     private func matchesTag(_ item: DeskItem) -> Bool {
@@ -80,6 +84,11 @@ struct DeskLibraryFilters: Equatable {
         default: return true
         }
     }
+
+    private func matchesPriority(_ item: DeskItem) -> Bool {
+        guard item.kind == .todo, item.completed == nil, let priority else { return true }
+        return item.priority == priority
+    }
 }
 
 struct DeskView: View {
@@ -90,6 +99,9 @@ struct DeskView: View {
     @FocusState private var adding: Bool
     @Environment(\.displayScale) private var scale
     @FocusState private var browsing: Bool
+    @StateObject private var todoDrag = TodoDragReorderState()
+    @State private var showPriorityColors = false
+    private let priorityTheme = TodoPriorityTheme.shared
     private var library: [DeskItem] {
         model.items.filter {
             model.section == "笔记" ? $0.kind == .note :
@@ -109,7 +121,8 @@ struct DeskView: View {
 
     private func draft(_ kind: DeskItem.Kind, title: String = "") -> DeskItem {
         DeskItem(kind: kind, title: title, scheduled: kind == .todo && filters.schedule == "今天" ? .now : nil,
-                 tags: filters.tag.map { [$0] } ?? [])
+                 tags: filters.tag.map { [$0] } ?? [],
+                 priority: kind == .todo ? (filters.priority ?? .none) : .none)
     }
 
     private func newItem() {
@@ -141,16 +154,43 @@ struct DeskView: View {
         model.selection = item.id
     }
 
-    private func row(_ item: DeskItem) -> some View {
-        DeskListRow(item: item, selected: model.selection == item.id, query: filters.query, select: {
-            model.selection = item.id
-            browsing = true
-        }, complete: { model.complete(item.id) })
+    private func row(_ item: DeskItem, ordered: [DeskItem], draggable: Bool) -> some View {
+        DeskListRow(
+            item: item,
+            selected: model.selection == item.id,
+            query: filters.query,
+            draggable: draggable,
+            spaceName: "deskTodoSidebar",
+            orderedIDs: ordered.map(\.id),
+            dragState: todoDrag,
+            select: {
+                model.selection = item.id
+                browsing = true
+            },
+            complete: { model.complete(item.id) },
+            setPriority: { priority in
+                _ = model.setPriority(item, to: priority)
+            },
+            customizeColors: { showPriorityColors = true },
+            reorder: { sourceID, targetID in
+                _ = model.moveTodo(id: sourceID, to: targetID, in: ordered, syncSchedule: true)
+            }
+        )
         .contextMenu {
             if item.kind == .note {
                 Button(item.pinned ? "取消置顶" : "置顶笔记") { model.updateRecord(item) { $0.pinned.toggle() } }
                 Button("导出这篇笔记…") { model.export(markdown: true, note: item) }
             } else {
+                if item.completed == nil {
+                    Menu("设置优先级") {
+                        ForEach(TodoPriority.levels) { level in
+                            Button(level.title + (item.priority == level ? " ✓" : "")) { _ = model.setPriority(item, to: level) }
+                        }
+                        Button(TodoPriority.none.title + (item.priority == .none ? " ✓" : "")) { _ = model.setPriority(item, to: .none) }
+                    }
+                    Button("自定义优先级颜色…") { showPriorityColors = true }
+                    Divider()
+                }
                 Button(item.completed == nil ? "完成待办" : "恢复待办",
                        systemImage: item.completed == nil ? "checkmark" : "arrow.uturn.backward") { model.complete(item.id) }
             }
@@ -197,6 +237,14 @@ struct DeskView: View {
                 Picker("时间", selection: $filters.schedule) {
                     ForEach(["全部时间", "今天", "未安排"], id: \.self) { Text($0).tag($0) }
                 }
+                Picker("优先级", selection: $filters.priority) {
+                    Text("全部优先级").tag(nil as TodoPriority?)
+                    ForEach(TodoPriority.levels) { level in
+                        Text(level.title).tag(Optional(level))
+                    }
+                    Text(TodoPriority.none.title).tag(Optional(TodoPriority.none))
+                }
+                Button("自定义优先级颜色…") { showPriorityColors = true }
                 Divider()
             }
             Picker("标签", selection: $filters.tag) {
@@ -206,13 +254,15 @@ struct DeskView: View {
                 }
             }.pickerStyle(.inline)
         } label: {
-            let title = filters.tag.map { "#" + $0 } ?? (model.section == "待办" && filters.schedule != "全部时间" ? filters.schedule : "筛选")
+            let title = filters.tag.map { "#" + $0 }
+                ?? (model.section == "待办" ? filters.priority?.shortLabel : nil)
+                ?? (model.section == "待办" && filters.schedule != "全部时间" ? filters.schedule : "筛选")
             ViewThatFits(in: .horizontal) {
                 Label(title, systemImage: "line.3.horizontal.decrease").fixedSize()
                 Image(systemName: "line.3.horizontal.decrease")
             }
             .font(HandworkStyle.caption).padding(.horizontal, 4)
-            .foregroundStyle(filters.tag != nil || filters.schedule != "全部时间" ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+            .foregroundStyle(filters.tag != nil || filters.schedule != "全部时间" || filters.priority != nil ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
         }
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
         .accessibilityLabel("按标签筛选").help("筛选与排序")
@@ -255,6 +305,15 @@ struct DeskView: View {
                     HandworkBadge(text: String(count)).padding(.leading, 5)
                 }
                 Spacer(minLength: 3)
+                Button { showPriorityColors = true } label: {
+                    Image(systemName: "paintpalette").font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
+                .accessibilityLabel("自定义待办优先级颜色").help("自定义 1-3 档优先级颜色梯度")
+                .popover(isPresented: $showPriorityColors) {
+                    TodoPriorityColorEditor(compact: true)
+                        .background(HandworkStyle.surface)
+                }
                 filterMenu
             }
         }
@@ -273,10 +332,11 @@ struct DeskView: View {
             if model.section == "待办" { quickEntry }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 3) {
                         if model.section == "笔记" {
-                            ForEach(rows) { row($0) }
+                            ForEach(rows) { row($0, ordered: ordered, draggable: false) }
                         } else {
+                            let canDrag = model.section == "待办"
                             ForEach(days) { day in
                                 TimelineView(.periodic(from: .now, by: 60)) { context in
                                     HStack(spacing: 7) {
@@ -292,10 +352,11 @@ struct DeskView: View {
                                     .padding(.horizontal, 6).padding(.top, 9).padding(.bottom, 3)
                                     .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                                 }
-                                ForEach(day.items) { row($0) }
+                                ForEach(day.items) { row($0, ordered: ordered, draggable: canDrag) }
                             }
                         }
                     }
+                    .coordinateSpace(name: "deskTodoSidebar")
                     .padding(.horizontal, 7).padding(.bottom, 10)
                 }
                 .focusable().focusEffectDisabled().focused($browsing)
@@ -306,6 +367,9 @@ struct DeskView: View {
                     model.selection = ordered[next].id
                 }
                 .onChange(of: model.selection) { _, id in if let id { proxy.scrollTo(id) } }
+                .onChange(of: ordered.map(\.id)) { _, ids in
+                    todoDrag.pruneFrames(keeping: Set(ids))
+                }
             }
         }
         .frame(minWidth: 175, idealWidth: 226, maxWidth: 258)
@@ -314,7 +378,7 @@ struct DeskView: View {
 
     private var emptyState: some View {
         let symbol = model.section == "笔记" ? "book.pages" : "calendar"
-        let isFiltered = !filters.query.isEmpty || filters.tag != nil || (model.section == "待办" && filters.schedule != "全部时间")
+        let isFiltered = !filters.query.isEmpty || filters.tag != nil || (model.section == "待办" && (filters.schedule != "全部时间" || filters.priority != nil))
         return Group {
             if isFiltered {
                 HandworkEmptyState(symbol: "magnifyingglass", title: model.section == "完成历史" ? "没有匹配的完成记录" : "没有匹配的记录",
@@ -373,7 +437,7 @@ struct DeskView: View {
         }
         .foregroundStyle(HandworkStyle.textPrimary).background(HandworkStyle.surface).tint(HandworkStyle.accent)
         .onReceive(model.revealRecord) { item in filters.reveal(item) }
-        .onChange(of: model.section) { filters.tag = nil; filters.schedule = "全部时间" }
+        .onChange(of: model.section) { filters.tag = nil; filters.schedule = "全部时间"; filters.priority = nil }
         .onChange(of: ordered.map(\.id), initial: true) { _, ids in
             if !ids.contains(where: { $0 == model.selection }) { model.selection = ids.first }
         }
@@ -397,8 +461,16 @@ private struct DeskListRow: View {
     let item: DeskItem
     let selected: Bool
     let query: String
+    let draggable: Bool
+    let spaceName: String
+    let orderedIDs: [UUID]
+    @ObservedObject var dragState: TodoDragReorderState
     let select: () -> Void
     let complete: () -> Void
+    let setPriority: (TodoPriority) -> Void
+    let customizeColors: () -> Void
+    let reorder: (UUID, UUID) -> Void
+    private let priorityTheme = TodoPriorityTheme.shared
     @State private var hovered = false
     @State private var overCheck = false
     @Environment(\.displayScale) private var scale
@@ -406,58 +478,123 @@ private struct DeskListRow: View {
     private var completionDescription: String? {
         item.completed.map { "完成于 " + $0.formatted(date: .long, time: .shortened) }
     }
+    private var isDragging: Bool { draggable && dragState.draggingID == item.id }
+    private var isDropTarget: Bool { draggable && dragState.dropTargetID == item.id }
+
+    private var reorderGesture: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(spaceName))
+            .onChanged { value in
+                guard draggable else { return }
+                dragState.updateDrag(id: item.id, translationY: value.translation.height, orderedIDs: orderedIDs)
+            }
+            .onEnded { _ in
+                guard draggable else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    dragState.finishDrag(commit: reorder)
+                }
+            }
+    }
 
     var body: some View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
-        ZStack(alignment: .topLeading) {
-            Button(action: select) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 5) {
-                        Text(verbatim: item.title).font(HandworkStyle.rowTitle).lineLimit(1)
-                            .foregroundStyle(item.completed == nil ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
-                        if item.pinned {
-                            Image(systemName: "pin.fill").font(.system(size: 9))
-                                .foregroundStyle(HandworkStyle.inkAccent).accessibilityLabel("已置顶")
-                        }
-                    }
-                    if item.kind == .note {
-                        let excerpt = item.excerpt(matching: query)
-                        if !excerpt.isEmpty {
-                            Text(verbatim: excerpt).lineLimit(1).font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
-                        }
-                    }
-                    metadata
-                }
-                .padding(.leading, item.kind == .todo ? 33 : 12).padding(.trailing, 8).padding(.vertical, 8)
-                .frame(maxWidth: .infinity, alignment: .leading).contentShape(shape)
-            }
-            .buttonStyle(.plain).accessibilityLabel(item.title)
-            .accessibilityValue(([item.pinned ? "已置顶" : nil, completionDescription].compactMap { $0 } + item.tags).joined(separator: "，"))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+        let palette = item.kind == .todo && item.completed == nil ? priorityTheme.palette(for: item.priority) : nil
+        let backgroundColor: Color = {
+            if isDragging { return HandworkStyle.surface }
+            if selected { return palette?.soft ?? HandworkStyle.softAccent }
+            if hovered { return palette?.soft.opacity(0.75) ?? HandworkStyle.canvas }
+            return palette?.rowTint ?? .clear
+        }()
+
+        HStack(alignment: .top, spacing: 0) {
             if item.kind == .todo {
                 Button(action: complete) {
                     Image(systemName: item.completed != nil ? "checkmark.circle.fill" : (overCheck ? "checkmark.circle" : "circle"))
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(overCheck || item.completed != nil ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                        .font(.system(size: 16, weight: palette == nil ? .medium : .semibold))
+                        .foregroundStyle(overCheck || item.completed != nil ? HandworkStyle.inkAccent : (palette?.fill ?? HandworkStyle.textSecondary))
                         .frame(width: 24, height: 24).contentShape(Circle())
                 }
                 .buttonStyle(.plain).onHover { overCheck = $0 }
                 .help(item.completed == nil ? "完成待办" : "恢复待办")
                 .accessibilityLabel((item.completed == nil ? "完成" : "恢复") + "「" + item.title + "」")
-                .padding(.leading, 6).padding(.top, 5)
+                .padding(.leading, 7).padding(.top, 5)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Text(verbatim: item.title).font(HandworkStyle.rowTitle).lineLimit(1)
+                        .foregroundStyle(item.completed == nil ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
+                    if item.pinned {
+                        Image(systemName: "pin.fill").font(.system(size: 9))
+                            .foregroundStyle(HandworkStyle.inkAccent).accessibilityLabel("已置顶")
+                    }
+                    Spacer(minLength: 0)
+                }
+                if item.kind == .note {
+                    let excerpt = item.excerpt(matching: query)
+                    if !excerpt.isEmpty {
+                        Text(verbatim: excerpt).lineLimit(1).font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                    }
+                }
+                metadata
+            }
+            .padding(.leading, item.kind == .todo ? 4 : 12).padding(.trailing, item.kind == .todo && item.completed == nil ? 4 : 8).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: select)
+            .gesture(reorderGesture)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityLabel(item.title)
+            .accessibilityValue(([item.pinned ? "已置顶" : nil, item.priority == .none ? nil : item.priority.title, completionDescription].compactMap { $0 } + item.tags).joined(separator: "，"))
+
+            if item.kind == .todo, item.completed == nil {
+                TodoPriorityMenuButton(
+                    priority: item.priority,
+                    compact: true,
+                    rowHovered: hovered,
+                    onSelect: setPriority,
+                    onCustomize: customizeColors
+                )
+                .padding(.trailing, 6)
+                .padding(.top, 7)
             }
         }
-        .background(selected ? HandworkStyle.softAccent : (hovered ? HandworkStyle.canvas : .clear), in: shape)
+        .background(backgroundColor, in: shape)
         .overlay {
-            if selected {
-                shape.strokeBorder(HandworkStyle.accent.opacity(0.22), lineWidth: HandworkStyle.hairline(scale))
+            if isDragging {
+                shape.strokeBorder(HandworkStyle.accent, lineWidth: 1.2).allowsHitTesting(false)
+            } else if selected {
+                shape.strokeBorder((palette?.fill ?? HandworkStyle.accent).opacity(0.32), lineWidth: HandworkStyle.hairline(scale))
+                    .allowsHitTesting(false)
+            } else if let palette {
+                shape.strokeBorder(palette.border.opacity(hovered ? 0.78 : 0.42), lineWidth: HandworkStyle.hairline(scale))
                     .allowsHitTesting(false)
             }
         }
         .overlay(alignment: .leading) {
-            if selected {
-                Capsule().fill(HandworkStyle.accent).frame(width: 3).padding(.vertical, 8).allowsHitTesting(false)
+            if selected || palette != nil {
+                Capsule()
+                    .fill(palette?.fill ?? HandworkStyle.accent)
+                    .frame(width: 3)
+                    .padding(.vertical, 7)
+                    .padding(.leading, 1)
+                    .allowsHitTesting(false)
             }
+        }
+        .overlay(alignment: .top) {
+            TodoDropIndicator(visible: isDropTarget && !dragState.dropAfter)
+                .offset(y: -2)
+        }
+        .overlay(alignment: .bottom) {
+            TodoDropIndicator(visible: isDropTarget && dragState.dropAfter)
+                .offset(y: 2)
+        }
+        .scaleEffect(isDragging ? 1.015 : 1)
+        .shadow(color: isDragging ? .black.opacity(0.15) : .clear, radius: 6, y: 3)
+        .offset(y: isDragging ? dragState.dragOffsetY : 0)
+        .zIndex(isDragging ? 10 : 0)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(spaceName)) } action: { frame in
+            if draggable { dragState.updateFrame(frame, for: item.id) }
         }
         .onHover { hovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: hovered)

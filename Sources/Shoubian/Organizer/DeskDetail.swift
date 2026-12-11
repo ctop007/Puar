@@ -12,6 +12,7 @@ struct DeskDetail: View {
     @State private var deleteHovered = false
     @State private var copiedAt: Date?
     @State private var showLinks = false
+    @State private var showPriorityColors = false
     @State private var newTitle = ""
     @State private var linkDraft: [UUID] = []
     private var item: DeskItem { loaded ?? record }
@@ -119,6 +120,21 @@ struct DeskDetail: View {
                 }
                 if record.completed == nil || record.scheduled != nil {
                     DeskDetailDate(date: dateBinding(\.scheduled))
+                }
+                if record.completed == nil {
+                    TodoPriorityMenuButton(
+                        priority: record.priority,
+                        compact: false,
+                        rowHovered: true,
+                        onSelect: { priority in
+                            _ = model.setPriority(record, to: priority)
+                        },
+                        onCustomize: { showPriorityColors = true }
+                    )
+                    .popover(isPresented: $showPriorityColors) {
+                        TodoPriorityColorEditor(compact: true)
+                            .background(HandworkStyle.surface)
+                    }
                 }
             } else {
                 let updated = record.updated.formatted(.dateTime.month().day().hour().minute())

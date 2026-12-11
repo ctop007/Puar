@@ -196,6 +196,9 @@ struct SettingsView: View {
                 PreferenceRule()
                 PreferenceRow("主题色") { AccentChooser() }
             }
+            PreferenceCard("待办优先级颜色梯度") {
+                TodoPriorityColorEditor(compact: false)
+            }
             PreferenceCard {
                 PreferenceSwitch(title: "菜单栏显示名称", enabled: $app.menuTitle)
                 PreferenceRule()

@@ -102,7 +102,7 @@ final class MenuPanel: NSObject, ObservableObject {
         externalClick = NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown]) { [weak self] _ in self?.close(restore:false) }
         localEvents = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.rightMouseDown]) { [weak self] e in
             guard let self, let panel = self.panel, panel.isVisible else { return e }
-            if e.type != .keyDown, e.window !== panel, e.window !== self.button?.window { self.close(restore:false) }
+            if e.type != .keyDown, !self.isOwnedWindow(e.window) { self.close(restore:false) }
             if e.type == .keyDown, e.keyCode == 53,
                e.window === panel || (e.window == nil && panel.isKeyWindow), !self.hasMarkedText {
                 self.escape()
@@ -155,6 +155,18 @@ final class MenuPanel: NSObject, ObservableObject {
         scroll.contentView.scroll(to: CGPoint(x: 0, y: top))
         scroll.reflectScrolledClipView(scroll.contentView)
     }
+    private func isOwnedWindow(_ window: NSWindow?) -> Bool {
+        guard let window else { return true }
+        if window === panel || window === button?.window { return true }
+        var ancestor = window.parent
+        while let current = ancestor {
+            if current === panel { return true }
+            ancestor = current.parent
+        }
+        let name = NSStringFromClass(type(of: window))
+        return name.contains("Menu") || name.contains("Popover")
+    }
+
     func searchRowCapacity(rowHeight: CGFloat) -> Int {
         guard area.height > 0 else { return 7 }
         let available = min(area.maxY, anchor.minY) - area.minY - 128

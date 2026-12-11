@@ -65,6 +65,8 @@ struct MenuContent: View {
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var focusRequest = 0
+    @StateObject private var todoDrag = TodoDragReorderState()
+    private let priorityTheme = TodoPriorityTheme.shared
 
     private let toolboxActions: [ToolAction] = [
         .capture, .clipboard, .selectionTranslation, .regionTranslation, .regionOCR,
@@ -73,7 +75,7 @@ struct MenuContent: View {
     private var searching: Bool { model.editing == "搜索" }
     private var hasTasks: Bool { app.enabled(.todo) }
     private var tasksSelected: Bool { hasTasks && model.collapsed }
-    private var pending: [DeskItem] { desk.items.filter { $0.kind == .todo && $0.completed == nil } }
+    private var pending: [DeskItem] { desk.pendingTodos }
     private var results: [MenuCommand] {
         let terms = model.query.split(whereSeparator: \.isWhitespace)
         let layouts: [ToolAction]
@@ -424,7 +426,53 @@ struct MenuContent: View {
     }
 
     private func taskSection(expanded: Bool) -> some View {
-        let tasks = expanded ? Array(pending.prefix(8)) : desk.recent
+        let tasks = pending
+        let maxVisibleRows = 10
+        let rowHeight: CGFloat = expanded ? 33 : 28
+        let rowSpacing: CGFloat = 2
+        let visibleCount = min(tasks.count, maxVisibleRows)
+        let listHeight = visibleCount > 0
+            ? CGFloat(visibleCount) * rowHeight + CGFloat(max(0, visibleCount - 1)) * rowSpacing
+            : 0
+        let orderedIDs = tasks.map(\.id)
+        let spaceName = expanded ? "menuTodoExpanded" : "menuTodoCompact"
+        let rowsContent = VStack(spacing: rowSpacing) {
+            ForEach(tasks) { item in
+                MenuTodoRow(
+                    item: item,
+                    expanded: expanded,
+                    rowHeight: rowHeight,
+                    spaceName: spaceName,
+                    orderedIDs: orderedIDs,
+                    dragState: todoDrag,
+                    onComplete: {
+                        model.error = ""
+                        desk.complete(item.id)
+                        if desk.items.first(where: { $0.id == item.id })?.completed == nil { model.error = desk.message }
+                    },
+                    onOpen: {
+                        model.close(restore: false)
+                        app.openOrganizer("待办", selection: item.id)
+                    },
+                    onSetPriority: { priority in
+                        model.error = ""
+                        if !desk.setPriority(item, to: priority) { model.error = desk.message }
+                    },
+                    onCustomizeColors: {
+                        model.close(restore: false)
+                        app.showSettings(page: "通用")
+                    },
+                    onReorder: { sourceID, targetID in
+                        model.error = ""
+                        if !desk.moveTodo(id: sourceID, to: targetID, in: tasks) {
+                            if !desk.message.isEmpty { model.error = desk.message }
+                        }
+                    }
+                )
+            }
+        }
+        .coordinateSpace(name: spaceName)
+
         return VStack(alignment: .leading, spacing: 3) {
             if model.editing == "待办" {
                 HStack(spacing: 8) {
@@ -437,20 +485,56 @@ struct MenuContent: View {
                 .padding(.leading, 8).padding(.trailing, 2).frame(height: 30)
                 .background(HandworkStyle.softAccent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else {
-                Button { model.begin("待办") } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: model.quick.isEmpty ? "plus.circle" : "pencil.circle").foregroundStyle(HandworkStyle.inkAccent)
-                        Text(model.quick.isEmpty ? "快速记待办" : model.quick)
-                            .font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        Spacer()
-                    }.padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+                HStack(spacing: 4) {
+                    Button { model.begin("待办") } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: model.quick.isEmpty ? "plus.circle" : "pencil.circle").foregroundStyle(HandworkStyle.inkAccent)
+                            Text(model.quick.isEmpty ? "快速记待办" : model.quick)
+                                .font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            Spacer(minLength: 4)
+                            if tasks.count > maxVisibleRows {
+                                Text("共 \(tasks.count) 项 · 可滚动")
+                                    .font(.system(size: 10.5, weight: .medium)).monospacedDigit()
+                                    .foregroundStyle(HandworkStyle.textSecondary)
+                                    .fixedSize()
+                            } else if !expanded && tasks.count > 0 {
+                                Text("\(tasks.count)")
+                                    .font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
+                                    .foregroundStyle(HandworkStyle.textSecondary)
+                                    .padding(.horizontal, 6).frame(height: 17)
+                                    .background(HandworkStyle.surfaceElevated, in: Capsule())
+                            }
+                        }.padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+                    }
+                    .buttonStyle(MenuFeedbackStyle())
+                    .accessibilityLabel(model.quick.isEmpty ? "快速记待办" : "继续编辑待办")
+                    .accessibilityValue(model.quick)
+
+                    MenuHoverButton {
+                        model.close(restore: false)
+                        app.showSettings(page: "通用")
+                    } label: { hovered in
+                        Image(systemName: "paintpalette")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                            .frame(width: 24, height: 24)
+                            .background(hovered ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(6))
+                    }
+                    .accessibilityLabel("自定义待办优先级颜色")
+                    .help("自定义 1-3 档优先级颜色梯度")
                 }
-                .buttonStyle(MenuFeedbackStyle())
-                .accessibilityLabel(model.quick.isEmpty ? "快速记待办" : "继续编辑待办")
-                .accessibilityValue(model.quick)
             }
-            ForEach(tasks) { item in
-                taskRow(item, expanded: expanded)
+            if !tasks.isEmpty {
+                if tasks.count > maxVisibleRows {
+                    ScrollView(.vertical) {
+                        rowsContent
+                            .padding(.vertical, 1)
+                    }
+                    .scrollIndicators(.automatic)
+                    .frame(height: listHeight)
+                } else {
+                    rowsContent
+                }
             }
             if expanded && tasks.isEmpty {
                 Text("没有未完成的待办").font(.callout).foregroundStyle(.secondary)
@@ -497,41 +581,8 @@ struct MenuContent: View {
         }
         .padding(5)
         .modifier(MenuCard())
-    }
-
-    private func taskRow(_ item: DeskItem, expanded: Bool) -> some View {
-        let height: CGFloat = expanded ? 32 : 26
-        return HStack(spacing: 0) {
-            MenuHoverButton {
-                model.error = ""
-                desk.complete(item.id)
-                if desk.items.first(where: { $0.id == item.id })?.completed == nil { model.error = desk.message }
-            } label: { hovered in
-                Image(systemName: hovered ? "checkmark.circle" : "circle")
-                    .font(.system(size: 14)).foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                    .frame(width: 30, height: height)
-            }
-            .accessibilityLabel("完成" + item.title).help("标记为完成")
-
-            MenuHoverButton {
-                model.close(restore: false)
-                app.openOrganizer("待办", selection: item.id)
-            } label: { hovered in
-                HStack(spacing: 4) {
-                    Text(verbatim: item.title).font(.system(size: 12.5)).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if expanded, let date = item.scheduled {
-                        Text(date, format: .dateTime.month().day().hour().minute())
-                            .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.secondary)
-                            .fixedSize()
-                    }
-                }
-                .padding(.trailing, 8).frame(height: height)
-                .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
-                .background(hovered ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(7))
-            }
-            .accessibilityLabel("查看" + item.title).help("查看待办详情")
-            .accessibilityValue(expanded ? item.scheduled.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "" : "")
+        .onChange(of: orderedIDs) { _, ids in
+            todoDrag.pruneFrames(keeping: Set(ids))
         }
     }
 
@@ -665,6 +716,168 @@ struct MenuContent: View {
             model.quick = ""; model.error = ""
             focusRequest += 1
         } else { model.error = desk.message }
+    }
+}
+
+private struct MenuTodoRow: View {
+    let item: DeskItem
+    let expanded: Bool
+    let rowHeight: CGFloat
+    let spaceName: String
+    let orderedIDs: [UUID]
+    @ObservedObject var dragState: TodoDragReorderState
+    let onComplete: () -> Void
+    let onOpen: () -> Void
+    let onSetPriority: (TodoPriority) -> Void
+    let onCustomizeColors: () -> Void
+    let onReorder: (UUID, UUID) -> Void
+    private let priorityTheme = TodoPriorityTheme.shared
+    @State private var hovered = false
+    @State private var overCheck = false
+    @Environment(\.displayScale) private var scale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var isDragging: Bool { dragState.draggingID == item.id }
+    private var isDropTarget: Bool { dragState.dropTargetID == item.id }
+
+    private var reorderGesture: some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(spaceName))
+            .onChanged { value in
+                dragState.updateDrag(id: item.id, translationY: value.translation.height, orderedIDs: orderedIDs)
+            }
+            .onEnded { _ in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    dragState.finishDrag(commit: onReorder)
+                }
+            }
+    }
+
+    var body: some View {
+        let palette = priorityTheme.palette(for: item.priority)
+        let shape = HandworkStyle.shape(7)
+        let rowBackground: Color = {
+            if isDragging { return HandworkStyle.surface }
+            if hovered { return palette?.soft ?? HandworkStyle.softAccent }
+            return palette?.rowTint ?? .clear
+        }()
+
+        HStack(spacing: 2) {
+            // 拖动排序手柄（悬停或拖动时清晰显现）。
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isDragging ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
+                .frame(width: 14, height: rowHeight)
+                .opacity(hovered || isDragging ? 0.85 : 0.18)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named(spaceName))
+                        .onChanged { value in
+                            dragState.updateDrag(id: item.id, translationY: value.translation.height, orderedIDs: orderedIDs)
+                        }
+                        .onEnded { _ in
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                                dragState.finishDrag(commit: onReorder)
+                            }
+                        }
+                )
+                .help("按住上下拖动排序")
+                .accessibilityHidden(true)
+
+            Button(action: onComplete) {
+                Image(systemName: overCheck ? "checkmark.circle" : "circle")
+                    .font(.system(size: 14, weight: palette == nil ? .regular : .semibold))
+                    .foregroundStyle(overCheck ? HandworkStyle.inkAccent : (palette?.fill ?? HandworkStyle.textSecondary))
+                    .frame(width: 24, height: rowHeight)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .onHover { overCheck = $0 }
+            .accessibilityLabel("完成" + item.title)
+            .help("标记为完成")
+
+            HStack(spacing: 4) {
+                Text(verbatim: item.title)
+                    .font(.system(size: 12.5, weight: item.priority == .high ? .medium : .regular))
+                    .lineLimit(1)
+                    .foregroundStyle(hovered ? (palette?.ink ?? HandworkStyle.inkAccent) : HandworkStyle.textPrimary)
+                Spacer(minLength: 2)
+                if expanded, let date = item.scheduled {
+                    Text(date, format: .dateTime.month().day().hour().minute())
+                        .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
+            .gesture(reorderGesture)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("查看" + item.title)
+            .accessibilityValue(([item.priority == .none ? nil : item.priority.title,
+                                  expanded ? item.scheduled.map { $0.formatted(date: .abbreviated, time: .shortened) } : nil]
+                .compactMap { $0 }).joined(separator: "，"))
+            .help("点击查看详情，按住上下拖动排序")
+
+            TodoPriorityMenuButton(
+                priority: item.priority,
+                compact: true,
+                rowHovered: hovered,
+                onSelect: onSetPriority,
+                onCustomize: onCustomizeColors
+            )
+            .padding(.trailing, 4)
+        }
+        .padding(.leading, 3)
+        .frame(height: rowHeight)
+        .background(rowBackground, in: shape)
+        .overlay(alignment: .leading) {
+            if let palette {
+                Capsule()
+                    .fill(palette.fill)
+                    .frame(width: 3)
+                    .padding(.vertical, 5)
+                    .padding(.leading, 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay {
+            if isDragging {
+                shape.strokeBorder(HandworkStyle.accent, lineWidth: 1.2).allowsHitTesting(false)
+            } else if let palette {
+                shape.strokeBorder(palette.border.opacity(hovered ? 0.85 : 0.45),
+                                   lineWidth: HandworkStyle.hairline(scale)).allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .top) {
+            TodoDropIndicator(visible: isDropTarget && !dragState.dropAfter)
+                .offset(y: -2)
+        }
+        .overlay(alignment: .bottom) {
+            TodoDropIndicator(visible: isDropTarget && dragState.dropAfter)
+                .offset(y: 2)
+        }
+        .scaleEffect(isDragging ? 1.015 : 1)
+        .shadow(color: isDragging ? .black.opacity(0.16) : .clear, radius: 6, y: 3)
+        .offset(y: isDragging ? dragState.dragOffsetY : 0)
+        .zIndex(isDragging ? 10 : 0)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(spaceName)) } action: { frame in
+            dragState.updateFrame(frame, for: item.id)
+        }
+        .onHover { hovered = $0 }
+        .contextMenu {
+            Menu("设置优先级") {
+                ForEach(TodoPriority.levels) { level in
+                    Button(level.title + (item.priority == level ? " ✓" : "")) { onSetPriority(level) }
+                }
+                Button(TodoPriority.none.title + (item.priority == .none ? " ✓" : "")) { onSetPriority(.none) }
+            }
+            Button("自定义优先级颜色…", action: onCustomizeColors)
+            Divider()
+            Button("完成待办", action: onComplete)
+            Button("查看详情", action: onOpen)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
     }
 }
 

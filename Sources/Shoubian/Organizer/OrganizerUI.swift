@@ -83,7 +83,13 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         return true
     }
     private var draftCallback: (() -> Void)?
-    var recent: [DeskItem] { Array(items.filter { $0.kind == .todo && $0.completed == nil }.prefix(3)) }
+    /// 按优先级与手动排序排列的全部未完成待办。
+    var pendingTodos: [DeskItem] {
+        items.filter { $0.kind == .todo && $0.completed == nil }.sorted(by: DeskItem.compareTodos)
+    }
+
+    /// 快捷展示的前 10 条未完成待办。
+    var recent: [DeskItem] { Array(pendingTodos.prefix(10)) }
     func openStore() {
         guard store == nil else { return }
         do {
@@ -146,6 +152,76 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         do { item = try withPictures(record) } catch { message = error.localizedDescription; return }
         item.completed = item.completed == nil ? Date() : nil
         if save(item) { undoID = item.completed == nil ? nil : id }
+    }
+
+    /// 设置待办优先级，并重置手动权重使其自动排入目标优先级档位顶部。
+    @discardableResult func setPriority(_ record: DeskItem, to priority: TodoPriority) -> Bool {
+        guard record.kind == .todo, record.priority != priority else { return true }
+        return updateRecord(record) {
+            $0.priority = priority
+            $0.sortOrder = nil
+        }
+    }
+
+    /// 手动拖动重排待办：跨优先级拖动时自动同步目标档位，确保优先级排序与拖放落点一致。
+    @discardableResult func moveTodo(id draggedID: UUID, to targetID: UUID, in visibleList: [DeskItem],
+                                     syncSchedule: Bool = false) -> Bool {
+        guard draggedID != targetID,
+              let fromIndex = visibleList.firstIndex(where: { $0.id == draggedID }),
+              let toIndex = visibleList.firstIndex(where: { $0.id == targetID }) else { return false }
+        openStore()
+        guard let store else { message = "本机资料暂时无法打开。"; return false }
+        var reordered = visibleList
+        let targetItem = visibleList[toIndex]
+        var moved = reordered.remove(at: fromIndex)
+        let adoptedPriority = targetItem.priority
+        moved.priority = adoptedPriority
+        let scheduledPatch: Date??
+        if syncSchedule {
+            let calendar = Calendar.current
+            let sameDay: Bool = {
+                switch (moved.scheduled, targetItem.scheduled) {
+                case (nil, nil): return true
+                case let (a?, b?): return calendar.isDate(a, inSameDayAs: b)
+                default: return false
+                }
+            }()
+            if !sameDay {
+                if let targetDate = targetItem.scheduled {
+                    if let existing = moved.scheduled {
+                        let hour = calendar.component(.hour, from: existing)
+                        let minute = calendar.component(.minute, from: existing)
+                        scheduledPatch = .some(calendar.date(bySettingHour: hour, minute: minute, second: 0, of: targetDate) ?? targetDate)
+                    } else {
+                        scheduledPatch = .some(targetDate)
+                    }
+                } else {
+                    scheduledPatch = .some(nil)
+                }
+            } else {
+                scheduledPatch = nil
+            }
+        } else {
+            scheduledPatch = nil
+        }
+        reordered.insert(moved, at: toIndex)
+        let patches = reordered.enumerated().map { index, item in
+            TodoReorderPatch(
+                id: item.id,
+                priority: item.id == draggedID ? adoptedPriority : item.priority,
+                sortOrder: Double(index + 1) * 1000,
+                scheduledUpdate: item.id == draggedID ? scheduledPatch : nil
+            )
+        }
+        do {
+            try store.reorderTodos(patches)
+            try reload()
+            return true
+        } catch {
+            message = error.localizedDescription
+            refreshItems()
+            return false
+        }
     }
     func delete(_ item: DeskItem) {
         let alert = NSAlert()
