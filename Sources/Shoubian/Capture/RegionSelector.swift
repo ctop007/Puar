@@ -77,11 +77,12 @@ private final class SelectionSizeBadge: NSView {
     func fit(_ text: String, maxWidth: CGFloat) {
         if label.stringValue != text { label.stringValue = text }
         let textSize = label.intrinsicContentSize
-        let size = CGSize(width: min(maxWidth, ceil(textSize.width) + 16), height: Self.height)
+        // 为 NSTextField 内部左右绘制边距留足余量，避免四位数尺寸标签被截断成省略号。
+        let size = CGSize(width: min(maxWidth, ceil(textSize.width) + 20), height: Self.height)
         guard frame.size != size else { return }
         setFrameSize(size)
-        label.frame = CGRect(x: 8, y: floor((size.height - textSize.height) / 2),
-                             width: max(0, size.width - 16), height: textSize.height)
+        label.frame = CGRect(x: 6, y: floor((size.height - textSize.height) / 2),
+                             width: max(0, size.width - 12), height: textSize.height)
         layer?.shadowPath = Capsule(style: .continuous).path(in: bounds).cgPath
     }
 }
@@ -608,6 +609,7 @@ final class RegionSelector: NSView {
         let safe = bounds.insetBy(dx: 5, dy: 5)
         let panel = bar ?? RegionToolbar(translate: translationEnabled(), record: recordingEnabled(), availableWidth: safe.width,
                                          target: self, action: #selector(choose(_:)))
+        panel.hideHoverTip()
         if bar == nil { addSubview(panel); bar = panel }
         palette?.removeFromSuperview()
         palette = nil

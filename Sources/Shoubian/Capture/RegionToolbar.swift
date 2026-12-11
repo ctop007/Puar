@@ -54,14 +54,110 @@ enum RegionAction: String {
     var label: String {
         switch self {
         case .annotate: return "矩形标注"
+        case .oval: return "椭圆标注"
+        case .stamp: return "表情贴纸"
+        case .arrow: return "箭头标注"
+        case .pen: return "画笔"
         case .highlighter: return "高亮荧光笔"
+        case .redact: return "马赛克打码"
+        case .text: return "文字标注"
         case .counter: return "序号标注"
         case .select: return "选择和移动标注"
+        case .translate: return "截屏翻译"
         case .extract: return "提取并复制文字"
+        case .redraw: return "重新框选"
         case .record: return "录制此选区"
+        case .save: return "保存为 PNG"
+        case .pin: return "贴图到桌面"
         case .copy: return "完成并复制截图"
         default: return rawValue
         }
+    }
+    var hoverTip: String {
+        label + ([.copy, .finishAnnotation].contains(self) ? " (↩)" : "")
+    }
+}
+
+/// 截图与贴图工具栏的悬浮功能提示胶囊，直接绘制在同一覆盖层内，避免系统 Tooltip 被全屏截屏窗口遮挡或延迟。
+@MainActor
+final class CaptureHoverTip: NSView {
+    private static let height: CGFloat = 24
+    private let glass: CapturePlateMaterial
+    let label = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        let tint = NSColor(srgbRed: 0.055, green: 0.14, blue: 0.115, alpha: 0.88)
+        let edge = NSColor(srgbRed: 0.70, green: 0.93, blue: 0.83, alpha: 0.42)
+        glass = CapturePlateMaterial(frame: .zero, radius: 7, tint: tint, edge: edge)
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.22
+        layer?.shadowRadius = 5
+        layer?.shadowOffset = CGSize(width: 0, height: -1.5)
+
+        glass.material = .hudWindow
+        glass.appearance = NSAppearance(named: .darkAqua)
+        glass.autoresizingMask = [.width, .height]
+        addSubview(glass)
+
+        label.font = SafeDrawingFont.system(ofSize: 11.5, weight: .medium)
+        label.textColor = NSColor(srgbRed: 0.95, green: 0.98, blue: 0.96, alpha: 1)
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingTail
+        addSubview(label)
+        setAccessibilityElement(false)
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ text: String, for button: NSView, in container: NSView, avoid: CGRect? = nil) {
+        if label.stringValue != text { label.stringValue = text }
+        let safe = container.bounds.insetBy(dx: 6, dy: 6)
+        let textSize = label.intrinsicContentSize
+        let width = min(safe.width, ceil(textSize.width) + 18)
+        let size = CGSize(width: width, height: Self.height)
+        setFrameSize(size)
+        glass.frame = bounds
+        label.frame = CGRect(x: 6, y: floor((size.height - textSize.height) / 2),
+                             width: max(0, size.width - 12), height: textSize.height)
+        layer?.shadowPath = RoundedRectangle(cornerRadius: 7, style: .continuous).path(in: bounds).cgPath
+
+        let anchor = button.convert(button.bounds, to: container)
+        let gap: CGFloat = 6
+        let preferredX = anchor.midX - size.width / 2
+        let clampedX = min(max(preferredX, safe.minX), safe.maxX - size.width)
+        let aboveRect = CGRect(x: clampedX, y: anchor.maxY + gap, width: size.width, height: size.height)
+        let belowRect = CGRect(x: clampedX, y: anchor.minY - gap - size.height, width: size.width, height: size.height)
+
+        let aboveFits = aboveRect.maxY <= safe.maxY && (avoid == nil || !aboveRect.intersects(avoid!))
+        let belowFits = belowRect.minY >= safe.minY && (avoid == nil || !belowRect.intersects(avoid!))
+        let chosen: CGRect
+        if aboveFits {
+            chosen = aboveRect
+        } else if belowFits {
+            chosen = belowRect
+        } else if aboveRect.maxY <= safe.maxY {
+            chosen = aboveRect
+        } else {
+            chosen = CaptureGeometry.inside(belowRect, safe)
+        }
+        setFrameOrigin(container.backingAlignedRect(chosen, options: .alignAllEdgesNearest).origin)
+        if superview !== container {
+            removeFromSuperview()
+            container.addSubview(self)
+        } else {
+            // 确保提示胶囊始终绘制在工具栏和样式栏上方。
+            container.addSubview(self, positioned: .above, relativeTo: nil)
+        }
+        isHidden = false
+    }
+
+    func hide() {
+        isHidden = true
     }
 }
 
@@ -126,9 +222,11 @@ final class CapturePlateMaterial: NSVisualEffectView {
 @MainActor
 class RegionPlate: NSView {
     let material: CapturePlateMaterial
+    private let hoverTipView = CaptureHoverTip()
+
     init(size: CGSize) {
         let frame = CGRect(origin: .zero, size: size)
-        let radius: CGFloat = 11
+        let radius: CGFloat = 9
         material = CapturePlateMaterial(frame: frame, radius: radius)
         super.init(frame: frame)
         wantsLayer = true
@@ -136,8 +234,8 @@ class RegionPlate: NSView {
         layer?.masksToBounds = false
         layer?.shadowColor = NSColor.black.cgColor
         layer?.shadowOpacity = 0.16
-        layer?.shadowRadius = 7
-        layer?.shadowOffset = CGSize(width: 0, height: -3)
+        layer?.shadowRadius = 6
+        layer?.shadowOffset = CGSize(width: 0, height: -2.5)
         layer?.shadowPath = outline
         let contact = CALayer()
         contact.frame = bounds
@@ -151,6 +249,22 @@ class RegionPlate: NSView {
     }
     required init?(coder: NSCoder) { nil }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
+    override func removeFromSuperview() {
+        hideHoverTip()
+        hoverTipView.removeFromSuperview()
+        super.removeFromSuperview()
+    }
+
+    /// 展示当前悬浮按钮对应的功能名称提示，并尽量避开同级样式面板。
+    func showHoverTip(_ text: String, for button: NSView) {
+        guard let container = superview else { return }
+        let siblingPlate = container.subviews.first { $0 !== self && $0 is RegionPlate && !$0.isHidden }?.frame
+        hoverTipView.show(text, for: button, in: container, avoid: siblingPlate)
+    }
+
+    func hideHoverTip() {
+        hoverTipView.hide()
+    }
 }
 
 @MainActor
@@ -159,6 +273,7 @@ class CaptureIconButton: NSButton {
     private var hovered = false
     var restingFill: NSColor?
     var interactionTint = NSColor.labelColor
+    var hoverTipText: String?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -167,11 +282,25 @@ class CaptureIconButton: NSButton {
         tracking = area
         addTrackingArea(area)
     }
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        needsDisplay = true
+        if let tip = hoverTipText, let plate = superview as? RegionPlate {
+            plate.showHoverTip(tip, for: self)
+        }
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+        (superview as? RegionPlate)?.hideHoverTip()
+    }
+    override func mouseDown(with event: NSEvent) {
+        (superview as? RegionPlate)?.hideHoverTip()
+        super.mouseDown(with: event)
+    }
     override func draw(_ dirtyRect: NSRect) {
-        let face = bounds.insetBy(dx: 2, dy: max(1, (bounds.height - 31) / 2))
-        let path = NSBezierPath(roundedRect: face, xRadius: 8, yRadius: 8)
+        let face = bounds.insetBy(dx: 2, dy: max(1, (bounds.height - 26) / 2))
+        let path = NSBezierPath(roundedRect: face, xRadius: 7, yRadius: 7)
         if let restingFill {
             restingFill.setFill()
             path.fill()
@@ -196,13 +325,14 @@ final class RegionToolButton: CaptureIconButton {
         title = item.rawValue
         identifier = NSUserInterfaceItemIdentifier(item.rawValue)
         image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
-        symbolConfiguration = .init(pointSize: 16, weight: isCompletion ? .semibold : .medium)
+        symbolConfiguration = .init(pointSize: 13.5, weight: isCompletion ? .semibold : .medium)
         imagePosition = .imageOnly
         isBordered = false; refusesFirstResponder = true
         (cell as? NSButtonCell)?.highlightsBy = []
         (cell as? NSButtonCell)?.showsStateBy = []
         setAccessibilityLabel(item.label)
-        toolTip = item.label + ([.copy, .finishAnnotation].contains(item) ? " (↩)" : "")
+        hoverTipText = item.hoverTip
+        toolTip = item.hoverTip
     }
     required init?(coder: NSCoder) { nil }
     func update(canvas: MarkCanvas?) {
@@ -244,12 +374,12 @@ final class RegionToolbar: RegionPlate {
         let count = groups.map(\.count).reduce(0, +)
         let dividers = CGFloat(groups.count - 1)
         let minimum: CGFloat = 22
-        // 先压缩组间留白，窄窗口也能保留按钮的点击宽度和画布空间。
-        let compact = availableWidth < CGFloat(count) * minimum + 10 + 9 * dividers
-        let inset: CGFloat = compact ? 2 : 5
-        let gap: CGFloat = compact ? 3 : 9
-        let w = min(47, max(minimum, floor((availableWidth - 2 * inset - gap * dividers) / CGFloat(count))))
-        let h: CGFloat = w >= 40 ? 46 : 38
+        // 保持紧凑的按钮尺寸与组间留白，窄屏与常规选区下都不会显得臃肿。
+        let compact = availableWidth < CGFloat(count) * minimum + 8 + 6 * dividers
+        let inset: CGFloat = compact ? 2 : 4
+        let gap: CGFloat = compact ? 3 : 6
+        let w = min(32, max(minimum, floor((availableWidth - 2 * inset - gap * dividers) / CGFloat(count))))
+        let h: CGFloat = w >= 28 ? 34 : 30
         var positions: [(RegionAction, CGFloat, Int)] = [], rules: [(CGFloat, Int)] = []
         var x = inset, row = 0, widest: CGFloat = 0
         for (index, group) in groups.enumerated() {
@@ -269,7 +399,7 @@ final class RegionToolbar: RegionPlate {
             button.frame = CGRect(x: x, y: CGFloat(row-r)*h, width: w, height: h)
             addSubview(button)
         }
-        material.dividers = rules.map { CGRect(x: $0.0, y: CGFloat(row - $0.1) * h + (h - 18) / 2, width: 1, height: 18) }
+        material.dividers = rules.map { CGRect(x: $0.0, y: CGFloat(row - $0.1) * h + (h - 14) / 2, width: 1, height: 14) }
     }
     required init?(coder: NSCoder) { nil }
 }
@@ -294,6 +424,7 @@ private final class StyleButton: NSButton {
     let choice: RegionStyleChoice
     let tool: AnnotationTool
     var selected = false
+    private var tracking: NSTrackingArea?
     init(_ choice: RegionStyleChoice, tool: AnnotationTool, label: String) {
         self.choice = choice; self.tool = tool
         super.init(frame: .zero)
@@ -301,6 +432,25 @@ private final class StyleButton: NSButton {
         setAccessibilityLabel(label)
     }
     required init?(coder: NSCoder) { nil }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        tracking = area
+        addTrackingArea(area)
+    }
+    override func mouseEntered(with event: NSEvent) {
+        if let plate = superview as? RegionPlate, !title.isEmpty {
+            plate.showHoverTip(title, for: self)
+        }
+    }
+    override func mouseExited(with event: NSEvent) {
+        (superview as? RegionPlate)?.hideHoverTip()
+    }
+    override func mouseDown(with event: NSEvent) {
+        (superview as? RegionPlate)?.hideHoverTip()
+        super.mouseDown(with: event)
+    }
     override func draw(_ dirtyRect: NSRect) {
         let ink = selected ? HandworkStyle.nsInkAccent : HandworkStyle.nsTextSecondary
         let pixel = 1 / (window?.backingScaleFactor ?? 1)
@@ -398,7 +548,7 @@ private final class StyleButton: NSButton {
 
 @MainActor
 final class RegionStylePalette: RegionPlate {
-    static let height: CGFloat = 36
+    static let height: CGFloat = 32
     let tool: AnnotationTool
     private var apply: (RegionStyleChoice) -> Void
     init(canvas: MarkCanvas, availableWidth: CGFloat, apply: @escaping (RegionStyleChoice) -> Void) {

@@ -60,16 +60,15 @@ enum ToolAction: Hashable, CaseIterable, Identifiable {
         }
     }
     var initial: KeyChord? {
-        let key: (Int, String)
+        // 默认仅绑定「区域截图」与「划词翻译」，避免占用过多组合键；其余功能由用户按需配置。
         switch self {
-        case .clipboard: key = (kVK_ANSI_V, "V"); case .capture: key = (kVK_ANSI_A, "A")
-        case .window(let command): return command.chord
-        case .regionTranslation: return KeyChord(code: UInt32(kVK_ANSI_T), modifiers: UInt32(controlKey | optionKey | shiftKey), label: "T")
-        case .selectionTranslation: key = (kVK_ANSI_S, "S")
-        case .menu: key = (kVK_Space, "空格")
-        default: return nil
+        case .capture:
+            return KeyChord(code: UInt32(kVK_ANSI_A), modifiers: UInt32(controlKey | optionKey), label: "A")
+        case .selectionTranslation:
+            return KeyChord(code: UInt32(kVK_ANSI_S), modifiers: UInt32(controlKey | optionKey), label: "S")
+        default:
+            return nil
         }
-        return KeyChord(code: UInt32(key.0), modifiers: UInt32(controlKey | optionKey), label: key.1)
     }
 }
 struct KeyChord: Codable, Equatable {

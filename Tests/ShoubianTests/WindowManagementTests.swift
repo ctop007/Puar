@@ -11,21 +11,22 @@ final class WindowManagementTests: XCTestCase {
         XCTAssertEqual(WindowCommand.groups.flatMap { $0 }, WindowCommand.allCases)
         XCTAssertEqual(WindowCommand.allCases.map { $0.chord.display }, labels)
         XCTAssertEqual(WindowCommand.allCases.map { Int($0.chord.code) }, codes)
-        XCTAssertEqual(ToolAction.regionTranslation.initial?.display, "⌃⌥⇧T")
+        XCTAssertNil(ToolAction.regionTranslation.initial)
+        XCTAssertTrue(WindowCommand.allCases.allSatisfy { ToolAction.window($0).initial == nil })
     }
 
     @MainActor func testUserBindingsWinOnUpgrade() throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let saved = WindowCommand.rightTwoThirds.chord
+        let saved = try XCTUnwrap(ToolAction.selectionTranslation.initial)
         defaults.set(try JSONEncoder().encode(saved), forKey: "key.regionTranslation")
         defaults.set(Data(), forKey: "key.capture")
         let keys = Shortcuts(defaults: defaults)
         defer { keys.shutdown() }
         XCTAssertEqual(keys.chords[.regionTranslation], saved)
-        XCTAssertNil(keys.chords[.window(.rightTwoThirds)])
-        XCTAssertNotNil(keys.errors[.window(.rightTwoThirds)])
+        XCTAssertNil(keys.chords[.selectionTranslation])
+        XCTAssertNotNil(keys.errors[.selectionTranslation])
         XCTAssertNil(keys.chords[.capture])
     }
 

@@ -92,7 +92,7 @@ final class ShellHostTests: XCTestCase {
         var run = 0, recorded:KeyChord?
         keys.invoke = { _ in run += 1 }
         keys.recordBinding = { recorded = $0 }
-        keys.pressed(.clipboard); XCTAssertTrue(try XCTUnwrap(recorded).sameBinding(ToolAction.clipboard.initial!))
+        keys.pressed(.capture); XCTAssertTrue(try XCTUnwrap(recorded).sameBinding(ToolAction.capture.initial!))
         XCTAssertEqual(run,0)
         XCTAssertFalse(keys.set(.notes,recorded))
         XCTAssertEqual(keys.chords[.notes],old)

@@ -65,9 +65,13 @@ final class ProxyAndShortcutTests: XCTestCase {
         XCTAssertEqual(actions, [.clipboard, .clipboard])
     }
     func testUniqueDefaultsAndKeyboardLabels() {
-        let chords = ToolAction.allCases.compactMap(\.initial)
-        XCTAssertEqual(Set(chords.map { "\($0.modifiers)-\($0.code)" }).count,chords.count)
-        XCTAssertEqual(ToolAction.clipboard.initial?.display,"⌃⌥V")
-        XCTAssertTrue(KeyChord(code:9,modifiers:UInt32(controlKey|optionKey),label:"v").sameBinding(ToolAction.clipboard.initial!))
+        let defaulted = ToolAction.allCases.filter { $0.initial != nil }
+        XCTAssertEqual(Set(defaulted), Set([.capture, .selectionTranslation]))
+        let chords = defaulted.compactMap(\.initial)
+        XCTAssertEqual(Set(chords.map { "\($0.modifiers)-\($0.code)" }).count, chords.count)
+        XCTAssertEqual(ToolAction.capture.initial?.display, "⌃⌥A")
+        XCTAssertEqual(ToolAction.selectionTranslation.initial?.display, "⌃⌥S")
+        XCTAssertNil(ToolAction.clipboard.initial)
+        XCTAssertTrue(KeyChord(code: UInt32(kVK_ANSI_A), modifiers: UInt32(controlKey | optionKey), label: "a").sameBinding(ToolAction.capture.initial!))
     }
 }

@@ -92,7 +92,7 @@ final class FixtureRunner: NSObject, NSApplicationDelegate {
         shortcuts.invoke = { [weak self] action in
             if action == .clipboard { self?.carbonCalls += 1; self?.controller.show() }
         }
-        let registered = shortcuts.set(.clipboard, ToolAction.clipboard.initial, persist: false)
+        let registered = shortcuts.set(.clipboard, KeyChord(code: UInt32(kVK_ANSI_V), modifiers: UInt32(controlKey | optionKey), label: "V"), persist: false)
         results["carbonRegistered"] = registered
         results["axTrusted"] = AXIsProcessTrusted()
         results["postEventAccess"] = CGPreflightPostEventAccess()

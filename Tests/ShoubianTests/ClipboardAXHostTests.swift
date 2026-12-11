@@ -221,7 +221,7 @@ final class ClipboardAXHostTests: XCTestCase {
             if app.isActive { controller.show() } else { controller.show(invocation: captured) }
         }
         defer { hotkeys.shutdown() }
-        let configured = ToolAction.clipboard.initial!
+        let configured = KeyChord(code: UInt32(kVK_ANSI_V), modifiers: UInt32(controlKey | optionKey), label: "V")
         let spare = KeyChord(code: UInt32(kVK_F19), modifiers: UInt32(controlKey | optionKey | shiftKey), label: "F19")
         let actualChord: KeyChord? = hotkeys.set(.clipboard, configured, persist: false) ? configured :
             (hotkeys.set(.clipboard, spare, persist: false) ? spare : nil)

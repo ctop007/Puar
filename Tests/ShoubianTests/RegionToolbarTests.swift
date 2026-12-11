@@ -113,4 +113,46 @@ final class RegionToolbarTests: XCTestCase {
         try drag(origin, opposite)
         XCTAssertFalse(try buttons().contains { $0.title == "录屏" })
     }
+
+    func testToolbarIsCompactAndShowsHoverFeatureTooltip() throws {
+        _ = NSApplication.shared
+        let frame = CGRect(x: 0, y: 0, width: 1200, height: 600)
+        let selector = RegionSelector(frame: frame, backdrop: nil, scale: 2, direct: false)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = selector
+        defer { window.close() }
+
+        let start = CGPoint(x: 200, y: 180), end = CGPoint(x: 920, y: 520)
+        for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: selector.mouseDown(with: event)
+            case .leftMouseDragged: selector.mouseDragged(with: event)
+            default: selector.mouseUp(with: event)
+            }
+        }
+
+        let bar = try XCTUnwrap(selector.subviews.compactMap { $0 as? RegionToolbar }.first)
+        // 验证紧凑工具栏的宽高已显著收敛，不再显得臃肿。
+        XCTAssertLessThanOrEqual(bar.frame.height, 36)
+        XCTAssertLessThanOrEqual(bar.frame.width, 720)
+
+        let translateButton = try XCTUnwrap(bar.subviews.compactMap { $0 as? RegionToolButton }.first { $0.item == .translate })
+        let enterEvent = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+        translateButton.mouseEntered(with: enterEvent)
+
+        let tip = try XCTUnwrap(selector.subviews.compactMap { $0 as? CaptureHoverTip }.first)
+        XCTAssertFalse(tip.isHidden)
+        XCTAssertEqual(tip.label.stringValue, "截屏翻译")
+        XCTAssertTrue(selector.bounds.contains(tip.frame))
+        XCTAssertFalse(tip.frame.intersects(bar.frame))
+
+        let exitEvent = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 2, trackingNumber: 0, userData: nil))
+        translateButton.mouseExited(with: exitEvent)
+        XCTAssertTrue(tip.isHidden)
+    }
 }
