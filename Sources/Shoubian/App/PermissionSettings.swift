@@ -162,10 +162,9 @@ struct PermissionSettings: View {
                 }
             }
             if openGuide != nil {
-                PreferenceCard("权限引导") {
+                PreferenceCard {
                     PreferenceSwitch(
-                        title: "启动时缺失权限自动弹出引导面板",
-                        detail: "启动应用检测到有未开通权限时，弹出独立向导逐步引导授权",
+                        title: "启动时提醒缺少的权限",
                         icon: "checklist.checked",
                         enabled: Binding(
                             get: { autoShowOnboarding },

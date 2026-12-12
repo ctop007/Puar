@@ -3,14 +3,10 @@ import SwiftUI
 
 struct WorkspaceCapture: View {
     @ObservedObject var collection: PinCollection
+    @ObservedObject var keys: Shortcuts
     let capture: () -> Void
-    var ocr: (() -> Void)? = nil
-
-    private var regionOCR: (() -> Void)? {
-        if let ocr { return ocr }
-        guard let app = NSApp?.delegate as? AppDelegate, app.capture.pins === collection else { return nil }
-        return app.captureTextFromWorkspace
-    }
+    let ocr: () -> Void
+    let customize: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -25,16 +21,24 @@ struct WorkspaceCapture: View {
                     .foregroundStyle(HandworkStyle.inkAccent).frame(width: 54, height: 54).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 5) {
                         Text("区域截图").font(HandworkStyle.sectionTitle).foregroundStyle(HandworkStyle.textPrimary)
-                        Text("框选标注 · OCR 提取文字 · 一键贴图").font(HandworkStyle.bodyFont)
-                            .foregroundStyle(HandworkStyle.textSecondary)
+                        Button(action: customize) {
+                            if let chord = keys.workspaceShortcut(for: .capture) {
+                                HandworkKeycap(text: chord)
+                            } else {
+                                Text("设置快捷键").font(HandworkStyle.caption).foregroundStyle(HandworkStyle.inkAccent)
+                            }
+                        }
+                        .buttonStyle(.plain).help("修改区域截图快捷键")
+                        .accessibilityLabel("区域截图快捷键")
+                        .accessibilityValue(keys.workspaceShortcut(for: .capture) ?? "未设置")
                     }
                     Spacer(minLength: 2)
                     HStack(spacing: 8) {
-                        if let regionOCR {
-                            Button(action: regionOCR) { Label("截图取字", systemImage: "text.viewfinder") }
-                                .buttonStyle(HandworkSecondaryButtonStyle())
-                        }
+                        Button(action: ocr) { Label("截图取字", systemImage: "text.viewfinder") }
+                            .buttonStyle(HandworkSecondaryButtonStyle())
+                            .help("识别选区中的文字" + (keys.workspaceShortcut(for: .regionOCR).map { "（" + $0 + "）" } ?? ""))
                         Button("开始框选", action: capture).buttonStyle(HandworkPrimaryButtonStyle())
+                            .help("框选屏幕区域以标注、复制或贴图")
                     }.fixedSize()
                 }
                 .padding(18)
@@ -57,22 +61,6 @@ struct WorkspaceCapture: View {
     }
 }
 
-extension AppDelegate {
-    func captureTextFromWorkspace() {
-        guard enabled(.capture), let window = workspaceWindow else { return }
-        window.orderOut(nil)
-        DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window, self.workspaceWindow === window else { return }
-            let restore: () -> Void = { [weak window] in
-                if NSApp.isActive { window?.makeKeyAndOrderFront(nil) }
-                else { window?.orderBack(nil) }
-            }
-            guard self.enabled(.capture) else { restore(); return }
-            self.capture.startRegionOCR(onCancel: restore)
-        }
-    }
-}
-
 struct WorkspaceTranslation: View {
     let capture: CaptureController
     let region: () -> Void
@@ -83,8 +71,9 @@ struct WorkspaceTranslation: View {
             HStack(spacing: 8) {
                 Button(action: region) { Label("截图翻译", systemImage: "text.viewfinder") }
                     .buttonStyle(HandworkPrimaryButtonStyle())
-                Button { capture.translateClipboard() } label: { Label("剪贴板翻译", systemImage: "clipboard") }
+                Button { capture.translateClipboard() } label: { Label("在新窗口翻译剪贴板", systemImage: "macwindow.badge.plus") }
                     .buttonStyle(HandworkSecondaryButtonStyle())
+                    .help("另开翻译窗口，保留当前原文和译文")
             }
             TextTranslationView(editor: capture.workspaceTranslation, model: capture.workspaceTranslation.model,
                                 settings: settings, closeTitle: nil, close: {})
@@ -276,7 +265,7 @@ private struct RecordingQuickPreferences: View {
     var body: some View {
         HandworkCard {
             VStack(alignment: .leading, spacing: 11) {
-                HandworkSectionHeader(title: "录制偏好速览") {
+                HandworkSectionHeader(title: "录制设置") {
                     HandworkSegmentedPicker(options: [.init(value: false, title: "录屏"), .init(value: true, title: "录音")],
                                             selection: $audio, title: "录制偏好类型")
                         .frame(width: 105)
@@ -285,7 +274,7 @@ private struct RecordingQuickPreferences: View {
                 HStack(spacing: 8) {
                     Label("倒计时", systemImage: "timer").font(HandworkStyle.bodyFont)
                     HandworkSegmentedPicker(options: durations.map { .init(value: $0, title: $0 == 0 ? "无" : "\($0) 秒") },
-                                            selection: countdownSelection, title: "倒计时").frame(width: 198)
+                                            selection: countdownSelection, title: "倒计时").frame(width: 228)
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible())],
                           alignment: .leading, spacing: 8) {
@@ -362,12 +351,12 @@ private struct RecordingQuickPreferences: View {
         let enabled = microphone
         let device = preference(audio ? $audioDeviceID : $videoDeviceID, live: $model.deviceID, applies: editingCurrentMode)
         return HStack(spacing: 8) {
-            Label("当前麦克风设备", systemImage: "mic")
+            Label("麦克风设备", systemImage: "mic")
                 .font(HandworkStyle.bodyFont)
                 .foregroundStyle(enabled ? HandworkStyle.textSecondary : HandworkStyle.textTertiary)
                 .accessibilityHidden(true)
             Spacer(minLength: 4)
-            Picker("当前麦克风设备", selection: device) {
+            Picker("麦克风设备", selection: device) {
                 Text("系统默认").tag("")
                 ForEach(model.devices, id: \.uniqueID) { input in
                     Text(verbatim: input.localizedName).tag(input.uniqueID)

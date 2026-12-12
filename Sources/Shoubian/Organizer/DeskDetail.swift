@@ -17,19 +17,10 @@ struct DeskDetail: View {
     @State private var linkDraft: [UUID] = []
     private var item: DeskItem { loaded ?? record }
 
-    private func edit() {
-        do {
-            let current = try model.withPictures(record)
-            loaded = current
-            if record.kind == .note { model.editingNote = record.id }
-            else { model.pendingEdit = current }
-        } catch { model.message = error.localizedDescription }
-    }
-
     var body: some View {
         Group {
-            if model.editingNote == record.id {
-                DeskEditor(item: item, existing: true, model: model, cancel: {
+            if let editing = model.editingRecord, editing.id == record.id {
+                DeskEditor(item: editing, existing: true, model: model, cancel: {
                     model.editingNote = nil
                     model.changeEditor(nil)
                 }, change: model.changeEditor, didSave: didSave)
@@ -82,7 +73,8 @@ struct DeskDetail: View {
                 .help(record.title).textSelection(.enabled).accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 2) {
-                Button(action: edit) { Image(systemName: "pencil") }.help("编辑").accessibilityLabel("编辑")
+                Button { model.beginEditing(record) } label: { Image(systemName: "pencil") }
+                    .help("编辑（选中列表项后按回车）").accessibilityLabel("编辑")
                 if record.kind == .note {
                     Button(action: copyMarkdown) {
                         Image(systemName: copiedAt == nil ? "doc.on.doc" : "checkmark")

@@ -79,12 +79,32 @@ struct TransferAnnouncePayload: Codable, Equatable {
     let hosts: [String]
     let port: UInt16
     let requiresPasscode: Bool
+
+    // 保持既有网页服务类型。只广播配对前可见的信息，不含密码、二维码或设备凭证。
+    var bonjourService: NWListener.Service {
+        func clipped(_ value: String, limit: Int) -> String {
+            var result = ""
+            for symbol in value {
+                guard result.utf8.count + String(symbol).utf8.count <= limit else { break }
+                result.append(symbol)
+            }
+            return result
+        }
+        let title = clipped("Puar 快传 · " + deviceName, limit: 63)
+        let record = NWTXTRecord([
+            "type": type, "v": String(v), "id": clipped(deviceId, limit: 96),
+            "name": clipped(deviceName, limit: 240), "port": String(port),
+            "hosts": hosts.prefix(8).joined(separator: ","), "locked": requiresPasscode ? "1" : "0"
+        ])
+        return NWListener.Service(name: title, type: TransferProtocol.bonjourServiceType, txtRecord: record)
+    }
 }
 
 /// 局域网 UDP 广播与主动嗅探响应服务。
 final class TransferDiscoveryService {
     private let queue = DispatchQueue(label: "com.tiwei.puar.transfer.discovery", qos: .utility)
     private let udpPort: UInt16
+    private let loopbackOnly: Bool
     private var socketFD: Int32 = -1
     private var readSource: DispatchSourceRead?
     private var beaconTimer: DispatchSourceTimer?
@@ -93,12 +113,14 @@ final class TransferDiscoveryService {
     private var broadcastTargets: [String] = []
     private var paused = false
 
-    init(udpPort: UInt16 = TransferProtocol.discoveryUDPPort) {
+    init(udpPort: UInt16 = TransferProtocol.discoveryUDPPort, loopbackOnly: Bool = false) {
         self.udpPort = udpPort
+        self.loopbackOnly = loopbackOnly
     }
 
     deinit {
-        stop()
+        // 最后一个引用也可能在发现队列本身释放，此时不能再对同一队列同步派发。
+        stopLocked()
     }
 
     /// 启动 UDP 广播与嗅探监听。
@@ -162,7 +184,7 @@ final class TransferDiscoveryService {
         bindAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         bindAddr.sin_family = sa_family_t(AF_INET)
         bindAddr.sin_port = udpPort.bigEndian
-        bindAddr.sin_addr = in_addr(s_addr: INADDR_ANY)
+        bindAddr.sin_addr = in_addr(s_addr: loopbackOnly ? INADDR_LOOPBACK.bigEndian : INADDR_ANY)
 
         let bindResult = withUnsafePointer(to: &bindAddr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
@@ -278,9 +300,6 @@ final class TransferDiscoveryService {
         for item in input where !item.isEmpty && !targets.contains(item) {
             targets.append(item)
         }
-        if !targets.contains("255.255.255.255") {
-            targets.append("255.255.255.255")
-        }
         return targets
     }
 }
@@ -302,19 +321,28 @@ struct TransferServerSnapshot {
     let saveDirectory: URL
 }
 
+enum TransferUploadDecision {
+    case available, saved(TransferRecord), inProgress, changed, revoked
+}
+
 protocol TransferServerDelegate: AnyObject {
     func serverSnapshot() -> TransferServerSnapshot
     func handlePairRequest(_ request: TransferPairRequest) -> Result<TransferTrustedDevice, TransferServerAuthError>
     func validateToken(_ token: String) -> TransferTrustedDevice?
-    func transferDidStart(_ transfer: ActiveTransfer)
+    func renameDevice(token: String, name: String) -> TransferTrustedDevice?
+    func uploadDecision(for device: TransferTrustedDevice, key: TransferUploadKey?, bytes: Int64,
+                        start transfer: ActiveTransfer?, cancel: @escaping () -> Void) -> TransferUploadDecision
+    func isReceiving(_ id: UUID) -> Bool
     func transferDidProgress(id: UUID, receivedBytes: Int64, bytesPerSecond: Double)
     func transferDidFinish(id: UUID, record: TransferRecord)
     func transferDidFail(id: UUID, reason: String)
     func outboxItems(for device: TransferTrustedDevice) -> [OutgoingTransferItem]
-    func outboxDownloadTarget(id: UUID, for device: TransferTrustedDevice) -> OutgoingTransferItem?
-    func outgoingDidProgress(id: UUID, sentBytes: Int64)
+    func outboxDownloadTarget(id: UUID, for device: TransferTrustedDevice, attempt: UUID) -> OutgoingTransferItem?
+    func isSending(id: UUID, attempt: UUID) -> Bool
+    func outgoingDidProgress(id: UUID, attempt: UUID, sentBytes: Int64)
+    func outgoingInterrupted(id: UUID, attempt: UUID, fileError: String?)
     func outgoingDidAck(id: UUID, by device: TransferTrustedDevice) -> Bool
-    func didReceiveSharedText(_ text: String, from device: TransferTrustedDevice)
+    func didReceiveSharedText(_ text: String, from device: TransferTrustedDevice, completion: @escaping (Bool) -> Void)
 }
 
 enum TransferServerAuthError: Error {
@@ -346,13 +374,27 @@ final class TransferHTTPServer {
     private let stateQueue = DispatchQueue(label: "com.tiwei.puar.transfer.http.state")
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: HTTPConnectionSession] = [:]
+    private let loopbackOnly: Bool
     weak var delegate: TransferServerDelegate?
 
+    init(loopbackOnly: Bool = false) {
+        self.loopbackOnly = loopbackOnly
+    }
+
     /// 启动监听并按需发布 Bonjour 局域网网页服务；若指定端口被占用会自动回退为系统分配可用端口。
-    func start(preferredPort: UInt16, bonjourName: String? = nil, completion: @escaping (Result<UInt16, Error>) -> Void) {
+    func start(preferredPort: UInt16, completion: @escaping (Result<UInt16, Error>) -> Void) {
         stateQueue.async { [weak self] in
             self?.stopLocked()
-            self?.startListenerLocked(port: preferredPort, bonjourName: bonjourName, allowFallback: true, completion: completion)
+            self?.startListenerLocked(port: preferredPort, allowFallback: true, completion: completion)
+        }
+    }
+
+    /// 监听就绪后才知道实际端口。地址变化时仅刷新服务记录，不打断传输。
+    func updateBonjour(_ payload: TransferAnnouncePayload?) {
+        stateQueue.async { [weak self] in
+            guard let self, !self.loopbackOnly, let listener = self.listener else { return }
+            let next = payload?.bonjourService
+            if listener.service != next { listener.service = next }
         }
     }
 
@@ -363,9 +405,10 @@ final class TransferHTTPServer {
         }
     }
 
-    private func startListenerLocked(port: UInt16?, bonjourName: String?, allowFallback: Bool, completion: @escaping (Result<UInt16, Error>) -> Void) {
+    private func startListenerLocked(port: UInt16?, allowFallback: Bool, completion: @escaping (Result<UInt16, Error>) -> Void) {
         do {
             let parameters = NWParameters.tcp
+            if loopbackOnly { parameters.requiredInterfaceType = .loopback }
             parameters.allowLocalEndpointReuse = true
             let nwListener: NWListener
             if let port, port > 0, let nwPort = NWEndpoint.Port(rawValue: port) {
@@ -373,13 +416,9 @@ final class TransferHTTPServer {
             } else {
                 nwListener = try NWListener(using: parameters)
             }
-            if let serviceName = bonjourName?.trimmingCharacters(in: .whitespacesAndNewlines), !serviceName.isEmpty {
-                nwListener.service = NWListener.Service(name: serviceName, type: TransferProtocol.bonjourServiceType)
-            }
-
             var resolved = false
-            nwListener.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
+            nwListener.stateUpdateHandler = { [weak self, weak nwListener] state in
+                guard let self, let nwListener, self.listener === nwListener else { return }
                 switch state {
                 case .ready:
                     guard !resolved else { return }
@@ -391,9 +430,7 @@ final class TransferHTTPServer {
                     resolved = true
                     nwListener.cancel()
                     if allowFallback, port != nil {
-                        self.stateQueue.async {
-                            self.startListenerLocked(port: nil, bonjourName: bonjourName, allowFallback: false, completion: completion)
-                        }
+                        self.startListenerLocked(port: nil, allowFallback: false, completion: completion)
                     } else {
                         completion(.failure(error))
                     }
@@ -406,15 +443,19 @@ final class TransferHTTPServer {
                 }
             }
 
-            nwListener.newConnectionHandler = { [weak self] connection in
-                self?.accept(connection)
+            nwListener.newConnectionHandler = { [weak self, weak nwListener] connection in
+                guard let self, let nwListener, self.listener === nwListener else {
+                    connection.cancel()
+                    return
+                }
+                self.accept(connection)
             }
 
             listener = nwListener
-            nwListener.start(queue: queue)
+            nwListener.start(queue: stateQueue)
         } catch {
             if allowFallback, port != nil {
-                startListenerLocked(port: nil, bonjourName: bonjourName, allowFallback: false, completion: completion)
+                startListenerLocked(port: nil, allowFallback: false, completion: completion)
             } else {
                 completion(.failure(error))
             }
@@ -432,15 +473,15 @@ final class TransferHTTPServer {
     }
 
     private func accept(_ connection: NWConnection) {
-        let session = HTTPConnectionSession(connection: connection, queue: queue, delegate: delegate) { [weak self] id in
-            self?.stateQueue.async {
+        // 不同连接并发工作，同一连接的文件读写、网络回调与清理严格串行。
+        let streamQueue = DispatchQueue(label: "com.tiwei.puar.transfer.stream", target: queue)
+        let session = HTTPConnectionSession(connection: connection, queue: streamQueue, delegate: delegate) { [weak self] id in
+            self?.stateQueue.async { [weak self] in
                 self?.connections.removeValue(forKey: id)
             }
         }
-        stateQueue.async { [weak self] in
-            self?.connections[session.identifier] = session
-        }
-        session.start()
+        connections[session.identifier] = session
+        streamQueue.async { session.start() }
     }
 }
 
@@ -457,9 +498,11 @@ private final class HTTPConnectionSession {
 
     private var headerBuffer = Data()
     private var closed = false
+    private var idleTimer: DispatchSourceTimer?
 
     // 流式上传状态字段。
     private var activeTransferId: UUID?
+    private var uploadKey: TransferUploadKey?
     private var uploadTempURL: URL?
     private var uploadFileHandle: FileHandle?
     private var uploadFinalDirectory: URL?
@@ -471,6 +514,7 @@ private final class HTTPConnectionSession {
     private var uploadLastProgressReport: Date = .distantPast
 
     // 流式下载（电脑发往手机）状态字段。
+    private let downloadAttempt = UUID()
     private var downloadItemId: UUID?
     private var downloadFileHandle: FileHandle?
     private var downloadSentBytes: Int64 = 0
@@ -487,6 +531,11 @@ private final class HTTPConnectionSession {
     }
 
     func start() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.cleanupAndClose(errorReason: "连接超时，请重新发送") }
+        idleTimer = timer
+        resetIdleTimer()
+        timer.resume()
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .failed, .cancelled:
@@ -499,10 +548,14 @@ private final class HTTPConnectionSession {
         receiveHeaderChunk()
     }
 
+    private func resetIdleTimer() {
+        // 限制没有任何进展的连接，不限制大文件总传输时长。
+        idleTimer?.schedule(deadline: .now() + .seconds(60))
+    }
+
     func cancel() {
-        queue.async { [weak self] in
-            self?.cleanupAndClose(errorReason: "服务已停止")
-        }
+        // 关闭监听时连接字典会先清空，清理完成前必须持有本会话。
+        queue.async { self.cleanupAndClose(errorReason: "服务已停止") }
     }
 
     private func receiveHeaderChunk() {
@@ -575,6 +628,15 @@ private final class HTTPConnectionSession {
             handleInfo()
         case ("GET", "/api/ping"):
             handlePing(headers: headers)
+        case ("POST", "/api/device/name"):
+            let length = Int(headers["content-length"] ?? "") ?? initialBody.count
+            guard (0...4096).contains(length) else {
+                sendJSON(status: 413, body: ["ok": false, "error": "设备名称过长"])
+                return
+            }
+            readFixedBody(initial: initialBody, expectedLength: length) { [weak self] bodyData in
+                self?.handleDeviceName(headers: headers, bodyData: bodyData)
+            }
         case ("GET", "/api/outbox"):
             handleOutboxList(headers: headers)
         case ("GET", "/api/outbox/download"):
@@ -606,6 +668,8 @@ private final class HTTPConnectionSession {
             readFixedBody(initial: initialBody, expectedLength: length) { [weak self] bodyData in
                 self?.handlePair(bodyData: bodyData)
             }
+        case ("GET", "/api/upload/receipt"):
+            beginStreamingUpload(headers: headers, initialBody: Data(), receiptOnly: true)
         case ("POST", "/api/upload"):
             beginStreamingUpload(headers: headers, initialBody: initialBody)
         default:
@@ -644,8 +708,32 @@ private final class HTTPConnectionSession {
             "deviceId": snap.deviceId,
             "deviceName": snap.deviceName,
             "clientName": device.name,
+            "canRename": true,
             "saveDirName": snap.saveDirectory.lastPathComponent
         ])
+    }
+
+    /// 已配对的网页或手机可以在保留原配对身份的同时同步本机名称。
+    private func handleDeviceName(headers: [String: String], bodyData: Data) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        guard let payload = try? JSONDecoder().decode([String: String].self, from: bodyData),
+              let name = payload["clientName"], !TransferTrustedDevice.cleanName(name).isEmpty else {
+            sendJSON(status: 400, body: ["ok": false, "error": "请输入本机名称"])
+            return
+        }
+        let snap = delegate.serverSnapshot()
+        guard payload["deviceId"] == snap.deviceId else {
+            sendJSON(status: 409, body: ["ok": false, "error": "电脑地址已变化，请重新连接"])
+            return
+        }
+        guard let token = bearerToken(from: headers), let device = delegate.renameDevice(token: token, name: name) else {
+            sendJSON(status: 401, body: ["ok": false, "error": "配对已失效，请重新连接"])
+            return
+        }
+        sendJSON(status: 200, body: ["ok": true, "deviceId": snap.deviceId, "clientName": device.name])
     }
 
     private func handleOutboxList(headers: [String: String]) {
@@ -662,11 +750,14 @@ private final class HTTPConnectionSession {
             [
                 "id": item.id.uuidString.lowercased(),
                 "fileName": item.fileName,
-                "size": item.size
+                "size": item.size,
+                "status": item.status.rawValue,
+                "sentBytes": item.sentBytes
             ]
         }
         sendJSON(status: 200, body: [
             "ok": true,
+            "deviceId": delegate.serverSnapshot().deviceId,
             "items": pending
         ])
     }
@@ -684,24 +775,27 @@ private final class HTTPConnectionSession {
             return
         }
         guard let idString = params["id"], let itemID = UUID(uuidString: idString),
-              let target = delegate.outboxDownloadTarget(id: itemID, for: device) else {
+              let target = delegate.outboxDownloadTarget(id: itemID, for: device, attempt: downloadAttempt) else {
             sendJSON(status: 404, body: ["ok": false, "error": "待发送文件不存在或已取消"])
             return
         }
-        guard FileManager.default.fileExists(atPath: target.filePath),
+        guard let values = try? target.fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize, Int64(size) == target.size,
               let handle = try? FileHandle(forReadingFrom: target.fileURL) else {
-            sendJSON(status: 404, body: ["ok": false, "error": "电脑端原文件已无法读取"])
+            let message = "原文件已更改或无法读取，请在电脑上重试。"
+            delegate.outgoingInterrupted(id: target.id, attempt: downloadAttempt, fileError: message)
+            sendJSON(status: 404, body: ["ok": false, "error": message])
             return
         }
 
-        let actualSize = (try? FileManager.default.attributesOfItem(atPath: target.filePath)[.size] as? NSNumber)?.int64Value ?? target.size
         downloadItemId = target.id
         downloadFileHandle = handle
         downloadSentBytes = 0
-        downloadTotalBytes = max(0, actualSize)
+        downloadTotalBytes = target.size
         downloadLastReport = .distantPast
 
-        let encodedName = target.fileName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target.fileName
+        let safeHeaderCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let encodedName = target.fileName.addingPercentEncoding(withAllowedCharacters: safeHeaderCharacters) ?? "file"
         let asciiFallback = target.fileName.unicodeScalars.map { scalar -> Character in
             (scalar.value >= 32 && scalar.value < 127 && scalar != "\"" && scalar != "\\") ? Character(scalar) : "_"
         }
@@ -726,13 +820,20 @@ private final class HTTPConnectionSession {
     }
 
     private func streamNextDownloadChunk() {
-        guard !closed, let handle = downloadFileHandle else { return }
+        guard !closed, let handle = downloadFileHandle, let id = downloadItemId else { return }
+        guard delegate?.isSending(id: id, attempt: downloadAttempt) == true else {
+            cleanupAndClose(errorReason: nil)
+            return
+        }
+        let remaining = downloadTotalBytes - downloadSentBytes
+        if remaining == 0 {
+            finishDownload(id)
+            return
+        }
         do {
-            let chunk = try handle.read(upToCount: Self.readChunkSize) ?? Data()
-            if chunk.isEmpty {
-                if let id = downloadItemId {
-                    delegate?.outgoingDidProgress(id: id, sentBytes: downloadTotalBytes)
-                }
+            let count = Int(min(Int64(Self.readChunkSize), remaining))
+            guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else {
+                delegate?.outgoingInterrupted(id: id, attempt: downloadAttempt, fileError: "原文件已更改，请重试。")
                 cleanupAndClose(errorReason: nil)
                 return
             }
@@ -744,18 +845,28 @@ private final class HTTPConnectionSession {
                     return
                 }
                 self.downloadSentBytes += chunkLength
+                if self.downloadSentBytes == self.downloadTotalBytes {
+                    self.finishDownload(id)
+                    return
+                }
                 let now = Date()
-                if now.timeIntervalSince(self.downloadLastReport) >= 0.12 || self.downloadSentBytes >= self.downloadTotalBytes {
+                if now.timeIntervalSince(self.downloadLastReport) >= 0.12 {
                     self.downloadLastReport = now
-                    if let id = self.downloadItemId {
-                        self.delegate?.outgoingDidProgress(id: id, sentBytes: self.downloadSentBytes)
-                    }
+                    self.resetIdleTimer()
+                    self.delegate?.outgoingDidProgress(id: id, attempt: self.downloadAttempt, sentBytes: self.downloadSentBytes)
                 }
                 self.streamNextDownloadChunk()
             })
         } catch {
+            delegate?.outgoingInterrupted(id: id, attempt: downloadAttempt, fileError: "无法读取原文件，请重试。")
             cleanupAndClose(errorReason: nil)
         }
+    }
+
+    private func finishDownload(_ id: UUID) {
+        delegate?.outgoingDidProgress(id: id, attempt: downloadAttempt, sentBytes: downloadSentBytes)
+        downloadItemId = nil
+        cleanupAndClose(errorReason: nil)
     }
 
     private func handleOutboxAck(headers: [String: String], bodyData: Data) {
@@ -794,8 +905,15 @@ private final class HTTPConnectionSession {
             sendJSON(status: 400, body: ["ok": false, "error": "发送文字不能为空"])
             return
         }
-        delegate.didReceiveSharedText(text, from: device)
-        sendJSON(status: 200, body: ["ok": true])
+        delegate.didReceiveSharedText(text, from: device) { [weak self] copied in
+            self?.queue.async { [weak self] in
+                if copied {
+                    self?.sendJSON(status: 200, body: ["ok": true])
+                } else {
+                    self?.sendJSON(status: 500, body: ["ok": false, "error": "无法写入电脑剪贴板，请重试"])
+                }
+            }
+        }
     }
 
     private func parseQueryParams(_ query: String) -> [String: String] {
@@ -825,6 +943,7 @@ private final class HTTPConnectionSession {
             sendJSON(status: 200, body: [
                 "ok": true,
                 "token": trusted.token,
+                "clientName": trusted.name,
                 "deviceId": snap.deviceId,
                 "deviceName": snap.deviceName,
                 "saveDirName": snap.saveDirectory.lastPathComponent
@@ -863,7 +982,7 @@ private final class HTTPConnectionSession {
         readNext()
     }
 
-    private func beginStreamingUpload(headers: [String: String], initialBody: Data) {
+    private func beginStreamingUpload(headers: [String: String], initialBody: Data, receiptOnly: Bool = false) {
         guard let delegate else {
             sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
             return
@@ -873,54 +992,73 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备，请先配对"])
             return
         }
-        guard let lengthString = headers["content-length"], let expectedBytes = Int64(lengthString), expectedBytes >= 0 else {
-            sendJSON(status: 411, body: ["ok": false, "error": "缺少有效的 Content-Length 请求头"])
+        guard let length = headers[receiptOnly ? "x-file-size" : "content-length"],
+              let expectedBytes = Int64(length), expectedBytes >= 0 else {
+            sendJSON(status: 411, body: ["ok": false, "error": "缺少有效的文件长度"])
             return
         }
-
-        let snap = delegate.serverSnapshot()
-        let directory = snap.saveDirectory
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            sendJSON(status: 500, body: ["ok": false, "error": "无法创建保存目录：\(error.localizedDescription)"])
-            return
-        }
-
         let rawFileName = headers["x-file-name"] ?? "file"
         let safeDisplayName = TransferFilenameResolver.sanitize(rawFileName)
-        let senderHeader = headers["x-device-name"]?.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let senderName = (senderHeader?.isEmpty == false ? senderHeader! : trustedDevice.name)
-
-        let transferId = UUID()
-        let tempURL = directory.appendingPathComponent(".puardrop.\(transferId.uuidString).part", isDirectory: false)
-        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil),
-              let handle = try? FileHandle(forWritingTo: tempURL) else {
-            sendJSON(status: 500, body: ["ok": false, "error": "无法写入目标下载目录，请检查文件夹权限"])
+        if let value = headers["x-upload-id"], let requestID = UUID(uuidString: value) {
+            uploadKey = TransferUploadKey(deviceID: trustedDevice.id, requestID: requestID, fileName: safeDisplayName)
+        } else if receiptOnly || headers["x-upload-id"] != nil {
+            sendJSON(status: 400, body: ["ok": false, "error": "上传编号无效，请重新选择文件"])
             return
+        }
+        let senderHeader = headers["x-device-name"]?.removingPercentEncoding?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let senderName = senderHeader.flatMap { $0.isEmpty ? nil : String($0.prefix(48)) } ?? trustedDevice.name
+        let transferId = UUID()
+        uploadStartTime = Date()
+        let active = ActiveTransfer(id: transferId, fileName: safeDisplayName, senderName: senderName,
+                                    totalBytes: expectedBytes, receivedBytes: 0, startedAt: uploadStartTime, bytesPerSecond: 0)
+        let decision = delegate.uploadDecision(for: trustedDevice, key: uploadKey, bytes: expectedBytes,
+                                               start: receiptOnly ? nil : active) { [weak self] in
+            self?.queue.async { [weak self] in self?.cleanupAndClose(errorReason: "已移除设备信任") }
+        }
+        switch decision {
+        case .revoked:
+            sendJSON(status: 401, body: ["ok": false, "error": "已移除设备信任"])
+            return
+        case .inProgress:
+            sendJSON(status: 409, body: ["ok": false, "error": "电脑仍在接收此文件，请稍后重试"])
+            return
+        case .changed:
+            sendJSON(status: 409, body: ["ok": false, "error": "文件已变化，请重新选择"])
+            return
+        case .saved(let record):
+            sendUploadReceipt(record)
+            return
+        case .available:
+            if receiptOnly {
+                sendJSON(status: 200, body: ["ok": true, "received": false])
+                return
+            }
         }
 
         activeTransferId = transferId
+        let directory = delegate.serverSnapshot().saveDirectory
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            let reason = "无法创建保存目录：\(error.localizedDescription)"
+            sendJSON(status: 500, body: ["ok": false, "error": reason], failureReason: reason)
+            return
+        }
+
+        let tempURL = directory.appendingPathComponent(".puardrop.\(transferId.uuidString).part", isDirectory: false)
+        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: tempURL) else {
+            try? FileManager.default.removeItem(at: tempURL)
+            let reason = "无法写入目标下载目录，请检查文件夹权限"
+            sendJSON(status: 500, body: ["ok": false, "error": reason], failureReason: reason)
+            return
+        }
         uploadTempURL = tempURL
         uploadFileHandle = handle
         uploadFinalDirectory = directory
         uploadRawFileName = rawFileName
         uploadSenderName = senderName
         uploadExpectedBytes = expectedBytes
-        uploadReceivedBytes = 0
-        uploadStartTime = Date()
-        uploadLastProgressReport = .distantPast
-
-        let active = ActiveTransfer(
-            id: transferId,
-            fileName: safeDisplayName,
-            senderName: senderName,
-            totalBytes: expectedBytes,
-            receivedBytes: 0,
-            startedAt: uploadStartTime,
-            bytesPerSecond: 0
-        )
-        delegate.transferDidStart(active)
 
         // 若客户端声明了 Expect: 100-continue，先响应 100 Continue 让客户端继续发送文件体。
         if headers["expect"]?.lowercased().contains("100-continue") == true {
@@ -949,7 +1087,7 @@ private final class HTTPConnectionSession {
         connection.receive(minimumIncompleteLength: 1, maximumLength: maxRead) { [weak self] data, _, isComplete, error in
             guard let self, !self.closed else { return }
             if let error {
-                self.cleanupAndClose(errorReason: "接收中断：\(error.localizedDescription)")
+                self.cleanupAndClose(errorReason: error.localizedDescription)
                 return
             }
             if let data, !data.isEmpty {
@@ -966,7 +1104,11 @@ private final class HTTPConnectionSession {
     }
 
     private func appendUploadBytes(_ chunk: Data) -> Bool {
-        guard let handle = uploadFileHandle else { return false }
+        guard let handle = uploadFileHandle, let id = activeTransferId,
+              delegate?.isReceiving(id) == true else {
+            cleanupAndClose(errorReason: "已移除设备信任")
+            return false
+        }
         let remaining = uploadExpectedBytes - uploadReceivedBytes
         let slice = Int64(chunk.count) > remaining ? chunk.prefix(Int(remaining)) : chunk
         do {
@@ -975,16 +1117,15 @@ private final class HTTPConnectionSession {
             let now = Date()
             if now.timeIntervalSince(uploadLastProgressReport) >= 0.12 || uploadReceivedBytes >= uploadExpectedBytes {
                 uploadLastProgressReport = now
+                resetIdleTimer()
                 let elapsed = max(0.05, now.timeIntervalSince(uploadStartTime))
                 let speed = Double(uploadReceivedBytes) / elapsed
-                if let id = activeTransferId {
-                    delegate?.transferDidProgress(id: id, receivedBytes: uploadReceivedBytes, bytesPerSecond: speed)
-                }
+                delegate?.transferDidProgress(id: id, receivedBytes: uploadReceivedBytes, bytesPerSecond: speed)
             }
             return true
         } catch {
-            sendJSON(status: 500, body: ["ok": false, "error": "写入磁盘失败：\(error.localizedDescription)"])
-            cleanupAndClose(errorReason: "写入磁盘失败：\(error.localizedDescription)")
+            let reason = "写入磁盘失败：\(error.localizedDescription)"
+            sendJSON(status: 500, body: ["ok": false, "error": reason], failureReason: reason)
             return false
         }
     }
@@ -1001,8 +1142,11 @@ private final class HTTPConnectionSession {
             try uploadFileHandle?.close()
             uploadFileHandle = nil
 
-            let finalURL = TransferFilenameResolver.uniqueURL(in: directory, rawFileName: uploadRawFileName)
-            try FileManager.default.moveItem(at: tempURL, to: finalURL)
+            guard delegate?.isReceiving(transferId) == true else {
+                cleanupAndClose(errorReason: "已移除设备信任")
+                return
+            }
+            let finalURL = try TransferFilenameResolver.commit(tempURL, in: directory, rawFileName: uploadRawFileName)
             uploadTempURL = nil
             activeTransferId = nil
 
@@ -1011,18 +1155,20 @@ private final class HTTPConnectionSession {
                 savedPath: finalURL.path,
                 size: uploadReceivedBytes,
                 senderName: uploadSenderName,
-                receivedAt: Date()
+                uploadKey: uploadKey
             )
             delegate?.transferDidFinish(id: transferId, record: record)
-            sendJSON(status: 200, body: [
-                "ok": true,
-                "savedName": finalURL.lastPathComponent,
-                "bytes": uploadReceivedBytes
-            ])
+            sendUploadReceipt(record)
         } catch {
-            sendJSON(status: 500, body: ["ok": false, "error": "保存文件失败：\(error.localizedDescription)"])
-            cleanupAndClose(errorReason: "保存文件失败：\(error.localizedDescription)")
+            let reason = "保存文件失败：\(error.localizedDescription)"
+            sendJSON(status: 500, body: ["ok": false, "error": reason], failureReason: reason)
         }
+    }
+
+    private func sendUploadReceipt(_ record: TransferRecord) {
+        sendJSON(status: 200, body: [
+            "ok": true, "received": true, "savedName": record.fileName, "bytes": record.size
+        ])
     }
 
     private func bearerToken(from headers: [String: String]) -> String? {
@@ -1033,7 +1179,7 @@ private final class HTTPConnectionSession {
         return token.isEmpty ? nil : token
     }
 
-    private func sendJSON(status: Int, body: [String: Any]) {
+    private func sendJSON(status: Int, body: [String: Any], failureReason: String? = nil) {
         guard !closed else { return }
         let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data("{}".utf8)
         let reason: String
@@ -1042,6 +1188,7 @@ private final class HTTPConnectionSession {
         case 400: reason = "Bad Request"
         case 401: reason = "Unauthorized"
         case 404: reason = "Not Found"
+        case 409: reason = "Conflict"
         case 411: reason = "Length Required"
         case 413: reason = "Payload Too Large"
         case 431: reason = "Request Header Fields Too Large"
@@ -1052,7 +1199,7 @@ private final class HTTPConnectionSession {
         var payload = Data(header.utf8)
         payload.append(data)
         connection.send(content: payload, completion: .contentProcessed { [weak self] _ in
-            self?.cleanupAndClose(errorReason: nil)
+            self?.cleanupAndClose(errorReason: failureReason)
         })
     }
 
@@ -1069,11 +1216,16 @@ private final class HTTPConnectionSession {
     private func cleanupAndClose(errorReason: String?) {
         guard !closed else { return }
         closed = true
+        idleTimer?.cancel()
+        idleTimer = nil
         try? uploadFileHandle?.close()
         uploadFileHandle = nil
         try? downloadFileHandle?.close()
         downloadFileHandle = nil
-        downloadItemId = nil
+        if let id = downloadItemId {
+            delegate?.outgoingInterrupted(id: id, attempt: downloadAttempt, fileError: nil)
+            downloadItemId = nil
+        }
         if let tempURL = uploadTempURL {
             try? FileManager.default.removeItem(at: tempURL)
             uploadTempURL = nil

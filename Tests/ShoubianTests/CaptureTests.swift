@@ -4,6 +4,25 @@ import Translation
 @testable import Shoubian
 
 final class CaptureTests: XCTestCase {
+    func testOnlyTrulyUniformSelectionsSkipRecognition() throws {
+        let width = 201, height = 80, stride = 832
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        for y in 0..<height {
+            memset(bytes + y * stride, 255, width * 4)
+            bytes[y * stride + width * 4] = UInt8(y)
+        }
+        XCTAssertTrue(CaptureOCR.isSolidBitmap(try XCTUnwrap(context.makeImage())))
+        // 首行、中间及末尾任一像素只有一个通道差一级，也必须保留文字识别。
+        for offset in [0, 4, stride * 37 + 19 * 4, stride * (height - 1) + (width - 1) * 4] {
+            bytes[offset] = 254
+            XCTAssertFalse(CaptureOCR.isSolidBitmap(try XCTUnwrap(context.makeImage())))
+            bytes[offset] = 255
+        }
+    }
+
     func testReverseDragAndRetinaCropOnOffsetDisplays() throws {
         let displays = [
             CGRect(x: -1512, y: 90, width: 1512, height: 982),
@@ -161,6 +180,23 @@ final class CaptureTests: XCTestCase {
         XCTAssertFalse(editor.valid); editor.run(); XCTAssertEqual(editor.model.phase,.idle)
         await Task.yield()
         XCTAssertEqual(editor.model.phase, .idle)
+    }
+
+    @MainActor
+    func testColdRecognitionCompletesThroughTranslationModel() async throws {
+        let model = TranslationModel()
+        defer { model.stop() }
+        var words = ""
+        model.recognize(try Self.fixtureImage()) { blocks, _ in
+            words = blocks.map(\.text).joined(separator: " ").uppercased()
+        }
+        let end = ContinuousClock.now + .seconds(65)
+        while model.phase == .recognizing && ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertTrue(words.contains("GREEN") && words.contains("GARDEN"), words)
+        XCTAssertTrue(words.replacingOccurrences(of: " ", with: "").contains("屏幕录制"), words)
     }
 
     @MainActor

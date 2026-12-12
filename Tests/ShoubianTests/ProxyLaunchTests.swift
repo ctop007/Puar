@@ -3,6 +3,41 @@ import XCTest
 @testable import Shoubian
 
 final class ProxyLaunchTests: XCTestCase {
+    @MainActor func testPreparingToQuitRestoresOnceAndPreservesPreferenceIfUpdaterCannotLaunch() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let core = env["SHOUBIAN_TEST_MIHOMO"], let app = env["SHOUBIAN_TEST_APP"] else {
+            throw XCTSkip("需要独立测试包的核心和看护可执行文件。")
+        }
+        let domain = "puar.tests.restore." + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(domain)
+        defer { prefs.removePersistentDomain(forName: domain); try? FileManager.default.removeItem(at: root) }
+        prefs.set(core, forKey: "relay.core")
+        prefs.set(RelayRoute.direct.rawValue, forKey: "relay.route")
+        prefs.set(RelayAccess.system.rawValue, forKey: "relay.access")
+        prefs.set(try relayLoopbackPort(), forKey: "relay.port")
+        var pending = false, restores = 0
+        let fake = RelaySystemSettings(pending: { pending }, enable: { _ in pending = true },
+            restore: { _ in restores += 1; pending = false }, checkOwnership: { XCTAssertTrue(pending) },
+            keepExternal: { XCTFail("测试不应修改真实系统设置") })
+        let model = ProxyController(defaults: prefs, sessionsRoot: root, watchExecutable: URL(fileURLWithPath: app),
+                                    systemSettings: fake, readLibrary: { RelayLibrary() }, saveLibrary: { _ in })
+        defer { model.shutdown() }
+        model.start()
+        for _ in 0..<160 where model.starting { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.active, model.status)
+        XCTAssertTrue(pending)
+        XCTAssertTrue(model.prepareForExit())
+        XCTAssertFalse(model.active)
+        XCTAssertFalse(pending)
+        XCTAssertFalse(model.needsRecovery)
+        XCTAssertTrue(model.status.contains("系统代理已恢复"))
+        XCTAssertEqual(model.access, .system)
+        XCTAssertTrue(ProxyController.savedResumeOnLaunch(defaults: prefs))
+        XCTAssertTrue(model.prepareForExit())
+        XCTAssertEqual(restores, 1)
+    }
+
     @MainActor func testControllerStartsAndStopsIsolatedLocalCore() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let app = env["SHOUBIAN_TEST_APP"] else {

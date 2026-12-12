@@ -2,15 +2,15 @@ import AppKit
 import SwiftUI
 
 enum WorkspaceCommand: Hashable, Identifiable {
-    case tool(ToolAction), create(DeskItem.Kind), page(WorkspacePage), settings, settingsPage(String)
+    case tool(ToolAction), create(DeskItem.Kind), page(WorkspacePage), destination(WorkspaceDestination), settings, settingsPage(String)
     var id: Self { self }
 
     static let paletteActions: [Self] = [.tool(.capture), .tool(.regionOCR), .tool(.regionTranslation), .tool(.clipboard),
                                           .tool(.recording), .tool(.audioRecording), .settings]
     static let quickTools: [Self] = [.tool(.recording), .tool(.audioRecording), .tool(.pins),
                                       .page(.brightness), .page(.windows), .page(.proxy), .page(.transfer)]
-    private static let settingsPages = ["通用", "快捷键", "模块", "权限", "窗口管理", "剪贴板", "右键助手", "智能路由", "AI 服务", "翻译", "数据", "关于"]
-        .map(Self.settingsPage)
+    static let settingsPages = PreferencePage.allCases.map { Self.settingsPage($0.rawValue) }
+    static let destinations = WorkspaceDestination.allCases.map(Self.destination)
     private static let windowLayouts = WindowCommand.allCases.map { Self.tool(.window($0)) }
 
     enum Section: String, CaseIterable {
@@ -21,7 +21,7 @@ enum WorkspaceCommand: Hashable, Identifiable {
         switch self {
         case .tool(.window): .layouts
         case .tool, .create, .settings: .actions
-        case .page: .pages
+        case .page, .destination: .pages
         case .settingsPage: .settings
         }
     }
@@ -37,6 +37,7 @@ enum WorkspaceCommand: Hashable, Identifiable {
         case .tool(let action): action.title
         case .create(let kind): kind == .note ? "写笔记" : "新建待办"
         case .page(let page): page.rawValue
+        case .destination(let target): target.rawValue
         case .settings: "设置"
         case .settingsPage(let page): page == "关于" ? "关于 Puar" : page + "设置"
         }
@@ -47,58 +48,71 @@ enum WorkspaceCommand: Hashable, Identifiable {
         case .tool(let action): action.symbol
         case .create(let kind): kind == .note ? "square.and.pencil" : "plus.circle"
         case .page(let page): page.symbol
-        case .settings, .settingsPage: "gearshape"
+        case .destination(let target): target.symbol
+        case .settings: "gearshape"
+        case .settingsPage(let page): PreferencePage(rawValue: page)?.symbol ?? "gearshape"
         }
+    }
+
+    var paletteTitle: String {
+        if case .tool(.window) = self { return title + "快捷键" }
+        return title
     }
 
     private var searchText: String {
         switch self {
-        case .settingsPage("通用"): title + " 外观设置 主题色 颜色 跟随系统 浅色 深色 菜单栏 登录时启动"
-        case .settingsPage("AI 服务"): title + " 模型 服务商 OpenAI Anthropic"
-        case .settingsPage("智能路由"): title + " 网络代理 健康检查 故障切换 节点组"
-        case .settingsPage("右键助手"): title + " Finder 访达 拷贝路径 复制文件名 指定软件打开 常用软件 新建文件"
-        case .settingsPage("关于"): title + " 关于设置 版本"
+        case .settingsPage(let name): PreferencePage(rawValue: name)?.keywords ?? ""
+        case .destination(let target): target.keywords
+        case .settings: "偏好设置 preferences settings"
+        case .page(.home): "首页 主界面 home"
+        case .page(.proxy), .tool(.proxy): "proxy 网络代理 tun 虚拟网卡 系统代理 mihomo"
+        case .page(.windows): "窗口布局 窗口分屏 window"
+        case .page(.translation): "文字翻译 translate translation"
+        case .page(.organizer): "待办笔记 效率整理"
+        case .tool(.notes): WorkspaceDestination.notes.keywords
+        case .tool(.todo): WorkspaceDestination.todos.keywords
+        case .tool(.menu): "菜单栏 快捷面板 工具箱 搜索命令"
         case .tool(.window): "窗口管理 窗口布局 " + title + " 窗口" + title
         case .tool(.capture): title + " 截屏 屏幕快照 框选 screenshot"
         case .tool(.regionOCR): title + " OCR 识别文字 文字识别 提取文字"
         case .tool(.regionTranslation): title + " 屏幕翻译 划区翻译"
         case .tool(.selectionTranslation): title + " 选中文字 选词翻译"
-        case .tool(.clipboard): title + " 粘贴 剪切板 clipboard"
+        case .tool(.clipboard): title + " 粘贴 剪切板 clipboard paste"
         case .tool(.translate): title + " 翻译复制的文字"
-        case .tool(.recording): title + " 屏幕录制 录制屏幕"
-        case .tool(.audioRecording): title + " 录制音频"
+        case .tool(.recording): title + " 屏幕录制 录制屏幕 record video"
+        case .tool(.audioRecording): title + " 录制音频 audio"
         case .tool(.pins): title + " 钉图 贴在屏幕"
         case .create(.note): title + " 新建笔记 记笔记"
         case .create(.todo): title + " 添加待办 记待办 任务"
         case .page(.clipboard): title + " 历史记录 常用片段 剪贴板资料库"
-        case .page(.brightness), .tool(.brightness): title + " 调节亮度 屏幕亮度"
+        case .page(.brightness), .tool(.brightness): title + " 调节亮度 屏幕亮度 brightness"
         case .page(.transfer), .tool(.transfer): title + " 手机快传 传文件 局域网 扫码 视频 图片 下载目录 transfer drop"
         default: title
         }
     }
 
+    private static let index: [Self: CommandSearch.Entry] = {
+        let actions = ToolAction.allCases.map(Self.tool) + [.create(.note), .create(.todo), .settings]
+        let commands = actions + WorkspacePage.allCases.map(Self.page) + destinations + settingsPages
+        return Dictionary(uniqueKeysWithValues: commands.map { ($0, CommandSearch.Entry(title: $0.title, keywords: $0.searchText)) })
+    }()
+
+    func rank(in search: CommandSearch, shortcut: String? = nil) -> Int? {
+        guard let entry = Self.index[self] else { return nil }
+        return search.rank(entry, shortcut: shortcut)
+    }
+
     func matches(searchTerms: [Substring]) -> Bool {
-        let text = searchText
-        return searchTerms.allSatisfy { text.localizedStandardContains(String($0)) }
+        rank(in: CommandSearch(searchTerms.joined(separator: " "))) != nil
     }
 
     @MainActor static func results(for query: String, in app: AppDelegate) -> [Self] {
         let primary = paletteActions.filter { $0.isEnabled(in: app) } + WorkspacePage.allCases.map(Self.page)
-        let terms = query.split(whereSeparator: \.isWhitespace)
-        guard !terms.isEmpty else { return primary }
-        let additional: [Self] = [.tool(.selectionTranslation), .tool(.translate), .tool(.pins), .create(.todo), .create(.note)] + windowLayouts
-        let candidates = primary + additional.filter { $0.isEnabled(in: app) } + settingsPages
-        let text = terms.joined(separator: " ")
-        return candidates.filter { $0.matches(searchTerms: terms) }.sorted {
-            $0.matchRank(for: text, terms: terms) < $1.matchRank(for: text, terms: terms)
-        }
-    }
-
-    private func matchRank(for text: String, terms: [Substring]) -> Int {
-        if title.localizedStandardCompare(text) == .orderedSame { return 0 }
-        if title.localizedStandardRange(of: text)?.lowerBound == title.startIndex { return 1 }
-        if terms.allSatisfy({ title.localizedStandardContains(String($0)) }) { return 2 }
-        return 3
+        let search = CommandSearch(query)
+        guard !search.isEmpty else { return primary }
+        let additional: [Self] = [.tool(.selectionTranslation), .tool(.translate), .tool(.pins), .create(.todo), .create(.note)]
+        let candidates = primary + (additional + destinations + windowLayouts).filter { $0.isEnabled(in: app) } + settingsPages
+        return search.ranked(candidates) { $0.rank(in: search, shortcut: $0.shortcut(in: app.shortcuts)) }
     }
 
     @MainActor func shortcut(in keys: Shortcuts) -> String? {
@@ -106,7 +120,7 @@ enum WorkspaceCommand: Hashable, Identifiable {
         case .page(let page): page.shortcutLabel.isEmpty ? nil : page.shortcutLabel
         case .tool(let action): keys.workspaceShortcut(for: action)
         case .settings: "⌘,"
-        case .create, .settingsPage: nil
+        case .create, .destination, .settingsPage: nil
         }
     }
 
@@ -115,6 +129,7 @@ enum WorkspaceCommand: Hashable, Identifiable {
         case .tool(let action): app.enabled(action)
         case .create: app.enabled(.todo)
         case .page(let page): page.action.map(app.enabled) ?? true
+        case .destination(let target): target.page.action.map(app.enabled) ?? true
         case .settings, .settingsPage: true
         }
     }
@@ -128,14 +143,16 @@ enum WorkspaceCommand: Hashable, Identifiable {
             guard desk.canLeaveWorkspace(), desk.selectWorkspaceSection(section) else { return }
             desk.pendingEdit = DeskItem(kind: kind, title: "")
         case .page(let page): app.navigate(to: page)
+        case .destination(let target): target.open(in: app)
         case .settings: app.showSettings()
         case .settingsPage(let page): app.showSettings(page: page)
         case .tool(let action):
             guard app.enabled(action) else { return }
             switch action {
-            case .capture, .regionTranslation: app.captureFromWorkspace(action)
-            case .regionOCR: app.captureTextFromWorkspace()
+            case .capture, .regionTranslation, .regionOCR: app.captureFromWorkspace(action)
             case .recording, .audioRecording: app.beginRecording(audio: action == .audioRecording, fromWorkspace: true)
+            // 在工作台搜索时，前台窗口就是 Puar 本身。菜单和全局快捷键仍直接操作来源窗口。
+            case .window: app.showShortcutSettings(for: action)
             default: app.invoke(action)
             }
         }
@@ -310,7 +327,7 @@ struct WorkspaceCommandPalette: View {
             HStack(spacing: 10) {
                 Image(systemName: command.symbol).frame(width: 18)
                     .foregroundStyle(highlighted ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                Text(command.title).font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
+                Text(command.paletteTitle).font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
                 Spacer()
                 if !command.isEnabled(in: app) { HandworkBadge(text: "已关闭") }
                 if let binding = command.shortcut(in: keys) { HandworkKeycap(text: binding) }
@@ -321,7 +338,7 @@ struct WorkspaceCommandPalette: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(command.title)
+        .accessibilityLabel(command.paletteTitle)
         .accessibilityValue(command.isEnabled(in: app) ? "" : "模块已关闭")
         .accessibilityAddTraits(highlighted ? .isSelected : [])
         .onHover { inside in
@@ -339,7 +356,8 @@ struct WorkspaceCommandPalette: View {
 
     private func activationTitle(_ command: WorkspaceCommand?) -> String {
         switch command {
-        case .page, .settings, .settingsPage: "打开"
+        case .tool(.window): "设置快捷键"
+        case .page, .destination, .settings, .settingsPage: "打开"
         case .create: "新建"
         default: "执行"
         }

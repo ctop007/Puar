@@ -5,39 +5,41 @@ import SwiftUI
 struct WindowWorkspaceView: View {
     @ObservedObject var manager: WindowManager
     @ObservedObject var keys: Shortcuts
-    let openSettings: () -> Void
-    @State private var trusted = AXIsProcessTrusted()
+    let openSettings: (WindowCommand?) -> Void
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if trusted {
-                    HandworkBadge(text: "辅助功能已授权", icon: "checkmark.circle.fill", tone: .accent)
-                } else {
-                    HandworkStatusBanner(tone: .warning, icon: "accessibility",
-                                         message: "允许「Puar」使用辅助功能，即可移动和调整其他应用的窗口。",
-                                         actionTitle: "打开系统设置…", action: PermissionState.openAccessibilitySettings)
-                }
                 WindowOptions(manager: manager)
-                ForEach(windowLayoutGroups.dropLast(2), id: \.0) { title, commands in
-                    layoutGroup(title, commands)
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(windowLayoutGroups.suffix(2), id: \.0) { title, commands in
-                            layoutGroup(title, commands).frame(minWidth: rowWidth(commands.count) + 28)
+                HandworkCard(padding: 14) {
+                    VStack(spacing: 12) {
+                        HandworkSectionHeader(title: "布局快捷键") {
+                            Button("管理…") { openSettings(nil) }
+                                .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                                .accessibilityLabel("窗口管理快捷键…")
                         }
-                    }
-                    VStack(spacing: 14) {
-                        ForEach(windowLayoutGroups.suffix(2), id: \.0) { title, commands in
-                            layoutGroup(title, commands)
-                        }
+                        WindowLayoutGrid(keys: keys, mode: .shortcuts) { openSettings($0) }
                     }
                 }
-                Button("窗口管理快捷键…", action: openSettings)
-                    .buttonStyle(HandworkSecondaryButtonStyle())
             }
             .padding(.horizontal, 1).padding(.bottom, 4)
+        }
+    }
+}
+
+struct WindowOptions: View {
+    @ObservedObject var manager: WindowManager
+    @State private var runningApps: [NSRunningApplication] = []
+    @State private var trusted = AXIsProcessTrusted()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !trusted {
+                HandworkStatusBanner(tone: .warning, icon: "accessibility",
+                                     message: "允许 Puar 使用辅助功能，才能调整其他应用的窗口。",
+                                     actionTitle: "打开系统设置…", action: PermissionState.openAccessibilitySettings)
+            }
+            options
         }
         .onAppear { trusted = AXIsProcessTrusted() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -45,37 +47,7 @@ struct WindowWorkspaceView: View {
         }
     }
 
-    private func rowWidth(_ count: Int) -> CGFloat {
-        CGFloat(count) * 90 + CGFloat(count - 1) * 8
-    }
-
-    private func layoutGroup(_ title: String, _ commands: [WindowCommand]) -> some View {
-        HandworkCard(padding: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                HandworkSectionHeader(title: title)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { tiles(commands) }.frame(minWidth: rowWidth(commands.count))
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 8)], spacing: 8) { tiles(commands) }
-                }
-            }
-        }
-    }
-
-    private func tiles(_ commands: [WindowCommand]) -> some View {
-        ForEach(commands, id: \.self) { command in
-            WindowLayoutTile(command: command, chord: keys.chords[.window(command)],
-                             error: keys.errors[.window(command)], openSettings: openSettings)
-        }
-    }
-}
-
-private let windowLayoutGroups = Array(zip(["半屏", "四分屏", "三分屏", "跨显示器", "调整"], WindowCommand.groups))
-
-struct WindowOptions: View {
-    @ObservedObject var manager: WindowManager
-    @State private var runningApps: [NSRunningApplication] = []
-
-    var body: some View {
+    private var options: some View {
         HandworkCard(padding: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 PreferenceSwitch(title: "拖动以对齐窗口", enabled: $manager.dragEnabled)
@@ -101,9 +73,10 @@ struct WindowOptions: View {
                         id: \.key) { entry in
                     HStack(spacing: 8) {
                         Image(systemName: "app.dashed").accessibilityHidden(true)
-                        Text(entry.value).lineLimit(1)
+                        Text(verbatim: entry.value).lineLimit(1).truncationMode(.middle).help(entry.value)
                         Spacer()
                         Button("取消忽略") { manager.include(entry.key) }
+                            .accessibilityLabel("取消忽略“\(entry.value)”")
                             .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
                     }
                     .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
@@ -122,54 +95,150 @@ struct WindowOptions: View {
     }
 }
 
+/// 工作台配置快捷键，菜单栏直接执行。两处共用布局和按键顺序。
+struct WindowLayoutGrid: View {
+    enum Mode: Equatable {
+        case shortcuts
+        case menu(displays: Int, hasHistory: Bool)
+
+        var compact: Bool { self != .shortcuts }
+
+        func issue(for command: WindowCommand) -> WindowCommandIssue? {
+            guard case let .menu(displays, hasHistory) = self else { return nil }
+            if command.changesDisplay && displays < 2 { return .oneScreen }
+            if command == .restore && !hasHistory { return .noOriginal }
+            return nil
+        }
+    }
+
+    static let groups: [(String, [WindowCommand])] = [
+        ("半屏", WindowCommand.groups[0]), ("四分屏", WindowCommand.groups[1]), ("三分屏", WindowCommand.groups[2]),
+        ("跨屏", [.previousDisplay, .nextDisplay]), ("调整", WindowCommand.groups[4])
+    ]
+
+    @ObservedObject var keys: Shortcuts
+    let mode: Mode
+    let select: (WindowCommand) -> Void
+    @FocusState private var focused: WindowCommand?
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        VStack(spacing: mode.compact ? 7 : 10) {
+            ForEach(Self.groups, id: \.0) { title, commands in
+                let keyRow = commands.contains { keys.chords[.window($0)] != nil }
+                HStack(spacing: mode.compact ? 6 : 8) {
+                    if !mode.compact {
+                        Text(title).font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                            .frame(width: 44, alignment: .leading).accessibilityAddTraits(.isHeader)
+                    }
+                    ForEach(commands, id: \.self) { command in
+                        let disabled = mode.issue(for: command)
+                        let key = ToolAction.window(command)
+                        WindowLayoutTile(command: command, compact: mode.compact, reserveKey: keyRow,
+                                         chord: keys.chords[key], error: keys.errors[key], issue: disabled,
+                                         focused: focused == command, action: { select(command) })
+                            .disabled(disabled != nil)
+                            .focused($focused, equals: command)
+                    }
+                }
+            }
+        }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { press in
+            guard let focused, press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty else { return .ignored }
+            if press.key == .return {
+                if press.phase == .down, mode.issue(for: focused) == nil { select(focused) }
+                return .handled
+            }
+            let horizontal = (press.key == .leftArrow ? -1 : press.key == .rightArrow ? 1 : 0) * (direction == .rightToLeft ? -1 : 1)
+            let vertical = press.key == .upArrow ? -1 : press.key == .downArrow ? 1 : 0
+            if let command = Self.neighbor(of: focused, horizontal: horizontal, vertical: vertical, mode: mode) {
+                self.focused = command
+            }
+            return .handled
+        }
+    }
+
+    // 按相对横向位置在长短不同的行间移动，整行不可用时直接跳过。
+    static func neighbor(of command: WindowCommand, horizontal: Int, vertical: Int, mode: Mode) -> WindowCommand? {
+        guard let row = groups.firstIndex(where: { $0.1.contains(command) }),
+              let index = groups[row].1.firstIndex(of: command) else { return nil }
+        if horizontal != 0 {
+            let next = index + horizontal
+            guard groups[row].1.indices.contains(next) else { return nil }
+            let result = groups[row].1[next]
+            return mode.issue(for: result) == nil ? result : nil
+        }
+        guard vertical != 0 else { return nil }
+        let column = (Double(index) + 0.5) / Double(groups[row].1.count)
+        var next = row + vertical
+        while groups.indices.contains(next) {
+            let cells = groups[next].1
+            let match = Int(column * Double(cells.count))
+            let enabled = cells.indices.filter { mode.issue(for: cells[$0]) == nil }
+            if let hit = enabled.min(by: { abs($0 - match) < abs($1 - match) }) { return cells[hit] }
+            next += vertical
+        }
+        return nil
+    }
+}
+
 private struct WindowLayoutTile: View {
     let command: WindowCommand
+    let compact: Bool
+    let reserveKey: Bool
     let chord: KeyChord?
     let error: String?
-    let openSettings: () -> Void
+    let issue: WindowCommandIssue?
+    let focused: Bool
+    let action: () -> Void
     @State private var hovered = false
-    @State private var showError = false
     @Environment(\.displayScale) private var scale
 
     var body: some View {
-        let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
-        Button {
-            if error != nil { showError = true } else { openSettings() }
-        } label: {
-            VStack(spacing: 6) {
-                WindowLayoutGlyph(command: command).frame(width: 55, height: 32)
-                Text(command.title).font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(HandworkStyle.textPrimary)
-                if error != nil {
-                    HandworkBadge(text: "快捷键异常", icon: "exclamationmark.triangle.fill", tone: .warning)
-                        .frame(height: 18)
-                } else if let chord {
-                    HandworkKeycap(text: chord.display)
-                } else {
-                    Text("未设置").font(HandworkStyle.micro).foregroundStyle(HandworkStyle.textSecondary)
-                        .frame(height: 18)
+        let shape = HandworkStyle.shape(compact ? HandworkStyle.Radius.button : HandworkStyle.Radius.field)
+        let active = (hovered || focused) && issue == nil
+        let title = WorkspaceCommand.tool(.window(command)).title
+        Button(action: action) {
+            VStack(spacing: compact ? 3 : 5) {
+                WindowLayoutGlyph(command: command).frame(width: compact ? 30 : 40, height: compact ? 18 : 24)
+                Text(command.title).font(.system(size: compact ? 11.5 : 12, weight: .medium))
+                    .lineLimit(1).monospacedDigit().foregroundStyle(active ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
+                if reserveKey {
+                    Group {
+                        if let chord, error == nil {
+                            ViewThatFits(in: .horizontal) {
+                                HandworkKeycap(text: chord.display)
+                                Text(verbatim: chord.display).font(HandworkStyle.micro).foregroundStyle(HandworkStyle.textSecondary)
+                                    .lineLimit(1).minimumScaleFactor(0.78).padding(.horizontal, 3)
+                                    .background(HandworkStyle.textSecondary.opacity(0.065), in: HandworkStyle.shape(4))
+                            }
+                        } else { Color.clear }
+                    }.frame(height: 16)
                 }
             }
-            .frame(maxWidth: .infinity).padding(.vertical, 9)
-            .background(hovered ? HandworkStyle.softAccent : HandworkStyle.surfaceElevated, in: shape)
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .padding(.vertical, compact ? 6 : 7)
+            .background(active ? HandworkStyle.softAccent : HandworkStyle.surfaceElevated, in: shape)
             .overlay {
-                shape.strokeBorder(hovered ? HandworkStyle.accent : HandworkStyle.stroke,
-                                   lineWidth: HandworkStyle.hairline(scale))
+                shape.strokeBorder(active ? HandworkStyle.accent : HandworkStyle.stroke, lineWidth: focused ? 1.5 : HandworkStyle.hairline(scale))
+            }
+            .overlay(alignment: .topTrailing) {
+                if error != nil {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(HandworkStyle.warningInk)
+                        .font(HandworkStyle.micro).padding(4)
+                } else if active && !compact {
+                    Image(systemName: chord == nil ? "plus" : "pencil").foregroundStyle(HandworkStyle.inkAccent)
+                        .font(HandworkStyle.micro).padding(5)
+                }
             }
             .contentShape(shape)
         }
         .buttonStyle(.plain).onHover { hovered = $0 }
-        .help(error ?? "设置「\(command.title)」的快捷键")
+        .focusEffectDisabled()
+        .help(issue?.rawValue ?? error ?? (compact ? title : "设置「\(title)」的快捷键"))
         .accessibilityLabel(command.title)
-        .accessibilityValue(error ?? chord?.display ?? "未设置快捷键")
-        .popover(isPresented: $showError) {
-            if let error {
-                HandworkStatusBanner(tone: .warning, message: error, actionTitle: "快捷键设置") {
-                    showError = false
-                    openSettings()
-                }.padding(8).frame(width: 300)
-            }
-        }
+        .accessibilityValue(issue?.rawValue ?? error ?? chord?.display ?? (compact ? "" : "未设置快捷键"))
+        .accessibilityHint(compact ? title : "设置「\(title)」的快捷键")
     }
 }
 
@@ -177,37 +246,53 @@ struct WindowCommandMenu: View {
     @ObservedObject var model: MenuPanel
     @ObservedObject var manager: WindowManager
     @ObservedObject var keys: Shortcuts
+    @State private var displays = NSScreen.screens.count
 
     var body: some View {
         let app = model.prior
         let ignored = manager.ignored[app?.bundleIdentifier ?? ""] != nil
-        VStack(alignment: .leading, spacing: 3) {
-            Button(action: model.escape) {
-                Label("窗口管理", systemImage: "chevron.left")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button(action: model.escape) {
+                    Label("窗口管理", systemImage: "chevron.left")
+                }
+                .buttonStyle(.plain).accessibilityLabel(model.backLabel).fixedSize()
+                Spacer(minLength: 0)
+                if let app {
+                    Text(verbatim: app.localizedName ?? app.bundleIdentifier ?? "")
+                        .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                        .lineLimit(1).truncationMode(.middle).help(app.localizedName ?? "")
+                }
             }
-            .buttonStyle(.plain).accessibilityLabel("返回工具箱").padding(.bottom, 4)
-            ForEach(WindowCommand.groups, id: \.self) { group in
-                HandworkDivider()
-                ForEach(group, id: \.self) { command in
-                    WindowCommandRow(command: command, chord: keys.chords[.window(command)],
-                                     error: keys.errors[.window(command)]) {
+            if let app, !app.isTerminated, !app.isHidden {
+                if ignored {
+                    HandworkStatusBanner(message: "已忽略此应用的窗口")
+                } else if app != .current && !AXIsProcessTrusted() {
+                    HandworkStatusBanner(tone: .warning, icon: "accessibility", message: "需要辅助功能权限",
+                                         actionTitle: "打开系统设置…") {
+                        model.close(restore: false)
+                        PermissionState.openAccessibilitySettings()
+                    }
+                } else {
+                    WindowLayoutGrid(keys: keys, mode: .menu(displays: displays, hasHistory: manager.hasHistory(in: app))) { command in
                         model.close()
                         manager.perform(command, on: app)
                     }
-                    .disabled(ignored || app == nil || (command.changesDisplay && NSScreen.screens.count < 2))
                 }
+            } else {
+                HandworkStatusBanner(message: WindowCommandIssue.noWindow.rawValue)
             }
             HandworkDivider()
             HStack(spacing: 6) {
-                if let app, let id = app.bundleIdentifier {
+                if let app, !app.isTerminated, let id = app.bundleIdentifier {
                     let name = app.localizedName ?? id
                     let title = (ignored ? "取消忽略" : "忽略") + "“" + name + "”"
                     Button {
                         if ignored { manager.include(id) } else { manager.ignore(app) }
                     } label: {
-                        Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+                        Text(ignored ? "取消忽略" : "忽略此应用").lineLimit(1)
                     }
-                    .buttonStyle(HandworkSecondaryButtonStyle()).help(title)
+                    .buttonStyle(HandworkSecondaryButtonStyle()).help(title).accessibilityLabel(title)
                 }
                 Spacer(minLength: 0)
                 Button("窗口管理设置…") {
@@ -216,40 +301,13 @@ struct WindowCommandMenu: View {
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
             }
-            .controlSize(.small).padding(.top, 5)
+            .controlSize(.small)
         }
-    }
-}
-
-private struct WindowCommandRow: View {
-    let command: WindowCommand
-    let chord: KeyChord?
-    let error: String?
-    let action: () -> Void
-    @State private var hovered = false
-    @Environment(\.isEnabled) private var enabled
-
-    var body: some View {
-        let shape = HandworkStyle.shape(HandworkStyle.Radius.button)
-        Button(action: action) {
-            HStack(spacing: 9) {
-                WindowLayoutGlyph(command: command).frame(width: 24, height: 15)
-                Text(command.title).font(.system(size: 12.5, weight: .medium))
-                Spacer(minLength: 4)
-                if let error {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(HandworkStyle.warningInk)
-                        .help(error).accessibilityLabel(error)
-                } else if let chord {
-                    HandworkKeycap(text: chord.display)
-                }
-            }
-            .foregroundStyle(hovered && enabled ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
-            .padding(.horizontal, 7).frame(height: 24)
-            .background(hovered && enabled ? HandworkStyle.softAccent : .clear, in: shape)
-            .contentShape(shape)
+        .onChange(of: ignored) { model.resizeToContent() }
+        .onChange(of: keys.chords) { model.resizeToContent() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            displays = NSScreen.screens.count
         }
-        .buttonStyle(.plain).onHover { hovered = $0 }.opacity(enabled ? 1 : 0.50)
-        .accessibilityLabel(command.title).accessibilityValue(error ?? chord?.display ?? "")
     }
 }
 

@@ -26,8 +26,15 @@ trap 'rmdir "$stage" 2>/dev/null || true' EXIT
 /usr/bin/codesign --verify --strict "$stage/Puar.app"
 backup="$destination/Puar-更新前-$(date +%Y%m%d-%H%M%S)-$$"
 lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+finder_plugin_id="com.tiwei.puar.finder"
+finder_was_enabled=0
+if /usr/bin/pluginkit -m -i "$finder_plugin_id" 2>/dev/null | /usr/bin/grep -q '^+'; then
+  finder_was_enabled=1
+fi
 if [[ -d "$previous/Contents/PlugIns/PuarFinder.appex" ]]; then
-  # 替换前先注销旧版访达扩展，避免系统 openAndSavePanelService 继续缓存旧包名 XPC 服务导致僵尸进程堆积。
+  # 替换前先停用并清理旧版访达扩展，避免 lsregister 与 pluginkit 连续触发导致访达同时挂载双扩展实例。
+  /usr/bin/pluginkit -e ignore -i "$finder_plugin_id" >/dev/null 2>&1 || true
+  /usr/bin/pkill -x PuarFinder >/dev/null 2>&1 || true
   /usr/bin/pluginkit -r "$previous/Contents/PlugIns/PuarFinder.appex" >/dev/null 2>&1 || true
   [[ -x "$lsregister" ]] && "$lsregister" -u "$previous" >/dev/null 2>&1 || true
   # 同时保留两个带相同扩展的 .app 会让访达加载错误的版本。用可直接解压的备份保存旧包。
@@ -42,13 +49,23 @@ if mv "$stage/Puar.app" "$app"; then
   elif [[ -d "$stage/previous" ]]; then
     mv "$stage/previous" "$backup.app"
   fi
-  # 重新注册新版应用与访达扩展，确保 LaunchServices 与 PlugInKit 指向最新包名。
+  # 在扩展暂停状态下完成 LaunchServices 与 PlugInKit 注册，最后一次性恢复启用，确保访达仅启动单个实例。
   [[ -x "$lsregister" ]] && "$lsregister" -f "$app" >/dev/null 2>&1 || true
   if [[ -d "$app/Contents/PlugIns/PuarFinder.appex" ]]; then
     /usr/bin/pluginkit -a "$app/Contents/PlugIns/PuarFinder.appex" >/dev/null 2>&1 || true
+    if [[ "$finder_was_enabled" -eq 1 ]]; then
+      /usr/bin/pluginkit -e use -i "$finder_plugin_id" >/dev/null 2>&1 || true
+    fi
   fi
 else
   if [[ -d "$stage/previous" ]]; then mv "$stage/previous" "$previous"; fi
+  if [[ -d "$previous/Contents/PlugIns/PuarFinder.appex" ]]; then
+    [[ -x "$lsregister" ]] && "$lsregister" -f "$previous" >/dev/null 2>&1 || true
+    /usr/bin/pluginkit -a "$previous/Contents/PlugIns/PuarFinder.appex" >/dev/null 2>&1 || true
+    if [[ "$finder_was_enabled" -eq 1 ]]; then
+      /usr/bin/pluginkit -e use -i "$finder_plugin_id" >/dev/null 2>&1 || true
+    fi
+  fi
   exit 1
 fi
 echo "$app"

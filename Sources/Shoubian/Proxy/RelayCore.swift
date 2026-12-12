@@ -231,6 +231,23 @@ struct RelayCoreConfig {
     var logLevel: AppLogLevel = .warning
     /// 仅用于未连接状态下的独立测速：不开启业务端口与 TUN，只暴露本机控制接口以快速测量节点延迟。
     var probeOnly = false
+
+    /// 保留显式指定的不解析单个 IP。若核心用 Host/SNI 替换它，原地址将无法命中 no-resolve 规则。
+    /// 普通网段仍按域名分流，两个临时地址池也必须能从缓存连接恢复目标域名。
+    private func snifferExclusions(for rules: [String]) -> [String] {
+        var addresses = ["10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+                         "192.168.0.0/16", "::1/128", "fc00::/7", "fe80::/10"]
+        var seen = Set(addresses)
+        for line in rules where line.hasPrefix("IP-CIDR") && line.hasSuffix(",no-resolve") {
+            guard let rule = try? RelayRuleText(line), rule.noResolve else { continue }
+            let cidr = rule.value
+            guard (rule.kind == .ipv4 && cidr.hasSuffix("/32")) || (rule.kind == .ipv6 && cidr.hasSuffix("/128")),
+                  !cidr.hasPrefix("198.18."), !cidr.hasPrefix("198.19."), seen.insert(cidr).inserted else { continue }
+            addresses.append(cidr)
+        }
+        return addresses
+    }
+
     func data() throws -> Data {
         // Mihomo 对所有出口共用这两项设置。以当前组首选节点所属订阅为准。
         let settings = library.networkSettings
@@ -239,11 +256,12 @@ struct RelayCoreConfig {
             p["name"] = node.coreName
             return p
         }
+        let rules = probeOnly ? ["MATCH,SHOUBIAN"] : library.effectiveRules
         var config: [String:Any] = ["mixed-port": probeOnly ? 0 : port,"bind-address":"127.0.0.1","allow-lan":false,
           "external-controller":"127.0.0.1:\(controller)","secret":token,"mode":route.coreValue,
           "log-level":(probeOnly ? AppLogLevel.error : logLevel).rawValue,"ipv6":settings.ipv6,"unified-delay":settings.unifiedDelay,"profile":["store-selected":false],
           "proxies": nodes,"proxy-groups":[["name":"SHOUBIAN","type":"select","proxies":["REJECT"] + library.nodes.map(\.coreName)]],
-          "rules":probeOnly ? ["MATCH,SHOUBIAN"] : library.effectiveRules]
+          "rules":rules]
         if tun && !probeOnly {
             // 让 Mihomo 在 macOS 随 TUN 的启停注册和移除系统解析器。
             config["tun"] = ["enable": true, "stack": "mixed", "auto-route": true, "auto-detect-interface": true,
@@ -259,16 +277,14 @@ struct RelayCoreConfig {
                              "nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
                              "proxy-server-nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "223.5.5.5"]] as [String: Any]
             // 同时对 Fake-IP 与绕过系统 DNS 的公网纯 IP 连接（如 HTTPDNS / 客户端缓存 IP）嗅探 HTTP/TLS/QUIC 域名，
-            // 确保国内软件图片与媒体请求能命中域名直连规则；仅跳过私网与回环地址。
+            // 确保国内软件图片与媒体请求能命中域名直连规则。
             config["sniffer"] = [
                 "enable": true, "parse-pure-ip": true, "force-dns-mapping": true, "override-destination": true,
                 "sniff": ["HTTP": ["ports": ["80", "8080-8880"], "override-destination": true],
                           "TLS": ["ports": ["443", "8443"]],
                           "QUIC": ["ports": ["443", "8443"]]],
                 "skip-domain": ["Mijia Cloud", "+.push.apple.com"],
-                "skip-dst-address": ["10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
-                                     "172.16.0.0/12", "192.168.0.0/16",
-                                     "::1/128", "fc00::/7", "fe80::/10"]
+                "skip-dst-address": snifferExclusions(for: rules)
             ] as [String: Any]
         }
         return try JSONSerialization.data(withJSONObject: config, options: [.withoutEscapingSlashes])

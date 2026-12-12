@@ -41,9 +41,10 @@ struct TranslationSettings: View {
             }
             PreferenceCard("翻译服务") {
                 PreferenceRow("多个服务时") {
-                    Picker("多个服务时", selection: $store.configuration.translationRouting) {
-                        ForEach(TranslationRouting.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    HandworkSegmentedPicker(
+                        options: TranslationRouting.allCases.map { .init(value: $0, title: $0.rawValue) },
+                        selection: $store.configuration.translationRouting, title: "多个服务时"
+                    ).frame(width: 168)
                 }
                 ForEach(store.configuration.providers) { provider in
                     PreferenceRule()
@@ -55,10 +56,16 @@ struct TranslationSettings: View {
                     }))
                 }
                 PreferenceRule()
-                Button {
-                    if let manageServices { manageServices() } else { servicesOpen = true }
-                } label: { Label("管理 AI 服务", systemImage: "slider.horizontal.3") }
-                    .buttonStyle(HandworkSecondaryButtonStyle()).padding(10)
+                HStack(spacing: 10) {
+                    Button {
+                        if let manageServices { manageServices() } else { servicesOpen = true }
+                    } label: { Label("管理 AI 服务", systemImage: "slider.horizontal.3") }
+                        .buttonStyle(HandworkSecondaryButtonStyle())
+                    if store.configuration.translationQueue.isEmpty {
+                        Text(store.configuration.providers.isEmpty ? "请先添加服务" : "请至少启用一个服务")
+                            .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.warningInk)
+                    }
+                }.padding(10)
             }
         }.tint(HandworkStyle.accent)
     }

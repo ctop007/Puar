@@ -4,9 +4,15 @@ import FinderMenuKit
 
 @objc(PuarFinderSync)
 final class PuarFinderSync: FIFinderSync {
-    private var actions = [Int: FinderMenuAction]()
+    private struct BoundMenuAction {
+        let action: FinderMenuAction
+        let selection: FinderSelection
+    }
+
+    private var actions = [Int: BoundMenuAction]()
+    private var actionOrder = [Int]()
     private var nextTag = 1
-    private var selection: FinderSelection?
+    private static let maxRetainedActions = 256
 
     override init() {
         super.init()
@@ -31,18 +37,19 @@ final class PuarFinderSync: FIFinderSync {
         let items = menuKind == .contextualMenuForItems ? finder.selectedItemURLs() ?? [] : []
         let selection = FinderSelection(items: items, target: finder.targetedURL(), isContainer: container)
         guard let selection else { return nil }
+        // 若访达异常同时挂载了多个本扩展进程，仅允许首个实例响应本次右键菜单，防止菜单整组重复出现。
+        let signature = selection.menuSignature(menuKind: Int(menuKind.rawValue))
+        if let store = try? FinderStore.shared(), !store.claimMenuPresentation(signature: signature) {
+            return nil
+        }
         var menu: NSMenu?
         onMain {
-            self.selection = selection
-            self.actions.removeAll(keepingCapacity: true)
             do {
                 let prefs = try FinderStore.shared().preferences()
                 menu = FinderMenu.make(for: selection, preferences: prefs) { title, action in
                     let item = NSMenuItem(title: title, action: #selector(self.performMenuAction(_:)), keyEquivalent: "")
                     item.target = self
-                    item.tag = self.nextTag
-                    self.actions[item.tag] = action
-                    self.nextTag += 1
+                    item.tag = self.registerAction(BoundMenuAction(action: action, selection: selection))
                     return item
                 }
             } catch {
@@ -52,6 +59,22 @@ final class PuarFinderSync: FIFinderSync {
             }
         }
         return menu
+    }
+
+    /// 为每个菜单项独立绑定其生成时的选区快照，避免访达交叉请求其他菜单类型时覆盖多选状态。
+    @MainActor private func registerAction(_ binding: BoundMenuAction) -> Int {
+        let tag = nextTag
+        nextTag += 1
+        actions[tag] = binding
+        actionOrder.append(tag)
+        if actionOrder.count > Self.maxRetainedActions {
+            let overflow = actionOrder.count - Self.maxRetainedActions
+            for expired in actionOrder.prefix(overflow) {
+                actions.removeValue(forKey: expired)
+            }
+            actionOrder.removeFirst(overflow)
+        }
+        return tag
     }
 
     // 访达可以在 XPC 工作队列请求菜单。选区在回调中快照，AppKit 菜单和对应操作统一在主线程处理。
@@ -69,17 +92,20 @@ final class PuarFinderSync: FIFinderSync {
     }
 
     @objc private func performMenuAction(_ sender: NSMenuItem) {
-        onMain { self.perform(sender.tag) }
+        // 访达仅在菜单回调同步期间保证 selectedItemURLs() 有效，因此在切主线程前立即快照。
+        let liveItems = FIFinderSyncController.default().selectedItemURLs() ?? []
+        onMain { self.perform(sender.tag, liveItems: liveItems) }
     }
 
-    @MainActor private func perform(_ tag: Int) {
-        guard let action = actions[tag], let selection else { return }
+    @MainActor private func perform(_ tag: Int, liveItems: [URL]) {
+        guard let binding = actions[tag] else { return }
+        let selection = binding.selection.resolved(liveItems: liveItems)
         do {
-            switch action {
+            switch binding.action {
             case .copyPaths, .copyNames:
                 let board = NSPasteboard.general
                 board.clearContents()
-                guard board.setString(selection.copiedText(paths: action == .copyPaths), forType: .string) else {
+                guard board.setString(selection.copiedText(paths: binding.action == .copyPaths), forType: .string) else {
                     throw CocoaError(.fileWriteUnknown)
                 }
             case .perform(let command):

@@ -1,5 +1,6 @@
 package com.tiwei.puarDrop
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,89 +8,99 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 
 /**
- * 局域网快传前台保活服务：应用切入后台时维持通知栏常驻与 Wi-Fi/CPU 轻量唤醒锁，确保双向文件收发不断流。
+ * 仅在传输队列工作时保留前台服务。服务与 Flutter 通道回调都在主线程执行。
  */
 class TransferForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "puar_drop_transfer_channel"
         const val NOTIFICATION_ID = 52310
 
-        const val ACTION_START = "com.tiwei.puarDrop.action.START_FOREGROUND"
-        const val ACTION_UPDATE = "com.tiwei.puarDrop.action.UPDATE_FOREGROUND"
         const val ACTION_STOP = "com.tiwei.puarDrop.action.STOP_FOREGROUND"
 
-        const val EXTRA_TITLE = "title"
-        const val EXTRA_CONTENT = "content"
-        const val EXTRA_PROGRESS = "progress"
-        const val EXTRA_MAX = "max"
+        private var active: TransferForegroundService? = null
+        private val waiting = mutableListOf<(Boolean) -> Unit>()
+        val isRunning: Boolean get() = active != null
+        var onInterrupted: ((String) -> Unit)? = null
 
-        @Volatile
-        var isRunning: Boolean = false
-            private set
+        fun canNotify(context: Context): Boolean {
+            val manager = NotificationManagerCompat.from(context)
+            if (!manager.areNotificationsEnabled()) return false
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                manager.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
 
-        fun startOrUpdate(
-            context: Context,
-            title: String,
-            content: String,
-            progress: Int = -1,
-            max: Int = 100
-        ) {
-            val intent = Intent(context, TransferForegroundService::class.java).apply {
-                action = if (isRunning) ACTION_UPDATE else ACTION_START
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_CONTENT, content)
-                putExtra(EXTRA_PROGRESS, progress)
-                putExtra(EXTRA_MAX, max)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+        fun start(context: Context, result: (Boolean) -> Unit) {
+            if (isRunning) return result(true)
+            waiting.add(result)
+            if (waiting.size > 1) return
+            val intent = Intent(context, TransferForegroundService::class.java)
+            try {
+                val component = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                if (component == null) completeStart(false)
+            } catch (_: RuntimeException) {
+                // 例如应用已退到后台，系统拒绝新建服务。前台传输仍可继续。
+                completeStart(false)
             }
         }
 
-        fun stop(context: Context) {
-            if (!isRunning) return
-            val intent = Intent(context, TransferForegroundService::class.java).apply {
-                action = ACTION_STOP
+        private fun completeStart(started: Boolean) {
+            val callbacks = waiting.toList()
+            waiting.clear()
+            callbacks.forEach { it(started) }
+        }
+
+        fun update(incoming: Boolean, progress: Int, speed: String) {
+            // 直接更新现有通知。迟到的进度绝不能重新启动用户已关闭的服务。
+            val service = active ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                service.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return
             }
-            context.startService(intent)
+            if (!canNotify(service)) return
+            val percent = progress.coerceIn(0, 100)
+            val title = if (incoming) "正在接收文件" else "正在发送文件"
+            val content = if (speed.isBlank()) "$percent%" else "$percent% · $speed"
+            val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            try {
+                manager.notify(NOTIFICATION_ID, service.buildNotification(title, content, percent))
+            } catch (_: SecurityException) {
+                // 通知权限可在检查与提交之间被收回。
+            }
+        }
+
+        fun stop() {
+            completeStart(false)
+            active?.stopServiceGracefully()
         }
     }
 
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        createNotificationChannel()
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: ACTION_START
-        if (action == ACTION_STOP) {
-            stopServiceGracefully()
+        if (intent?.action == ACTION_STOP) {
+            stopServiceGracefully("user")
             return START_NOT_STICKY
         }
 
-        val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Puar 快传运行中"
-        val content = intent?.getStringExtra(EXTRA_CONTENT)?.takeIf { it.isNotBlank() }
-            ?: "后台保持局域网连接，可正常收发文件"
-        val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
-        val max = intent?.getIntExtra(EXTRA_MAX, 100) ?: 100
-
-        val notification = buildNotification(title, content, progress, max)
-        if (!isRunning) {
-            isRunning = true
-            acquireLocks()
+        if (active === this) return START_NOT_STICKY
+        try {
+            createNotificationChannel()
+            val notification = buildNotification("Puar 快传", "正在传输文件", -1)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -99,10 +110,19 @@ class TransferForegroundService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } else {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            manager.notify(NOTIFICATION_ID, notification)
+        } catch (_: RuntimeException) {
+            completeStart(false)
+            stopServiceGracefully()
+            return START_NOT_STICKY
         }
+        // Flutter 可能在系统调度服务期间已取消最后一项任务。
+        if (waiting.isEmpty()) {
+            stopServiceGracefully()
+            return START_NOT_STICKY
+        }
+        active = this
+        acquireLocks()
+        completeStart(true)
         return START_NOT_STICKY
     }
 
@@ -113,22 +133,27 @@ class TransferForegroundService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ 的 dataSync 配额耗尽后必须立即停止服务。
+        stopServiceGracefully("timeout")
+    }
+
     override fun onDestroy() {
-        isRunning = false
+        if (active === this) {
+            active = null
+            onInterrupted?.invoke("system")
+        }
         releaseLocks()
         super.onDestroy()
     }
 
-    private fun stopServiceGracefully() {
-        isRunning = false
+    private fun stopServiceGracefully(reason: String? = null) {
+        val wasRunning = active === this
+        if (wasRunning) active = null
         releaseLocks()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
-        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        if (wasRunning && reason != null) onInterrupted?.invoke(reason)
     }
 
     private fun createNotificationChannel() {
@@ -136,10 +161,10 @@ class TransferForegroundService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "局域网快传后台服务",
+                "文件传输进度",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "保持 Puar 快传切后台时持续收发文件"
+                description = "收发文件时显示进度与速度"
                 setShowBadge(false)
                 enableVibration(false)
                 setSound(null, null)
@@ -151,8 +176,7 @@ class TransferForegroundService : Service() {
     private fun buildNotification(
         title: String,
         content: String,
-        progress: Int,
-        max: Int
+        progress: Int
     ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -175,20 +199,19 @@ class TransferForegroundService : Service() {
         )
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_transfer)
             .setContentTitle(title)
             .setContentText(content)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openPending)
-            .addAction(0, "停止后台服务", stopPending)
+            .addAction(0, "关闭后台传输", stopPending)
 
-        if (progress in 0..max && max > 0) {
-            builder.setProgress(max, progress, false)
-        }
+        builder.setProgress(100, progress.coerceIn(0, 100), progress < 0)
         return builder.build()
     }
 

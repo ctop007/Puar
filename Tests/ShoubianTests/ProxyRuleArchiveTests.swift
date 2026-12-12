@@ -88,7 +88,7 @@ final class ProxyRuleArchiveTests: XCTestCase {
         let domain = "proxy-rule-import-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
-        let model = ProxyController(defaults: defaults, sessionsRoot: folder, saveLibrary: {
+        let model = ProxyController(defaults: defaults, sessionsRoot: folder, systemSettings: .init(pending: { false }), saveLibrary: {
             if shouldFail { throw RelayError("模拟写入失败。") }
             saved = $0
         })

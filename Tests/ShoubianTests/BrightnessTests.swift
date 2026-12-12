@@ -158,6 +158,68 @@ final class BrightnessTests: XCTestCase {
         XCTAssertFalse(shade.isVisible)
     }
 
+    @MainActor func testUnconfirmedMinimumRemovesShadeAndRetryAffectsOnlyThatDisplay() async throws {
+        _ = NSApplication.shared
+        let frame = CGRect(x: -104_000, y: -104_000, width: 42, height: 42)
+        let first = BrightnessRow(id: 401, uuid: nil, name: "外接屏", isExternal: true) { _ in frame }
+        let second = BrightnessRow(id: 402, uuid: nil, name: "内建屏")
+        let model = DisplayBrightness(rows: [first, second])
+        defer { model.stop() }
+        let ready = DispatchSemaphore(value: 0)
+        first.configure((.init { target in
+            XCTAssertEqual(target, 0)
+            return ready.wait(timeout: .now()) == .success ? 0.05 : .nan
+        }, 0.5))
+        second.configure((.init { $0 }, 0.42))
+        model.set(0, for: first)
+        XCTAssertTrue(first.usesSoftwareShade)
+        await drainHardwareWrites()
+        XCTAssertFalse(first.usesSoftwareShade)
+        XCTAssertEqual(first.value, 0.60, accuracy: 0.001)
+        XCTAssertTrue(first.failed)
+        XCTAssertEqual(first.retryValue, 0)
+        model.syncEnabled = true
+        ready.signal()
+        first.retry()
+        await drainHardwareWrites()
+        XCTAssertTrue(first.usesSoftwareShade)
+        XCTAssertFalse(first.failed)
+        XCTAssertNil(first.retryValue)
+        XCTAssertEqual(first.value, 0)
+        XCTAssertEqual(second.value, 0.42)
+        XCTAssertEqual(second.revision, 0)
+    }
+
+    @MainActor func testUnavailableSoftwareDisplayFailsVisiblyAndRetainsLastConfirmedValue() {
+        let row = BrightnessRow(id: 403, uuid: nil, name: "镜像切换中") { _ in nil }
+        row.configure(nil)
+        row.set(0.2)
+        XCTAssertTrue(row.failed)
+        XCTAssertEqual(row.value, 1)
+        XCTAssertEqual(row.retryValue, 0.2)
+        row.set(1)
+        XCTAssertFalse(row.failed)
+        XCTAssertNil(row.retryValue)
+        row.set(0.45)
+        row.disconnect()
+        row.retry()
+        XCTAssertFalse(row.failed)
+        XCTAssertEqual(row.mode, .unavailable)
+    }
+
+    @MainActor func testObsoleteSliderCallbackCannotChangeNewlyConnectedDisplays() {
+        let old = BrightnessRow(id: 404, uuid: "A", name: "旧屏幕")
+        let current = BrightnessRow(id: 404, uuid: "B", name: "新屏幕")
+        old.configure((.init { $0 }, 0.3))
+        current.configure((.init { $0 }, 0.6))
+        let model = DisplayBrightness(rows: [current])
+        defer { model.stop() }
+        model.syncEnabled = true
+        model.set(0.5, for: old)
+        XCTAssertEqual(current.value, 0.6)
+        XCTAssertEqual(current.revision, 0)
+    }
+
     @MainActor private func drainHardwareWrites() async {
         await withCheckedContinuation { done in
             BrightnessHardware.queue.async { DispatchQueue.main.async { done.resume() } }

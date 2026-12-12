@@ -32,6 +32,24 @@ struct CaptureLanguage: RawRepresentable, Identifiable, Hashable, CaseIterable {
     var englishName: String { Self.englishNames.localizedString(forIdentifier: rawValue) ?? rawValue }
     var isRightToLeft: Bool { Locale.Language(identifier: rawValue).characterDirection == .rightToLeft }
 
+    /// 输入 en、es 等短代码时，准确命中应排在英文名称含该片段的语言之前。
+    static func matching(_ query: String, in choices: [Self], automatic: String = "自动识别") -> [Self] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        guard !term.isEmpty else { return choices }
+        let aliases = ["zh-cn": "zh-hans", "zh-sg": "zh-hans", "zh-hk": "zh-hant", "zh-tw": "zh-hant"]
+        let key = aliases[term] ?? term
+        var exact = [Self](), prefixes = [Self](), others = [Self]()
+        for language in choices {
+            let values = [language.rawValue.lowercased(), language == .automatic ? automatic : language.name,
+                          language.englishName.lowercased()]
+            if values.contains(key) { exact.append(language) }
+            else if values.contains(where: { $0.hasPrefix(key) }) { prefixes.append(language) }
+            else if values.contains(where: { $0.contains(key) }) { others.append(language) }
+        }
+        return exact + prefixes + others
+    }
+
     static func detect(_ text: String) -> Self {
         guard let code = NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue else { return .automatic }
         if code == "zh" { return .chinese }

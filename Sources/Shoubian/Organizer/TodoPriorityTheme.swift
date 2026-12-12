@@ -311,23 +311,25 @@ struct TodoPriorityColorEditor: View {
                             .controlSize(.small)
                     }
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 112 : 126), spacing: 7)], spacing: 7) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 127), spacing: 7)], spacing: 7) {
                     ForEach(TodoPriorityGradientPreset.all) { preset in
                         let selected = theme.activePreset == preset
                         let shape = HandworkStyle.shape(HandworkStyle.Radius.button)
                         Button {
                             theme.applyPreset(preset)
                         } label: {
-                            HStack(spacing: 6) {
-                                HStack(spacing: 3) {
-                                    Circle().fill(Color(nsColor: AccentPalette.color(preset.high))).frame(width: 9, height: 9)
-                                    Circle().fill(Color(nsColor: AccentPalette.color(preset.medium))).frame(width: 9, height: 9)
-                                    Circle().fill(Color(nsColor: AccentPalette.color(preset.low))).frame(width: 9, height: 9)
+                            HStack(spacing: 4) {
+                                HStack(spacing: 2) {
+                                    ForEach(TodoPriority.levels) { level in
+                                        Circle().fill(Color(nsColor: AccentPalette.color(preset.rgb(for: level))))
+                                            .frame(width: 8, height: 8)
+                                    }
                                 }
+                                .accessibilityHidden(true)
                                 Text(preset.name)
                                     .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                                     .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
-                                    .lineLimit(1)
+                                    .lineLimit(1).layoutPriority(1)
                                 Spacer(minLength: 0)
                                 if selected {
                                     Image(systemName: "checkmark")
@@ -335,7 +337,7 @@ struct TodoPriorityColorEditor: View {
                                         .foregroundStyle(HandworkStyle.inkAccent)
                                 }
                             }
-                            .padding(.horizontal, 9).frame(height: 30)
+                            .padding(.horizontal, 7).frame(height: 30)
                             .background(selected ? HandworkStyle.softAccent : HandworkStyle.surfaceElevated, in: shape)
                             .overlay {
                                 shape.strokeBorder(selected ? HandworkStyle.accent : HandworkStyle.stroke,
@@ -368,21 +370,15 @@ struct TodoPriorityColorEditor: View {
         let palette = theme.palette(for: level)
         let shape = HandworkStyle.shape(HandworkStyle.Radius.button)
         return HStack(spacing: 8) {
-            Capsule()
-                .fill(palette?.fill ?? HandworkStyle.accent)
-                .frame(width: 4, height: 18)
-            Image(systemName: "circle")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette?.fill ?? HandworkStyle.textSecondary)
-            Text(level.title)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(HandworkStyle.textPrimary)
-            Spacer(minLength: 4)
             Text(level.shortLabel)
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(palette?.ink ?? HandworkStyle.textSecondary)
                 .padding(.horizontal, 7).frame(height: 20)
                 .background(palette?.soft ?? HandworkStyle.surfaceElevated, in: Capsule())
+            Text(level.levelName + "优先级")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(HandworkStyle.textPrimary)
+            Spacer(minLength: 4)
             ColorPicker(level.title, selection: Binding(
                 get: { Color(nsColor: AccentPalette.color(theme.rgb(for: level))) },
                 set: { if let rgb = AccentPalette.value(of: NSColor($0)) { theme.setColor(rgb, for: level) } }
@@ -418,6 +414,8 @@ final class TodoDragReorderState: ObservableObject {
 
     func pruneFrames(keeping ids: Set<UUID>) {
         frames = frames.filter { ids.contains($0.key) }
+        if let draggingID, !ids.contains(draggingID) { cancel() }
+        if let dropTargetID, !ids.contains(dropTargetID) { cancel() }
     }
 
     func updateDrag(id: UUID, translationY: CGFloat, orderedIDs: [UUID]) {

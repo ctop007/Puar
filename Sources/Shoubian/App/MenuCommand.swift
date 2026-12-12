@@ -1,35 +1,36 @@
 import Foundation
 
 enum MenuCommand: Hashable {
-    case tool(ToolAction), quickTask, workspace, settings
+    case tool(ToolAction), quickTask, workspace, settings, open(WorkspaceCommand)
+
+    private var command: WorkspaceCommand {
+        switch self {
+        case .tool(let tool): .tool(tool)
+        case .quickTask: .create(.todo)
+        case .workspace: .page(.home)
+        case .settings: .settings
+        case .open(let target): target
+        }
+    }
 
     var title: String {
         switch self {
-        case .tool(let tool): WorkspaceCommand.tool(tool).title
         case .quickTask: "快速记待办"
         case .workspace: "打开主界面"
-        case .settings: "设置"
+        default: command.title
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .tool(let tool): tool.symbol
-        case .quickTask: "plus.circle"
-        case .workspace: "macwindow"
-        case .settings: "gearshape"
+    var symbol: String { self == .workspace ? "macwindow" : command.symbol }
+
+    func rank(in search: CommandSearch, shortcut: String? = nil) -> Int? {
+        if self == .quickTask || self == .workspace {
+            return search.rank(.init(title: title, keywords: self == .quickTask ? "添加待办 新建待办 任务" : "工作台 首页 home"))
         }
+        return command.rank(in: search, shortcut: shortcut)
     }
 
     func matches(_ terms: [Substring]) -> Bool {
-        let keywords: String
-        switch self {
-        case .tool(let tool): return WorkspaceCommand.tool(tool).matches(searchTerms: terms)
-        case .quickTask: keywords = "添加待办 新建待办 任务"
-        case .workspace: keywords = "工作台 首页"
-        case .settings: keywords = "偏好设置"
-        }
-        let text = title + " " + keywords
-        return terms.allSatisfy { text.localizedStandardContains(String($0)) }
+        rank(in: CommandSearch(terms.joined(separator: " "))) != nil
     }
 }

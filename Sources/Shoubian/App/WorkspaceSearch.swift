@@ -4,6 +4,7 @@ struct WorkspaceSearch: View {
     let placeholder: String
     @Binding var query: String
     var findShortcut = false
+    var submit: (() -> Void)? = nil
     @FocusState private var focused: Bool
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,6 +26,12 @@ struct WorkspaceSearch: View {
                       prompt: Text(verbatim: placeholder).foregroundColor(HandworkStyle.textSecondary))
                 .textFieldStyle(.plain).font(HandworkStyle.bodyFont).foregroundStyle(HandworkStyle.textPrimary)
                 .focused($focused).accessibilityLabel(placeholder)
+                .onSubmit { submit?() }
+                .onKeyPress(.escape) {
+                    guard focused, (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return .ignored }
+                    if query.isEmpty { focused = false } else { query = "" }
+                    return .handled
+                }
             if !query.isEmpty {
                 Button {
                     query = ""

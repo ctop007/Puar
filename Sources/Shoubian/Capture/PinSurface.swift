@@ -166,7 +166,7 @@ final class PinSurface: NSView {
         transparency.setAccessibilityValueDescription("\(Int(value.rounded()))%")
     }
     @objc private func adjustTransparency() { setOpacity(1 - transparency.doubleValue / 100) }
-    @objc private func closePin() { pin?.close() }
+    @objc private func closePin() { pin?.requestClose() }
     @objc private func openMenu() { menu?.popUp(positioning: nil, at: CGPoint(x: menuButton.frame.maxX, y: menuButton.frame.minY - 2), in: self) }
     override func menu(for event: NSEvent) -> NSMenu? { menu }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -176,7 +176,7 @@ final class PinSurface: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     override func mouseDown(with event: NSEvent) {
         guard let window, let pin else { return }
-        if event.clickCount == 2 { press = nil; pin.close(); return }
+        if event.clickCount == 2 { press = nil; pin.requestClose(); return }
         window.makeKey(); window.makeFirstResponder(self)
         let local = convert(event.locationInWindow, from: nil)
         let corner = SelectionHandle.all.first {

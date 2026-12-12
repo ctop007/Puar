@@ -6,6 +6,58 @@ import XCTest
 
 @MainActor
 final class SelectionTranslationTests: XCTestCase {
+    func testEditedSelectionSurvivesPassiveDismissalFailedReadAndCancelledReplacement() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let point = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        let board = NSPasteboard.withUniqueName()
+        let popup = SelectionTranslation(board: board, client: { throw URLError(.notConnectedToInternet) }, settings: {})
+        defer { popup.dismiss(); board.releaseGlobally() }
+        var decisions = 0, allow = false
+        popup.confirmDiscard = { decisions += 1; return allow }
+        popup.present(.success(try SelectedPassage("Initial")), pointer: point)
+        let editor = try XCTUnwrap(popup.editor)
+        editor.input = "已修改的原文"
+        popup.dismissIfTransient()
+        popup.present(.failure(.noText), pointer: point)
+        popup.present(.success(try SelectedPassage(editor.input)), pointer: point)
+        XCTAssertEqual(decisions, 0)
+        XCTAssertTrue(popup.editor === editor)
+        popup.requestDismiss()
+        popup.present(.success(try SelectedPassage("Replacement")), pointer: point)
+        XCTAssertTrue(popup.editor === editor)
+        XCTAssertEqual(editor.input, "已修改的原文")
+        XCTAssertEqual(decisions, 2)
+        allow = true
+        popup.present(.success(try SelectedPassage("Replacement")), pointer: point)
+        XCTAssertEqual(popup.editor?.input, "Replacement")
+        XCTAssertFalse(popup.hasEditedInput)
+        popup.dismissIfTransient()
+        XCTAssertNil(popup.panel)
+        XCTAssertEqual(decisions, 3)
+    }
+
+    func testEditedSelectionParticipatesInModuleAndQuitDecisions() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let board = NSPasteboard.withUniqueName()
+        let controller = CaptureController(translationClient: { throw URLError(.notConnectedToInternet) }, pasteboard: board)
+        defer { controller.shutdown(); board.releaseGlobally() }
+        let popup = controller.selectionTranslation
+        popup.present(.success(try SelectedPassage("Initial")), pointer: screen.visibleFrame.origin)
+        popup.editor?.input = "新内容"
+        var decisions = 0, allow = false
+        controller.confirmDiscardTranslation = { decisions += 1; return allow }
+        XCTAssertFalse(controller.canLeaveTranslationDrafts())
+        XCTAssertFalse(controller.requestCloseTranslationTools())
+        XCTAssertEqual(popup.editor?.input, "新内容")
+        allow = true
+        XCTAssertTrue(controller.requestCloseTranslationTools())
+        XCTAssertNil(popup.editor)
+        XCTAssertTrue(controller.canLeaveTranslationDrafts())
+        XCTAssertEqual(decisions, 3)
+    }
+
     func testVisiblePassageGrowsThroughTenWrappedLines() {
         _ = NSApplication.shared
         func height(_ text: String, width: CGFloat = 300) -> CGFloat {

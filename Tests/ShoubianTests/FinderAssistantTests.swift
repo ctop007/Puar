@@ -106,4 +106,48 @@ final class FinderAssistantTests: XCTestCase {
         prefs.enabled = false
         XCTAssertNil(menu())
     }
+
+    func testMultiSelectionDeduplicatesAndJoinsPathsByNewline() throws {
+        let directory = try folder()
+        let first = directory.appendingPathComponent("分片上传文档.md")
+        let second = directory.appendingPathComponent("分片上传配置.json")
+        let third = directory.appendingPathComponent("notes 03.txt")
+        let duplicatedFirst = URL(fileURLWithPath: first.path + "/.")
+        let selection = try XCTUnwrap(FinderSelection(items: [first, second, duplicatedFirst, third], target: directory, isContainer: false))
+        XCTAssertEqual(selection.urls, [first, second, third])
+        XCTAssertEqual(
+            selection.copiedText(paths: true),
+            [first.path, second.path, third.path].joined(separator: "\n")
+        )
+        XCTAssertEqual(
+            selection.copiedText(paths: false),
+            "分片上传文档.md\n分片上传配置.json\nnotes 03.txt"
+        )
+
+        // 验证多选列表顺序不同时去重指纹一致，避免不同扩展实例返回顺序微小差异导致漏拦截。
+        let reversed = try XCTUnwrap(FinderSelection(items: [third, first, second], target: directory, isContainer: false))
+        XCTAssertEqual(selection.menuSignature(menuKind: 0), reversed.menuSignature(menuKind: 0))
+
+        // 验证非容器选区可用实时多选列表更新，容器选区保持目录不变。
+        let single = try XCTUnwrap(FinderSelection(items: [first], target: directory, isContainer: false))
+        XCTAssertEqual(single.resolved(liveItems: [first, second]).copiedText(paths: true), "\(first.path)\n\(second.path)")
+        XCTAssertEqual(single.resolved(liveItems: []).urls, [first])
+        let container = try XCTUnwrap(FinderSelection(items: [], target: directory, isContainer: true))
+        XCTAssertEqual(container.resolved(liveItems: [first, second]).urls, [directory])
+    }
+
+    func testMenuPresentationLeaseDeduplicatesConcurrentProcesses() throws {
+        let directory = try folder()
+        let store = FinderStore(directory: directory)
+        let signature = "0|0|/tmp/a.md\0/tmp/b.json"
+
+        // 首个扩展进程签发菜单成功，另一个异常并存进程在短窗口内针对同一选区的重复请求应被拦截。
+        XCTAssertTrue(store.claimMenuPresentation(signature: signature, pid: 36689, now: 100.0, window: 0.6))
+        XCTAssertFalse(store.claimMenuPresentation(signature: signature, pid: 36691, now: 100.05, window: 0.6))
+
+        // 同一进程连续请求不应自我拦截；超过去重窗口或不同选区的其他进程（如打开/保存面板）应正常放行。
+        XCTAssertTrue(store.claimMenuPresentation(signature: signature, pid: 36689, now: 100.1, window: 0.6))
+        XCTAssertTrue(store.claimMenuPresentation(signature: "0|0|/tmp/other.txt", pid: 6121, now: 100.15, window: 0.6))
+        XCTAssertTrue(store.claimMenuPresentation(signature: signature, pid: 36691, now: 100.8, window: 0.6))
+    }
 }

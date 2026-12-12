@@ -12,25 +12,64 @@ enum RelayQuantity {
     static func speed(_ value: Double) -> String { bytes(value) + "/s" }
 }
 
+/// 菜单只保留展示用的名称和编号，避免每次刷新实时流量都重新拼接订阅和节点配置。
+struct MenuNodeList {
+    struct Entry: Identifiable, Equatable {
+        let id: String
+        let name: String
+    }
+
+    let entries: [Entry]
+    let byID: [String: Entry]
+    private let queued: Set<String>
+
+    init(_ library: RelayLibrary = RelayLibrary()) {
+        var lookup = [String: Entry]()
+        for source in library.sources {
+            for node in source.nodes where lookup[node.id] == nil {
+                lookup[node.id] = Entry(id: node.id, name: node.name)
+            }
+        }
+        byID = lookup
+        var seen = Set<String>()
+        entries = library.queue.compactMap { seen.insert($0).inserted ? lookup[$0] : nil }
+        queued = seen
+    }
+
+    func preview(current: String?) -> [Entry] {
+        var result = Array(entries.prefix(3))
+        if let current, let active = byID[current], !result.contains(active), queued.contains(current) {
+            if result.count == 3 { result.removeLast() }
+            result.append(active)
+        }
+        return result
+    }
+
+    func matching(_ query: String) -> [Entry] {
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !terms.isEmpty else { return entries }
+        return entries.filter { entry in terms.allSatisfy { entry.name.localizedStandardContains($0) } }
+    }
+}
+
 struct MenuRelayDashboard: View {
     @ObservedObject var relay: ProxyController
     let configure: () -> Void
-    let openWorkspace: () -> Void
+    let openWorkspace: (WorkspaceDestination?) -> Void
     let resize: () -> Void
+    @Binding var query: String
     @State private var expanded = false
+    @State private var queue = MenuNodeList()
+    @State private var matches: [MenuNodeList.Entry] = []
     @State private var hoveredNodeID: String?
     private let down = Color(red: 0.40, green: 0.91, blue: 0.88)
     private let up = Color(red: 0.75, green: 0.69, blue: 1)
-
-    private var nodeMap: [String: RelayNode] {
-        Dictionary(relay.library.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    }
 
     private var connectionLabel: String {
         if relay.starting { return "正在连接" }
         guard relay.active else { return "未连接" }
         if relay.route == .direct { return "直连" }
-        return relay.selectedNode.flatMap { nodeMap[$0]?.name } ?? "等待节点"
+        return relay.displayedNodeID.flatMap { queue.byID[$0]?.name } ?? "等待节点"
     }
 
     var body: some View {
@@ -79,6 +118,8 @@ struct MenuRelayDashboard: View {
                         ForEach(relay.library.groups) { group in Text(verbatim: group.name).tag(group.id) }
                     }
                     .labelsHidden().accessibilityLabel("切换节点组").pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(relay.library.selectedGroup?.name ?? "切换节点组")
                     .disabled(relay.starting || relay.applying)
                     Spacer(minLength: 1)
                     if relay.probingAll && relay.probeTotal > 0 {
@@ -117,23 +158,29 @@ struct MenuRelayDashboard: View {
                 }
                 .padding(.horizontal, 11).frame(height: 35)
 
-                let ids = relay.library.queue
-                let nodes = nodeMap
-                if ids.isEmpty {
+                if queue.entries.isEmpty {
                     HandworkDivider()
-                    Button("添加代理节点…", action: openWorkspace)
-                        .buttonStyle(.plain).foregroundStyle(HandworkStyle.inkAccent).padding(12)
+                    Button(queue.byID.isEmpty ? "导入订阅或配置…" : "添加代理节点…") {
+                        openWorkspace(queue.byID.isEmpty ? .sources : .nodes)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(HandworkStyle.inkAccent).padding(12)
                 } else {
-                    ForEach(expanded ? ids[...] : ids.prefix(3), id: \.self) { id in
-                        if let node = nodes[id] {
+                    if expanded && queue.entries.count > 3 {
+                        expandedNodes
+                    } else {
+                        ForEach(queue.preview(current: relay.displayedNodeID)) { node in
                             HandworkDivider()
                             healthRow(node)
                         }
                     }
-                    if ids.count > 3 {
-                        Button(expanded ? "收起节点" : "查看全部 \(ids.count) 个节点") { expanded.toggle(); resize() }
-                            .font(HandworkStyle.caption).buttonStyle(.plain)
-                            .foregroundStyle(HandworkStyle.inkAccent).padding(10)
+                    if queue.entries.count > 3 {
+                        Button(expanded ? "收起节点" : "查看全部 \(queue.entries.count) 个节点") {
+                            expanded.toggle()
+                            if !expanded { query = "" }
+                            resize()
+                        }
+                        .font(HandworkStyle.caption).buttonStyle(.plain)
+                        .foregroundStyle(HandworkStyle.inkAccent).padding(10)
                     }
                 }
             }
@@ -142,16 +189,57 @@ struct MenuRelayDashboard: View {
                 Text(verbatim: relay.status).font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(action: openWorkspace) {
+            Button { openWorkspace(nil) } label: {
                 HStack { Text("打开网络代理"); Spacer(); Image(systemName: "arrow.up.right") }
             }.buttonStyle(HandworkSecondaryButtonStyle())
         }
         .onAppear { relay.load(); relay.setTelemetryPanelVisible(true); resize() }
         .onDisappear { relay.setTelemetryPanelVisible(false) }
-        .onChange(of: relay.library.selectedGroupID) { expanded = false; resize() }
-        .onChange(of: relay.library.queue) { resize() }
+        .onReceive(relay.$library) { library in
+            queue = MenuNodeList(library)
+            if queue.entries.count <= 3 { expanded = false; query = "" }
+            matches = queue.matching(query)
+            resize()
+        }
+        .onChange(of: query) { matches = queue.matching(query) }
+        .onChange(of: relay.library.selectedGroupID) { expanded = false; query = ""; resize() }
+        .onChange(of: relay.accessError) { resize() }
+        .onChange(of: relay.route) { resize() }
+        .onChange(of: relay.active) { resize() }
         .onChange(of: relay.status) { resize() }
         .onChange(of: relay.access) { resize() }
+    }
+
+    private var expandedNodes: some View {
+        VStack(spacing: 0) {
+            WorkspaceSearch(placeholder: "搜索本组节点", query: $query, findShortcut: true)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(matches) { node in
+                            VStack(spacing: 0) {
+                                HandworkDivider()
+                                healthRow(node)
+                            }.id(node.id)
+                        }
+                    }
+                }
+                .overlay {
+                    if matches.isEmpty {
+                        Text("没有匹配的节点").font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                    }
+                }
+                .frame(height: CGFloat(min(6, queue.entries.count)) * 30)
+                .onAppear {
+                    if let current = relay.displayedNodeID { scroll.scrollTo(current, anchor: .center) }
+                }
+                .onChange(of: matches) {
+                    if query.isEmpty, let current = relay.displayedNodeID { scroll.scrollTo(current, anchor: .center) }
+                    else if let first = matches.first { scroll.scrollTo(first.id, anchor: .top) }
+                }
+            }
+        }
     }
 
     private var telemetry: some View {
@@ -159,6 +247,7 @@ struct MenuRelayDashboard: View {
             HStack(spacing: 6) {
                 Circle().fill(relay.active ? down : .white.opacity(0.45)).frame(width: 6, height: 6)
                 Text(verbatim: connectionLabel).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    .truncationMode(.middle).help(connectionLabel)
                 Spacer()
                 Toggle("启用代理", isOn: Binding(get: { relay.active || relay.starting },
                                               set: { enabled in if enabled { relay.start() } else { relay.stop() } }))
@@ -195,7 +284,7 @@ struct MenuRelayDashboard: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func healthRow(_ node: RelayNode) -> some View {
+    private func healthRow(_ node: MenuNodeList.Entry) -> some View {
         let current = node.id == relay.displayedNodeID
         let hovered = hoveredNodeID == node.id
         let delay = relay.nodeLatencies[node.id]

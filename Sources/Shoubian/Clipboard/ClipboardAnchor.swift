@@ -48,9 +48,10 @@ struct ClipAnchor {
         hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY))
     }
 
-    func panelFrame(height: CGFloat) -> CGRect {
+    func panelFrame(height: CGFloat, width preferredWidth: CGFloat = ClipPref.defaultCaretWidth) -> CGRect {
         let bounds = screen.visible.insetBy(dx: 4, dy: 4)
-        let width = min(382, bounds.width)
+        let clampedWidth = min(max(preferredWidth, ClipPref.minCaretWidth), ClipPref.maxCaretWidth)
+        let width = min(clampedWidth, bounds.width)
         let preferredX: CGFloat
         if atCaret {
             preferredX = rect.minX - 12

@@ -29,7 +29,9 @@ final class BrightnessRow: ObservableObject, Identifiable {
     private var write: (id: UUID, work: DispatchWorkItem)?
     private var confirmedHardwareBrightness = 1.0
     private var hardwareAtMinimum = false
+    private(set) var retryValue: Double?
     private(set) var revision = 0
+    var usesSoftwareShade: Bool { shade != nil }
 
     init(id: CGDirectDisplayID, uuid: String?, name: String, isExternal: Bool = false, allowsSoftwareDimming: Bool = true,
          softwareFrame: @escaping @MainActor (CGDirectDisplayID) -> CGRect? = { id in
@@ -47,7 +49,8 @@ final class BrightnessRow: ObservableObject, Identifiable {
     func configure(_ hardware: (BrightnessHardware.Control, Double)?) {
         guard write == nil else { return }
         failed = false
-        if let (control, fraction) = hardware {
+        retryValue = nil
+        if let (control, fraction) = hardware, (0...1).contains(fraction) {
             self.control = control
             hardwareAtMinimum = extendsHardwareRange
                 && (fraction == 0 || (hardwareAtMinimum && fraction == confirmedHardwareBrightness))
@@ -70,20 +73,33 @@ final class BrightnessRow: ObservableObject, Identifiable {
     func set(_ fraction: Double) {
         guard fraction.isFinite else { return }
         let target = min(1, max(0, fraction))
+        guard adjustmentRange != nil else { return }
+        revision += 1
+        retryValue = nil
+        failed = false
         switch mode {
         case .hardware:
-            if extendsHardwareRange && !setShade(target / Self.softwareCutoff) { return }
-            revision += 1
-            failed = false
+            if extendsHardwareRange && !setShade(target / Self.softwareCutoff) {
+                markFailed(target)
+                return
+            }
             value = target
             pending = target
             flush()
         case .software:
-            guard setShade(target) else { return }
-            revision += 1
+            guard setShade(target) else { markFailed(target); return }
             value = target
         case .loading, .unavailable: break
         }
+    }
+
+    private func markFailed(_ target: Double) {
+        retryValue = target
+        failed = true
+    }
+
+    func retry() {
+        if let retryValue { set(retryValue) }
     }
 
     private var softwareBrightness: Double? {
@@ -92,7 +108,7 @@ final class BrightnessRow: ObservableObject, Identifiable {
 
     private func setShade(_ fraction: Double) -> Bool {
         if fraction >= 1 { removeShade(); return true }
-        guard let frame = softwareFrame(id) else { return false }
+        guard let frame = softwareFrame(id), !frame.isEmpty, !frame.isInfinite else { return false }
         let window: NSWindow
         if let shade {
             window = shade
@@ -130,7 +146,7 @@ final class BrightnessRow: ObservableObject, Identifiable {
         if extendsHardwareRange && target == 0 && hardwareAtMinimum { return }
         let id = UUID()
         let work = DispatchWorkItem { [weak self] in
-            let actual = control.apply(target)
+            let actual = control.apply(target).flatMap { (0...1).contains($0) ? $0 : nil }
             DispatchQueue.main.async {
                 guard let self, self.write?.id == id else { return }
                 self.write = nil
@@ -138,12 +154,16 @@ final class BrightnessRow: ObservableObject, Identifiable {
                 self.hardwareAtMinimum = self.extendsHardwareRange && target == 0 && actual != nil
                 if self.pending != nil {
                     self.flush()
-                } else if self.extendsHardwareRange && target == 0 {
+                } else if self.extendsHardwareRange && target == 0 && actual != nil {
                     // 部分显示器会回报高于零的背光下限，低段仍按软件调暗的刻度显示。
-                    self.failed = actual == nil
+                    self.failed = self.retryValue != nil
                 } else {
+                    // 未确认背光下限时撤掉遮罩，避免失败后屏幕仍接近全黑。
+                    if self.extendsHardwareRange && actual == nil { self.removeShade() }
                     self.value = self.sliderValue(forHardware: self.confirmedHardwareBrightness)
-                    self.failed = actual == nil || abs(self.confirmedHardwareBrightness - target) > 0.015
+                    if self.retryValue == nil && (actual == nil || abs(self.confirmedHardwareBrightness - target) > 0.015) {
+                        self.markFailed(next)
+                    }
                 }
             }
         }
@@ -160,6 +180,8 @@ final class BrightnessRow: ObservableObject, Identifiable {
         write = nil
         pending = nil
         control = nil
+        retryValue = nil
+        failed = false
         hardwareAtMinimum = false
         mode = .unavailable
         removeShade()
@@ -189,7 +211,7 @@ final class DisplayBrightness: ObservableObject {
     }
 
     func set(_ fraction: Double, for row: BrightnessRow) {
-        guard row.adjustmentRange != nil else { return }
+        guard rows.contains(where: { $0 === row }), row.adjustmentRange != nil else { return }
         if syncEnabled { setAll(fraction) }
         else if row.value != fraction || row.failed { row.set(fraction) }
     }

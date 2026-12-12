@@ -1,10 +1,9 @@
 import AppKit
-import Carbon
 import SwiftUI
 import UniformTypeIdentifiers
 
 enum CaptureTextCopy: Equatable {
-    case copied(Int), noText, recognitionFailed, pasteboardFailed
+    case copied(Int), noText, recognitionFailed, pasteboardFailed, clipboardChanged
 
     var count: Int {
         if case .copied(let count) = self { return count }
@@ -17,6 +16,7 @@ enum CaptureTextCopy: Equatable {
         case .noText: "未识别到文字"
         case .recognitionFailed: "文字识别失败，请重试"
         case .pasteboardFailed: "未能写入剪贴板"
+        case .clipboardChanged: "剪贴板已更新，未覆盖"
         }
     }
 
@@ -24,9 +24,10 @@ enum CaptureTextCopy: Equatable {
         try? await CaptureOCR.recognize(image).map(\.text).joined(separator: "\n")
     }
 
-    @MainActor static func write(_ text: String?, to board: NSPasteboard) -> Self {
+    @MainActor static func write(_ text: String?, to board: NSPasteboard, ifUnchangedSince change: Int? = nil) -> Self {
         guard let text else { return .recognitionFailed }
         guard !text.isEmpty else { return .noText }
+        if let change, board.changeCount != change { return .clipboardChanged }
         board.clearContents()
         return board.setString(text, forType: .string) ? .copied(text.count) : .pasteboardFailed
     }
@@ -37,6 +38,8 @@ private final class TextTranslationWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     let editor: TextTranslator
     let initialText: String
+    var hasEditedInput: Bool { !editor.input.isEmpty && editor.input != initialText }
+    var confirmDiscard: () -> Bool = { false }
     var onClose: (() -> Void)?
     init(text:String, notice:String, desktop: DesktopTranslation?, closeTitle:String, client: DeepSeekClient.Factory?, settings: @escaping () -> Void) {
         editor = TextTranslator(text:text,notice:notice,client:client)
@@ -47,10 +50,14 @@ private final class TextTranslationWindow: NSObject, NSWindowDelegate {
         super.init()
         window.title = desktop == nil ? "文本翻译" : "截图翻译"
         window.isReleasedWhenClosed = false; window.delegate = self
+        window.contentMinSize = NSSize(width: 420, height: 320)
         window.contentView = NSHostingView(rootView:TextTranslationView(editor:editor,model:editor.model,settings:settings,
-            closeTitle:closeTitle,close:{ [weak self] in self?.window.close() }))
+            closeTitle:closeTitle,close:{ [weak self] in self?.window.performClose(nil) }))
         window.center(); NSApp.activate(ignoringOtherApps:true); window.makeKeyAndOrderFront(nil)
         if desktop == nil && editor.valid { editor.run() }
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        !hasEditedInput || confirmDiscard()
     }
     func windowWillClose(_ notification: Notification) { editor.model.stop(); onClose?() }
 }
@@ -68,8 +75,12 @@ final class CaptureController: NSObject {
         self.translationClient = translationClient
         pins = PinCollection(pasteboard: pasteboard)
         super.init()
+        selectionTranslation.confirmDiscard = { [weak self] in self?.confirmDiscardTranslation() ?? false }
         pins.didCopy = { [weak self] in self?.didCopyImage?() }
         pins.showTextFeedback = { [weak self] result, rect in self?.showTextFeedback(result, at: rect) }
+        pins.didSave = { [weak self] url, rect in
+            self?.toast("贴图已保存", at: rect, symbol: "checkmark.circle.fill", savedFile: url)
+        }
     }
 
     enum TransientTool { case capture, ocr, translation, recording }
@@ -81,6 +92,7 @@ final class CaptureController: NSObject {
     private var task: Task<Void,Never>?
     private var recognition: Task<Void, Never>?
     private var panel: CapturePanel?
+    private weak var sleepingPanel: CapturePanel?
     private var displaySelectors: [CapturePanel] = []
     private var translationToolbar: CapturePanel?
     private var desktop: DesktopTranslation?
@@ -111,8 +123,9 @@ final class CaptureController: NSObject {
         center.addObserver(self,selector:#selector(displayChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         center.addObserver(self,selector:#selector(returnedFromSettings),name:NSApplication.didBecomeActiveNotification,object:nil)
         let workspace = NSWorkspace.shared.notificationCenter
-        workspace.addObserver(self,selector:#selector(dismissTransient),name:NSWorkspace.willSleepNotification,object:nil)
-        workspace.addObserver(self,selector:#selector(dismissTransient),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
+        workspace.addObserver(self,selector:#selector(prepareForSleep),name:NSWorkspace.willSleepNotification,object:nil)
+        workspace.addObserver(self,selector:#selector(restoreAfterWake),name:NSWorkspace.didWakeNotification,object:nil)
+        workspace.addObserver(self,selector:#selector(spaceChanged),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
         workspace.addObserver(self,selector:#selector(otherAppActivated(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
     }
     @objc private func otherAppActivated(_ note: Notification) {
@@ -122,11 +135,54 @@ final class CaptureController: NSObject {
         if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
            app.processIdentifier != ProcessInfo.processInfo.processIdentifier, (panel != nil || task != nil) { dismissTransient() }
     }
-    @objc private func displayChanged() { dismissTransient(); pins.screenChanged() }
+    @objc func spaceChanged() {
+        guard let selector = panel?.contentView as? RegionSelector, selector.needsPreservation else {
+            dismissTransient()
+            return
+        }
+        panel?.collectionBehavior.remove(.moveToActiveSpace)
+    }
+
+    @objc func prepareForSleep() {
+        spaceChanged()
+        guard let panel, panel.isVisible, panel.attachedSheet == nil else { return }
+        sleepingPanel = panel
+        panel.orderOut(nil)
+    }
+
+    @objc func restoreAfterWake() {
+        guard let sleepingPanel, sleepingPanel === panel else { return }
+        self.sleepingPanel = nil
+        displayChanged()
+        if sleepingPanel === panel { sleepingPanel.makeKeyAndOrderFront(nil) }
+    }
+
+    @objc private func displayChanged() {
+        pins.screenChanged()
+        let original = (panel?.contentView as? RegionSelector)?.originalDisplay
+        let unchanged = NSScreen.screens.contains { $0.captureDisplayID == original?.id && $0.frame == original?.frame }
+        handleDisplayChange(originalAvailable: unchanged, visibleFrame: (panel?.screen ?? Self.screenAtPointer)?.visibleFrame)
+    }
+
+    func handleDisplayChange(originalAvailable: Bool, visibleFrame: CGRect?) {
+        guard let selector = panel?.contentView as? RegionSelector, selector.needsPreservation else {
+            dismissTransient()
+            return
+        }
+        for other in displaySelectors where other !== panel {
+            other.orderOut(nil); other.contentView = nil; other.close()
+        }
+        displaySelectors.removeAll()
+        if !originalAvailable || selector.detachedFromDisplay {
+            guard let visibleFrame else { return }
+            selector.fitExistingCapture(in: visibleFrame)
+        }
+    }
     @objc private func returnedFromSettings() {
         if awaitingSettings { awaitingSettings = false; dismissedPermission = !CGPreflightScreenCaptureAccess() }
     }
     @objc private func dismissTransient() {
+        sleepingPanel = nil
         transientTool = nil
         epoch = UUID(); task?.cancel(); task = nil
         recognition?.cancel(); recognition = nil
@@ -161,6 +217,7 @@ final class CaptureController: NSObject {
     func startRegionOCR(onCancel: (() -> Void)? = nil) { select(.ocr, onCancel: onCancel) }
     func startRegionTranslation(onCancel: (() -> Void)? = nil) { select(.translation, onCancel: onCancel) }
     private func select(_ tool: TransientTool, onCancel: (() -> Void)?) {
+        guard canLeaveEditors() else { onCancel?(); return }
         startObserving(); dismissTransient()
         dismissStatus()
         guard let screen = Self.screenAtPointer, let id = screen.captureDisplayID, permission() else {
@@ -232,6 +289,7 @@ final class CaptureController: NSObject {
 
     /// 录制区域以 AppKit 全局坐标点返回，选区过程无需读取屏幕像素。
     func chooseRecordingRegion(_ completion: @escaping (NSScreen?, CGRect?) -> Void) {
+        guard canLeaveEditors() else { completion(nil, nil); return }
         startObserving(); dismissTransient()
         guard let screen = Self.screenAtPointer else { completion(nil,nil); return }
         pickerCompletion = completion
@@ -255,6 +313,7 @@ final class CaptureController: NSObject {
             backdrop:image.map { NSImage(cgImage:$0,size:display.size) },
             scale:size.map { $0.width/display.width } ?? screen.backingScaleFactor, direct: tool != .capture,
             windowFrames: windowFrames)
+        selector.originalDisplay = (screen.captureDisplayID, screen.frame)
         if tool == .capture {
             selector.onPointerEntered = { [weak self, weak selector] in
                 if let selector { self?.focusSelector(selector) }
@@ -266,6 +325,10 @@ final class CaptureController: NSObject {
             }
             selector.onResetSelection = { [weak self, weak selector] in
                 guard let self, let selector else { return }
+                if selector.detachedFromDisplay || self.displaySelectors.isEmpty && !orderFront {
+                    self.select(.capture, onCancel: onCancel)
+                    return
+                }
                 for other in self.displaySelectors where other !== selector.window { other.orderFrontRegardless() }
             }
         }
@@ -282,13 +345,14 @@ final class CaptureController: NSObject {
                 CaptureGeometry.pixelRect(local, displaySize: display.size, imageSize: size)) else { return nil }
             return RegionSnapshot(image: crop, frame: local.offsetBy(dx: display.minX, dy: display.minY))
         }
-        selector.onExtractedText = { [weak self, weak selector] text in
+        selector.onExtractedText = { [weak self, weak selector] text, change in
             guard let self, let selector, self.panel?.contentView === selector else { return }
-            let result = CaptureTextCopy.write(text, to: self.pasteboard)
+            let result = CaptureTextCopy.write(text, to: self.pasteboard, ifUnchangedSince: change)
             if case .copied = result {
                 self.didCopyImage?()
-                self.dismissTransient(); self.showTextFeedback(result, at: display)
-            } else { selector.showError("未能写入剪贴板，可以重试。") }
+                let anchor = selector.window?.frame ?? display
+                self.dismissTransient(); self.showTextFeedback(result, at: anchor)
+            } else { selector.showError(result.message + "，可重新取字。") }
         }
         selector.onCopiedColor = { [weak self, weak selector] in
             guard let self, let selector, self.panel?.contentView === selector else { return }
@@ -297,18 +361,18 @@ final class CaptureController: NSObject {
         }
         selector.onSaved = { [weak self, weak selector] url in
             guard let self, let selector, self.panel?.contentView === selector else { return }
+            let anchor = selector.window?.frame ?? display
             self.dismissTransient()
-            self.toast("截图已保存", at: display, symbol: "checkmark.circle.fill", savedFile: url)
+            self.toast("截图已保存", at: anchor, symbol: "checkmark.circle.fill", savedFile: url)
         }
         selector.onSelect = { [weak self, weak selector] local, action in
-            guard let self else { return }
-            let global = local.offsetBy(dx:display.minX,dy:display.minY)
+            guard let self, let selector, self.panel?.contentView === selector else { return }
+            let global = selector.screenRect(for: local) ?? local.offsetBy(dx:display.minX,dy:display.minY)
             if let callback = self.pickerCompletion {
                 self.pickerCompletion = nil; self.dismissTransient(); callback(screen,global); return
             }
-            guard let selector, self.panel?.contentView === selector else { return }
             if action == .record {
-                guard self.recordingEnabled(), let record = self.recordSelection else {
+                guard !selector.detachedFromDisplay, self.recordingEnabled(), let record = self.recordSelection else {
                     selector.showError("当前无法开始录屏"); return
                 }
                 self.dismissTransient()
@@ -345,14 +409,19 @@ final class CaptureController: NSObject {
 
     private func recognizeRegion(_ snapshot: RegionSnapshot) {
         transientTool = .ocr
+        let change = pasteboard.changeCount
         recognition = Task { [weak self] in
             let text = await CaptureTextCopy.recognizedText(in: snapshot.image)
             guard !Task.isCancelled, let self else { return }
-            let result = CaptureTextCopy.write(text, to: pasteboard)
+            let result = CaptureTextCopy.write(text, to: pasteboard, ifUnchangedSince: change)
             recognition = nil
             transientTool = nil
             if case .copied = result { didCopyImage?() }
-            showTextFeedback(result, at: snapshot.frame)
+            if result == .clipboardChanged {
+                toast(result.message, at: snapshot.frame, symbol: "text.viewfinder", recognizedText: text)
+            } else {
+                showTextFeedback(result, at: snapshot.frame)
+            }
         }
     }
     private func translateRegion(_ snapshot:RegionSnapshot) {
@@ -389,8 +458,9 @@ final class CaptureController: NSObject {
                 guard let self else { return }
                 session.copy(session.visibleBlocks.map(\.text).joined(separator: "\n"), to: self.pasteboard)
             }, edit: { [weak self] in
-                self?.dismissTransient()
+                // 关闭浮层会清空翻译任务，先把所选服务的译文带入编辑器。
                 self?.openText("", notice: "", desktop: session, onReturn: nil)
+                self?.dismissTransient()
             }, close: close)
             let bar = NSHostingView(rootView: controls)
             let screen = overlay.screen?.visibleFrame ?? frame
@@ -436,21 +506,15 @@ final class CaptureController: NSObject {
         window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
     }
     func translateClipboard(_ board: NSPasteboard = .general) {
-        let types = board.types ?? []
-        let sensitive = IsSecureEventInputEnabled() || types.contains { value in
-            let s = value.rawValue.lowercased()
-            return ["concealed","transient","password","autogenerated"].contains(where:{ s.contains($0) })
-        }
-        if sensitive { openText("",notice:"已跳过受保护的剪贴板内容。",onReturn:nil); return }
-        let text = board.string(forType:.string)
-        openText(text ?? "",notice:text == nil && !types.isEmpty ? "剪贴板中没有纯文本，可在原文框输入。" :
-                 ((text ?? "").isEmpty ? "输入或粘贴要翻译的文字。" : ""),onReturn:nil)
+        let result = TextTranslator.clipboardText(from: board)
+        openText(result.text, notice: result.notice, onReturn: nil)
     }
     func translateText(_ text:String, onReturn:@escaping () -> Void) { openText(text,notice:"",onReturn:onReturn) }
     private func openText(_ text:String,notice:String,desktop: DesktopTranslation? = nil,onReturn:(() -> Void)?) {
         let id = UUID()
         let w = TextTranslationWindow(text:text,notice:notice,desktop:desktop,closeTitle:onReturn == nil ? "关闭" : "返回剪贴板",
                                       client: translationClient, settings: { [weak self] in self?.showLanguages() })
+        w.confirmDiscard = { [weak self] in self?.confirmDiscardTranslation() ?? false }
         textWindows[id] = w
         w.onClose = { [weak self] in self?.textWindows.removeValue(forKey: id); onReturn?() }
     }
@@ -466,28 +530,40 @@ final class CaptureController: NSObject {
         status?.close(); status = nil
     }
 
-    private func toast(_ text: String, at rect: CGRect, symbol: String? = nil, savedFile: URL? = nil) {
+    private func toast(_ text: String, at rect: CGRect, symbol: String? = nil, savedFile: URL? = nil,
+                       recognizedText: String? = nil) {
         dismissStatus()
         let center = CGPoint(x: rect.midX, y: rect.midY)
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) })
                 ?? NSScreen.screens.first(where: { $0.frame.intersects(rect) }) else { return }
         let content = NSHostingView(rootView: Group {
-            if let savedFile {
+            if savedFile != nil || recognizedText != nil {
                 HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(HandworkStyle.inkAccent)
+                    Image(systemName: symbol ?? "checkmark.circle.fill").foregroundStyle(HandworkStyle.inkAccent)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(text).font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
-                        Text(verbatim: savedFile.lastPathComponent).font(HandworkStyle.caption)
-                            .foregroundStyle(HandworkStyle.textSecondary).lineLimit(1)
-                            .truncationMode(.middle).frame(maxWidth: 210, alignment: .leading)
+                        if let savedFile {
+                            Text(verbatim: savedFile.lastPathComponent).font(HandworkStyle.caption)
+                                .foregroundStyle(HandworkStyle.textSecondary).lineLimit(1)
+                                .truncationMode(.middle).frame(maxWidth: 210, alignment: .leading)
+                        }
                     }
-                    Button("在访达中显示") { [weak self] in
-                        self?.dismissStatus()
-                        NSWorkspace.shared.activateFileViewerSelecting([savedFile])
+                    if let savedFile {
+                        Button("在访达中显示") { [weak self] in
+                            self?.dismissStatus()
+                            NSWorkspace.shared.activateFileViewerSelecting([savedFile])
+                        }
+                    } else if let recognizedText {
+                        Button("复制识别结果") { [weak self] in
+                            guard let self else { return }
+                            let result = CaptureTextCopy.write(recognizedText, to: self.pasteboard)
+                            if case .copied = result { self.didCopyImage?() }
+                            self.showTextFeedback(result, at: rect)
+                        }
                     }
-                    .buttonStyle(HandworkSecondaryButtonStyle())
                 }
+                .buttonStyle(HandworkSecondaryButtonStyle())
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(HandworkStyle.surface, in: HandworkStyle.shape(HandworkStyle.Radius.card))
                 .overlay {
@@ -512,7 +588,7 @@ final class CaptureController: NSObject {
         let frame = CaptureGeometry.inside(CGRect(origin: origin, size: size), safe)
         let notice = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         notice.isOpaque = false; notice.backgroundColor = .clear; notice.level = .floating
-        notice.ignoresMouseEvents = savedFile == nil
+        notice.ignoresMouseEvents = savedFile == nil && recognizedText == nil
         notice.isReleasedWhenClosed = false; notice.hidesOnDeactivate = false
         notice.title = text; notice.isExcludedFromWindowsMenu = true
         notice.setAccessibilityHelp(savedFile?.lastPathComponent)
@@ -526,7 +602,7 @@ final class CaptureController: NSObject {
         }
         statusExpiry = Task { [weak self, weak notice] in
             let fade = symbol != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            let duration = savedFile != nil ? 6500 : (symbol == nil ? 1000 : (fade ? 1400 : 1600))
+            let duration = savedFile != nil || recognizedText != nil ? 6500 : (symbol == nil ? 1000 : (fade ? 1400 : 1600))
             do { try await Task.sleep(for: .milliseconds(duration)) }
             catch { return }
             guard let notice, self?.status === notice else { return }
@@ -541,30 +617,42 @@ final class CaptureController: NSObject {
         }
     }
 
-    func canLeaveEditors() -> Bool {
+    func canLeaveEditors(includingPins: Bool = false) -> Bool {
+        guard !includingPins || pins.canClosePins() else { return false }
         guard let selector = panel?.contentView as? RegionSelector else { return true }
-        guard !selector.saving else { return false }
+        guard !selector.saving, panel?.attachedSheet == nil else {
+            panel?.makeKeyAndOrderFront(nil)
+            return false
+        }
         selector.canvas?.finishText()
-        guard selector.canvas?.marks.isEmpty == false else { return true }
-        let alert = NSAlert()
-        alert.messageText = "放弃当前截图标注？"
-        alert.addButton(withTitle: "继续编辑")
-        alert.addButton(withTitle: "放弃标注")
-        alert.window.level = .screenSaver
-        guard alert.runModal() == .alertSecondButtonReturn else {
+        guard selector.canvas?.hasPendingChanges == true else { return true }
+        guard confirmDiscardCapture() else {
             panel?.makeKeyAndOrderFront(nil); return false
         }
         return true
     }
-    func canLeaveTranslationDrafts() -> Bool {
-        let draft = textWindows.values.first { !$0.editor.input.isEmpty && $0.editor.input != $0.initialText }
-        guard draft != nil || workspaceEditor?.input.isEmpty == false else { return true }
+    var confirmDiscardCapture: () -> Bool = {
+        let alert = NSAlert()
+        alert.messageText = "放弃当前截图标注？"
+        alert.addButton(withTitle: "继续编辑").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "放弃标注").hasDestructiveAction = true
+        alert.window.level = .screenSaver
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+    var confirmDiscardTranslation: () -> Bool = {
         let alert = NSAlert()
         alert.messageText = "放弃已修改的翻译原文？"
-        alert.addButton(withTitle: "继续编辑")
-        alert.addButton(withTitle: "放弃修改")
-        guard alert.runModal() != .alertSecondButtonReturn else { return true }
+        alert.addButton(withTitle: "继续编辑").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "放弃修改").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func canLeaveTranslationDrafts() -> Bool {
+        let draft = textWindows.values.first(where: \.hasEditedInput)
+        guard draft != nil || workspaceEditor?.input.isEmpty == false || selectionTranslation.hasEditedInput else { return true }
+        if confirmDiscardTranslation() { return true }
         if let draft { draft.window.makeKeyAndOrderFront(nil) }
+        else if selectionTranslation.hasEditedInput { selectionTranslation.focusDraft() }
         else { resumeWorkspaceTranslation?() }
         return false
     }

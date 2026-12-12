@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 struct WindowDrag {
@@ -75,9 +76,16 @@ final class WindowManager: ObservableObject {
     @Published private(set) var ignored: [String: String] {
         didSet { defaults.set(ignored, forKey: "windows.ignored"); onIgnoredChange?() }
     }
-    var enabled = false { didSet { updateMonitors() } }
-    private(set) var originals: [ManagedWindow: CGRect] = [:]
+    var enabled = false {
+        didSet {
+            if !enabled { feedback.dismiss() }
+            updateMonitors()
+        }
+    }
+    @Published private(set) var originals: [ManagedWindow: CGRect] = [:]
     private var history: [ManagedWindow] = []
+    private var closedWindows: AnyCancellable?
+    private let feedback = WindowCommandFeedback()
     private var monitor: WindowMouseMonitor?
     private var pendingDrop: Task<Void, Never>?
     private var preview: SnapPreviewPanel?
@@ -94,6 +102,11 @@ final class WindowManager: ObservableObject {
         dragEnabled = defaults.object(forKey: "windows.drag") as? Bool ?? true
         restoreOnDrag = defaults.object(forKey: "windows.unsnap") as? Bool ?? true
         ignored = defaults.dictionary(forKey: "windows.ignored") as? [String: String] ?? [:]
+        // 复用同一个窗口对象时不能沿用上次关闭前的位置，也不能因还原记录长期持有已关窗口。
+        closedWindows = NotificationCenter.default.publisher(for: NSWindow.willCloseNotification).sink { [weak self] note in
+            guard let self, let window = note.object as? NSWindow, originals[.local(window)] != nil else { return }
+            forget(.local(window))
+        }
     }
 
     func ignore(_ app: NSRunningApplication) {
@@ -103,17 +116,43 @@ final class WindowManager: ObservableObject {
 
     func include(_ id: String) { ignored.removeValue(forKey: id) }
 
+    func hasHistory(in app: NSRunningApplication) -> Bool {
+        // 展示菜单时不主动向外部应用索取窗口信息。实际执行还原时再验证前台窗口。
+        originals.keys.contains { $0.belongs(to: app) }
+    }
+
     func perform(_ command: WindowCommand, on app: NSRunningApplication?) {
-        guard enabled, let app, ignored[app.bundleIdentifier ?? ""] == nil else { return }
+        guard enabled else { return }
         endDrag()
-        if app != .current && !AXIsProcessTrusted() { PermissionState.openAccessibilitySettings(); return }
-        guard let window = ManagedWindow.focused(in: app), let frame = window.frame,
-              let target = command.destination(for: frame, screens: WindowCoordinates.visibleAreas, original: originals[window]) else {
-            NSSound.beep(); return
+        feedback.dismiss()
+        guard let app, !app.isTerminated, !app.isHidden else { feedback.show(.noWindow); return }
+        guard ignored[app.bundleIdentifier ?? ""] == nil else { return }
+        guard let front = NSWorkspace.shared.frontmostApplication, front == app || front == .current else {
+            feedback.show(.changed); return
         }
-        if apply(target, to: window, current: frame, original: frame) {
-            if command == .restore { forget(window) }
-        } else { NSSound.beep() }
+        if app != .current && !AXIsProcessTrusted() { PermissionState.openAccessibilitySettings(); return }
+        guard let window = ManagedWindow.focused(in: app) else { feedback.show(.noWindow); return }
+        if let issue = execute(command, on: window, screens: WindowCoordinates.visibleAreas) { feedback.show(issue) }
+    }
+
+    func execute(_ command: WindowCommand, on window: ManagedWindow, screens: [CGRect]) -> WindowCommandIssue? {
+        if command.changesDisplay && screens.filter(\.isWindowArea).count < 2 { return .oneScreen }
+        if command == .restore && originals[window] == nil { return .noOriginal }
+        guard let frame = window.frame,
+              let target = command.destination(for: frame, screens: screens, original: originals[window]) else {
+            return .noWindow
+        }
+        let fitted: CGRect
+        if command.changesDisplay && frame.size != target.size && !window.allowsResize,
+           let index = WindowCommand.screenIndex(for: target, in: screens) {
+            // 固定尺寸的窗口可以移动。换屏时沿用其原始大小，尽量保持同一对齐方式。
+            fitted = ManagedWindow.align(target, size: frame.size, within: screens[index])
+        } else {
+            fitted = window.constrained(target, within: screens)
+        }
+        guard apply(fitted, to: window, current: frame, original: frame) else { return .notResizable }
+        if command == .restore { forget(window) }
+        return nil
     }
 
     private func forget(_ window: ManagedWindow) {
@@ -169,6 +208,10 @@ final class WindowManager: ObservableObject {
             guard number > 0, let id = CGWindowID(exactly: number), let info = windowInfo(id),
                   let frame = WindowDrag.startFrame(at: point, reported: info.frame, focusedFrame: focusedFrame(of: info.pid))
             else { return }
+            if info.pid == ProcessInfo.processInfo.processIdentifier {
+                guard let window = NSApp.windows.first(where: { $0.windowNumber == number }),
+                      ManagedWindow.eligible(window), window.styleMask.contains(.resizable) else { return }
+            }
             drag = Drag(number: id, pid: info.pid, gesture: WindowDrag(start: frame, down: point))
         case .leftMouseDragged:
             guard var session = drag, session.gesture.hasTravelled(to: point) else { return }
@@ -181,8 +224,10 @@ final class WindowManager: ObservableObject {
             let frame = info?.pid == session.pid ? info?.frame : nil
             session.gesture.update(at: point, windowFrame: frame, displays: WindowCoordinates.displays)
             drag = session
-            if let tile = session.gesture.tile, let edge = session.gesture.edge {
-                showPreview(tile, command: edge)
+            if let tile = session.gesture.tile, let edge = session.gesture.edge, let display = session.gesture.display {
+                if app == .current, let window = NSApp.windows.first(where: { $0.windowNumber == Int(session.number) }) {
+                    showPreview(ManagedWindow.local(window).constrained(tile, within: [display.visibleArea]), command: edge)
+                } else { showPreview(tile, command: edge) }
             } else { hidePreview() }
         case .leftMouseUp:
             let released = drag
@@ -221,12 +266,13 @@ final class WindowManager: ObservableObject {
         guard let window = ManagedWindow.focused(in: app), let frame = window.frame, frame.matchesWindowFrame(info.frame) else { return false }
         if case .local(let local) = window, local.windowNumber != Int(session.number) { return true }
         if let tile {
-            _ = apply(tile, to: window, current: frame, original: gesture.start)
+            _ = apply(window.constrained(tile, within: [area]), to: window, current: frame, original: gesture.start)
         } else if let original = originals[window] {
             let fraction = (gesture.down.x - gesture.start.minX) / gesture.start.width
-            let rect = CGRect(x: point.x - original.width * fraction, y: point.y - (gesture.down.y - gesture.start.minY),
-                              width: original.width, height: original.height).clamped(to: area)
-            if window.apply(rect, from: frame) { forget(window) }
+            let size = original.clamped(to: area).size
+            let rect = CGRect(x: point.x - size.width * fraction, y: point.y - (gesture.down.y - gesture.start.minY),
+                              width: size.width, height: size.height).clamped(to: area)
+            if window.apply(window.constrained(rect, within: [area]), from: frame) { forget(window) }
         }
         return true
     }

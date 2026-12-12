@@ -30,7 +30,8 @@ final class ProxyRoutingTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         var savedJSON = Data()
-        let model = ProxyController(defaults: defaults) { savedJSON = try JSONEncoder().encode($0) }
+        let model = ProxyController(defaults: defaults, systemSettings: .init(pending: { false }),
+                                    saveLibrary: { savedJSON = try JSONEncoder().encode($0) })
         model.corePath = ""
         func source(_ id: UUID, _ names: [(String, String)]) -> RelaySource {
             let nodes = names.map { RelayNode(id: $0.0, name: $0.1, kind: "http", config: Data()) }
@@ -139,7 +140,7 @@ final class ProxyRoutingTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         var saved: RelayLibrary?
-        let model = ProxyController(defaults: defaults, saveLibrary: { saved = $0 })
+        let model = ProxyController(defaults: defaults, systemSettings: .init(pending: { false }), saveLibrary: { saved = $0 })
         model.corePath = ""
         let fixture = #"""
         {"proxies":[
@@ -175,7 +176,7 @@ final class ProxyRoutingTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         var saved: RelayLibrary?
-        let model = ProxyController(defaults: defaults, saveLibrary: { saved = $0 })
+        let model = ProxyController(defaults: defaults, systemSettings: .init(pending: { false }), saveLibrary: { saved = $0 })
         model.corePath = ""
         let fixture = #"""
         {"proxies":[
@@ -249,7 +250,7 @@ final class ProxyRoutingTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
         var saved: RelayLibrary?
-        let model = ProxyController(defaults: defaults, saveLibrary: { saved = $0 })
+        let model = ProxyController(defaults: defaults, systemSettings: .init(pending: { false }), saveLibrary: { saved = $0 })
         model.corePath = ""
         let cnPreset = try XCTUnwrap(RelayRulePreset.all.first { $0.id == "cn-common" })
         await model.setPreset(cnPreset, action: .proxy)

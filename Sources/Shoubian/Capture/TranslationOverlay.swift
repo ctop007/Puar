@@ -131,8 +131,10 @@ struct TranslationOverlay: View {
     let document: TranslatedDocument
     let close: () -> Void
     @Environment(\.displayScale) private var scale
+    @State private var slowRecognition = false
 
     private var statusMessage: String {
+        if model.phase == .recognizing && slowRecognition { return "仍在识别，按 Esc 取消" }
         if model.phase == .working && desktop.isPreviewingRecognizedText {
             let count = desktop.recognizedCharacterCount
             return count > 0 ? "已识别 \(count) 字，正在翻译…" : "已识别文字，正在翻译…"
@@ -161,6 +163,12 @@ struct TranslationOverlay: View {
                 }
                 .accessibilityAction(.escape, close)
         }.ignoresSafeArea().clipped()
+        .task(id: model.phase == .recognizing) {
+            slowRecognition = false
+            guard model.phase == .recognizing else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if !Task.isCancelled { slowRecognition = true }
+        }
     }
 
     private var statusPill: some View {

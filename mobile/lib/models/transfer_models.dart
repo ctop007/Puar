@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 /// 局域网快传协议常量（与电脑端 Puar 保持一致）。
 abstract final class TransferProtocol {
@@ -8,6 +9,45 @@ abstract final class TransferProtocol {
   static const String announceType = 'puar_drop_announce';
   static const String probeType = 'puar_drop_probe';
   static const String qrScheme = 'puardrop';
+
+  /// 每次用户选取独立编号。任务重试沿用同一编号，供电脑查找已落盘的回执。
+  static String newUploadId() {
+    final random = Random.secure();
+    final bytes = List.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-'
+        '${hex.substring(16, 20)}-${hex.substring(20)}';
+  }
+}
+
+/// 允许直接粘贴电脑复制的网页地址，保留非默认端口；错误端口不能静默回退。
+class ComputerAddress {
+  final String host;
+  final int port;
+
+  const ComputerAddress(this.host, this.port);
+
+  static ComputerAddress? tryParse(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty || text.contains(RegExp(r'\s'))) return null;
+    final input = text.contains('://') ? text : 'http://$text';
+    final uri = Uri.tryParse(input);
+    if (uri == null ||
+        uri.scheme != 'http' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.host.contains('%') ||
+        text.contains(r'\')) {
+      return null;
+    }
+    final authority = input.split('://').last.split(RegExp(r'[/?#]')).first;
+    if (authority.endsWith(':')) return null;
+    final port = uri.hasPort || authority.endsWith(':80') ? uri.port : TransferProtocol.defaultHttpPort;
+    if (port < 1 || port > 65535) return null;
+    return ComputerAddress(uri.host, port);
+  }
 }
 
 /// 通过局域网 UDP 嗅探到的在线电脑设备。
@@ -113,45 +153,44 @@ class SavedComputer {
   }
 
   Map<String, dynamic> toJson() => {
-        'deviceId': deviceId,
-        'deviceName': deviceName,
-        'lastHost': lastHost,
-        'hosts': hosts,
-        'port': port,
-        'token': token,
-        'saveDirName': saveDirName,
-        'lastConnectedAt': lastConnectedAt.toIso8601String(),
-      };
+    'deviceId': deviceId,
+    'deviceName': deviceName,
+    'lastHost': lastHost,
+    'hosts': hosts,
+    'port': port,
+    'token': token,
+    'saveDirName': saveDirName,
+    'lastConnectedAt': lastConnectedAt.toIso8601String(),
+  };
 
   static SavedComputer? fromJson(Map<String, dynamic> json) {
-    final deviceId = (json['deviceId'] as String?)?.trim() ?? '';
-    final token = (json['token'] as String?)?.trim() ?? '';
-    final lastHost = (json['lastHost'] as String?)?.trim() ?? '';
-    final port = (json['port'] as num?)?.toInt() ?? 0;
-    if (deviceId.isEmpty || token.isEmpty || lastHost.isEmpty || port <= 0) {
+    // 一条旧记录损坏时，只忽略该记录，其他电脑仍然可用。
+    String read(String key) => json[key] is String ? (json[key] as String).trim() : '';
+    final deviceId = read('deviceId');
+    final token = read('token');
+    final lastHost = read('lastHost');
+    final port = json['port'];
+    if (port is! int) return null;
+    if (deviceId.isEmpty || token.isEmpty || lastHost.isEmpty || port <= 0 || port > 65535) {
       return null;
     }
     final hosts = <String>[];
     final rawHosts = json['hosts'];
     if (rawHosts is List) {
-      for (final item in rawHosts) {
-        final ip = item.toString().trim();
+      for (final item in rawHosts.whereType<String>()) {
+        final ip = item.trim();
         if (ip.isNotEmpty && !hosts.contains(ip)) hosts.add(ip);
       }
     }
     if (!hosts.contains(lastHost)) hosts.insert(0, lastHost);
     return SavedComputer(
       deviceId: deviceId,
-      deviceName: (json['deviceName'] as String?)?.trim().isNotEmpty == true
-          ? (json['deviceName'] as String).trim()
-          : 'Mac 电脑',
+      deviceName: read('deviceName').isNotEmpty ? read('deviceName') : 'Mac 电脑',
       lastHost: lastHost,
       hosts: hosts,
       port: port,
       token: token,
-      saveDirName: (json['saveDirName'] as String?)?.trim().isNotEmpty == true
-          ? (json['saveDirName'] as String).trim()
-          : '下载',
+      saveDirName: read('saveDirName').isNotEmpty ? read('saveDirName') : '下载',
       lastConnectedAt: DateTime.tryParse(json['lastConnectedAt']?.toString() ?? '') ?? DateTime.now(),
     );
   }
@@ -187,11 +226,7 @@ class QrPairPayload {
     final hostsRaw = uri.queryParameters['hosts']?.trim() ?? '';
     final port = int.tryParse(uri.queryParameters['port'] ?? '') ?? (isWebScheme ? uri.port : 0);
     final code = uri.queryParameters['code']?.trim() ?? '';
-    final hosts = hostsRaw
-        .split(',')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
+    final hosts = hostsRaw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     if (isWebScheme && uri.host.isNotEmpty && !hosts.contains(uri.host)) {
       hosts.insert(0, uri.host);
     }
@@ -213,11 +248,13 @@ class PendingUploadFile {
   final String path;
   final String name;
   final int size;
+  final bool isShareCopy;
 
   const PendingUploadFile({
     required this.path,
     required this.name,
     required this.size,
+    this.isShareCopy = false,
   });
 }
 
@@ -227,17 +264,13 @@ class IncomingComputerFile {
   final String fileName;
   final int size;
 
-  const IncomingComputerFile({
-    required this.id,
-    required this.fileName,
-    required this.size,
-  });
+  const IncomingComputerFile({required this.id, required this.fileName, required this.size});
 
   static IncomingComputerFile? fromJson(Map<String, dynamic> json) {
     final id = (json['id'] as String?)?.trim() ?? '';
     final name = (json['fileName'] as String?)?.trim() ?? '';
-    final size = (json['size'] as num?)?.toInt() ?? 0;
-    if (id.isEmpty || name.isEmpty) return null;
+    final size = (json['size'] as num?)?.toInt() ?? -1;
+    if (id.isEmpty || name.isEmpty || size < 0 || json['status'] == 'sending') return null;
     return IncomingComputerFile(id: id, fileName: name, size: size);
   }
 }
@@ -252,12 +285,14 @@ class UploadTaskItem {
   final String fileName;
   final int totalBytes;
   final bool isIncoming;
+  final bool isShareCopy;
   final String? remoteId;
   int sentBytes;
   double bytesPerSecond;
   UploadStatus status;
   String? savedName;
   String? errorMessage;
+  bool attempted = false;
 
   UploadTaskItem({
     required this.id,
@@ -265,6 +300,7 @@ class UploadTaskItem {
     required this.fileName,
     required this.totalBytes,
     this.isIncoming = false,
+    this.isShareCopy = false,
     this.remoteId,
     this.sentBytes = 0,
     this.bytesPerSecond = 0,

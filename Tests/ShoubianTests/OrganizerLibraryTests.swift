@@ -55,6 +55,188 @@ final class OrganizerLibraryTests: XCTestCase {
         XCTAssertEqual(try OrganizerStore(url: database).items().first?.body, revised)
     }
 
+    @MainActor func testLiveEditorSurvivesAnExternalDeleteAndSavesTheVisibleDraftAsACopy() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let db = root.appendingPathComponent("desk.sqlite")
+        let desk = OrganizerController(database: db)
+        let other = try OrganizerStore(url: db)
+        let note = DeskItem(kind: .note, title: "独立编辑", body: "原文")
+        XCTAssertTrue(desk.save(note))
+        desk.section = "笔记"
+        desk.beginEditing(try XCTUnwrap(desk.items.first))
+        let size = NSSize(width: 730, height: 430)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: DeskView(model: desk))
+        window.contentView = host
+        window.setContentSize(size)
+        @MainActor func settle() async throws {
+            for _ in 0..<4 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(15)) }
+        }
+        @MainActor func bodyField(_ view: NSView) -> NSTextView? {
+            if let text = view as? NSTextView, text.isEditable, !text.isFieldEditor { return text }
+            return view.subviews.lazy.compactMap(bodyField).first
+        }
+        try await settle()
+        let body = try XCTUnwrap(bodyField(host))
+        let revised = "仍在编辑的草稿🖋️"
+        body.insertText(revised, replacementRange: NSRange(location: 0, length: body.string.utf16.count))
+        try await settle()
+        try other.remove(note.id)
+        desk.refreshItems()
+        try await settle()
+        XCTAssertEqual(bodyField(host)?.string, revised)
+        let save = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "s",
+            charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1))
+        XCTAssertTrue(window.performKeyEquivalent(with: save))
+        try await settle()
+        XCTAssertTrue(try other.items().isEmpty)
+        XCTAssertEqual(bodyField(host)?.string, revised)
+        XCTAssertTrue(window.performKeyEquivalent(with: save))
+        try await settle()
+        let copy = try XCTUnwrap(other.items().first)
+        XCTAssertNotEqual(copy.id, note.id)
+        XCTAssertEqual(copy.body, revised)
+        XCTAssertEqual(desk.selection, copy.id)
+        XCTAssertNil(desk.editingNote)
+    }
+
+    @MainActor func testCompletingMiddleOrLastTaskKeepsTheAdjacentSelection() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = OrganizerController(database: root.appendingPathComponent("desk.sqlite"))
+        for i in 1...4 { XCTAssertTrue(desk.save(DeskItem(kind: .todo, title: "任务 \(i)", sortOrder: Double(i)))) }
+        let ids = desk.pendingTodos.map(\.id)
+        desk.selection = ids[2]
+        let size = NSSize(width: 620, height: 410)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: DeskView(model: desk))
+        window.contentView = host
+        window.setContentSize(size)
+        @MainActor func settle() async throws {
+            for _ in 0..<4 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(15)) }
+        }
+        try await settle()
+        desk.complete(ids[2])
+        try await settle()
+        XCTAssertEqual(desk.selection, ids[3])
+        desk.complete(ids[3])
+        try await settle()
+        XCTAssertEqual(desk.selection, ids[1])
+        XCTAssertEqual(desk.undoID, ids[3])
+    }
+
+    @MainActor func testRefreshingWhileEditingPreservesDraftImagesAndOnlyPrunesRemovedReferences() throws {
+        try inFolder { root in
+            let db = root.appendingPathComponent("desk.sqlite")
+            let desk = OrganizerController(database: db)
+            let note = DeskItem(kind: .note, title: "图纸", body: "![甲](a.png)\n![乙](b.png)",
+                                images: ["a.png": png, "b.png": png])
+            XCTAssertTrue(desk.save(note))
+            var summary = try XCTUnwrap(desk.items.first)
+            XCTAssertNil(summary.images)
+            summary.title = "修改标题"
+            summary.body = "![乙](b.png)"
+            try desk.persist(summary, existing: true)
+            let saved = try XCTUnwrap(desk.items.first)
+            XCTAssertEqual(try desk.withPictures(saved).images, ["b.png": png])
+            desk.beginEditing(saved)
+            let store = try OrganizerStore(url: db)
+            try store.remove(saved.id)
+            desk.refreshItems()
+            XCTAssertTrue(desk.items.isEmpty)
+            var draft = try XCTUnwrap(desk.editingRecord)
+            XCTAssertEqual(draft.images, ["b.png": png])
+            draft.body += "\n继续写完这一段"
+            XCTAssertThrowsError(try desk.persist(draft, existing: true)) { XCTAssertTrue($0 is DeskRevisionConflict) }
+            let copyID = try desk.saveCopy(draft)
+            let copy = try XCTUnwrap(store.items().first)
+            XCTAssertEqual(copy.id, copyID)
+            XCTAssertEqual(copy.body, draft.body)
+            XCTAssertEqual(copy.images, ["b.png": png])
+            XCTAssertEqual(desk.selection, note.id)
+        }
+    }
+
+    @MainActor func testSavingIndependentClipboardDraftDoesNotInterruptOpenNote() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = OrganizerController(database: root.appendingPathComponent("desk.sqlite"))
+        XCTAssertTrue(desk.save(DeskItem(kind: .note, title: "校对笔记")))
+        let note = try XCTUnwrap(desk.items.first)
+        desk.beginEditing(note)
+        let draft = splitTodoDraft("安排二校\n请核对印刷稿")
+        var closed = false
+        let editor = DeskEditor(item: draft, existing: false, model: desk, cancel: { closed = true },
+                                change: { _, _ in }, selectOnSave: false)
+        let size = NSSize(width: 340, height: 260)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: editor)
+        window.contentView = host
+        window.setContentSize(size)
+        for _ in 0..<4 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(20)) }
+        let save = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "s",
+            charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1))
+        XCTAssertTrue(window.performKeyEquivalent(with: save))
+        XCTAssertTrue(closed)
+        XCTAssertEqual(desk.selection, note.id)
+        XCTAssertEqual(desk.editingNote, note.id)
+        XCTAssertEqual(desk.pendingTodos.map(\.title), ["安排二校"])
+        XCTAssertEqual(desk.pendingTodos.first?.body, "请核对印刷稿")
+    }
+
+    @MainActor func testCompletionUndoIsInvalidatedWhenAnotherEditorUpdatesTheRecord() throws {
+        try inFolder { root in
+            let db = root.appendingPathComponent("desk.sqlite")
+            let desk = OrganizerController(database: db)
+            let task = DeskItem(kind: .todo, title: "整理样本")
+            XCTAssertTrue(desk.save(task))
+            desk.complete(task.id)
+            XCTAssertEqual(desk.undoID, task.id)
+            desk.refreshItems()
+            XCTAssertEqual(desk.undoID, task.id)
+            let store = try OrganizerStore(url: db)
+            var edited = try XCTUnwrap(store.items().first)
+            edited.title = "带回样本"
+            edited.updated = edited.updated.addingTimeInterval(1)
+            try store.save(edited)
+            desk.refreshItems()
+            XCTAssertNil(desk.undoID)
+            XCTAssertNotNil(desk.items.first?.completed)
+        }
+    }
+
+    func testTimeFiltersCombineWithTagsAndResetWithoutClearingSearch() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let tomorrow = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: now))
+        var filters = DeskLibraryFilters(query: "图", tag: "校对", schedule: "明天", priority: .high)
+        var task = DeskItem(kind: .todo, title: "审图", scheduled: tomorrow, tags: ["校对"], priority: .high)
+        XCTAssertTrue(filters.includes(task, now: now))
+        XCTAssertEqual(filters.draftDate(now: now), tomorrow)
+        task.scheduled = now
+        XCTAssertFalse(filters.includes(task, now: now))
+        filters.schedule = "已逾期"
+        XCTAssertFalse(filters.includes(task, now: now))
+        task.scheduled = now.addingTimeInterval(-60)
+        XCTAssertTrue(filters.includes(task, now: now))
+        task.scheduled = nil
+        XCTAssertFalse(filters.includes(task, now: now))
+        filters.clearFilters()
+        XCTAssertEqual(filters, DeskLibraryFilters(query: "图"))
+        XCTAssertTrue(filters.includes(task, now: now))
+    }
+
     @MainActor func testEditedRecordStaysReachableWithoutDroppingMatchingFilters() throws {
         try inFolder { root in
             let url = root.appendingPathComponent("notes.sqlite")

@@ -98,12 +98,38 @@ package struct FinderSelection: Codable, Equatable {
     package let isContainer: Bool
 
     package init?(items: [URL], target: URL?, isContainer: Bool) {
-        let selection = isContainer || items.isEmpty ? [target].compactMap { $0 } : items
-        guard !selection.isEmpty, selection.allSatisfy(\.isFileURL) else { return nil }
-        self.urls = selection
+        let raw = isContainer || items.isEmpty ? [target].compactMap { $0 } : items
+        guard !raw.isEmpty, raw.allSatisfy(\.isFileURL) else { return nil }
+        // 按标准化路径保序去重，避免访达偶发重复返回同一项导致多行路径重复。
+        var seen = Set<String>()
+        var deduplicated = [URL]()
+        deduplicated.reserveCapacity(raw.count)
+        for url in raw {
+            let key = url.standardizedFileURL.path
+            if seen.insert(key).inserted {
+                deduplicated.append(url)
+            }
+        }
+        guard !deduplicated.isEmpty else { return nil }
+        self.urls = deduplicated
         self.isContainer = isContainer
     }
 
+    /// 当点击菜单项时结合访达实时多选列表校准非容器选区，确保多选文件完整参与操作。
+    package func resolved(liveItems: [URL]) -> FinderSelection {
+        guard !isContainer, let refreshed = FinderSelection(items: liveItems, target: nil, isContainer: false) else {
+            return self
+        }
+        return refreshed
+    }
+
+    /// 生成跨进程右键菜单去重指纹，使用排序后的标准化路径屏蔽不同实例返回顺序差异。
+    package func menuSignature(menuKind: Int) -> String {
+        let normalized = urls.map { $0.standardizedFileURL.path }.sorted().joined(separator: "\0")
+        return "\(menuKind)|\(isContainer ? 1 : 0)|\(normalized)"
+    }
+
+    /// 导出复制到剪贴板的路径或文件名，选中多个文件时统一按换行符分隔。
     package func copiedText(paths: Bool) -> String {
         urls.map { paths ? $0.path : $0.lastPathComponent }.joined(separator: "\n")
     }

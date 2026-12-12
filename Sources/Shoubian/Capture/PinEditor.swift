@@ -4,9 +4,9 @@ import AppKit
 final class PinEditor: NSObject, NSWindowDelegate {
     let window: NSPanel
     let canvas: MarkCanvas
+    var hasPendingChanges: Bool { canvas.hasPendingChanges }
     private var completion: ((CGImage?) -> Void)?
     private var result: CGImage?
-    private var recognition: Task<Void, Never>?
     private var palette: RegionStylePalette?
     private let toolbarWidth: CGFloat
     private lazy var toolbar = RegionToolbar(pinEditorWidth: toolbarWidth, target: self, action: #selector(choose(_:)))
@@ -46,7 +46,7 @@ final class PinEditor: NSObject, NSWindowDelegate {
             default: break
             }
         }
-        canvas.onChange = { [weak self] in self?.recognition?.cancel(); self?.updateControls() }
+        canvas.onChange = { [weak self] in self?.updateControls() }
         select(canvas.tool)
         window.initialFirstResponder = canvas
     }
@@ -56,15 +56,32 @@ final class PinEditor: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
     func cancel() { window.close() }
+    func confirmDiscard(_ discard: @escaping () -> Void) {
+        guard window.attachedSheet == nil else { return }
+        canvas.finishText()
+        guard hasPendingChanges else { discard(); return }
+        show()
+        let alert = NSAlert()
+        alert.messageText = "放弃这张贴图的标注？"
+        alert.addButton(withTitle: "继续编辑").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "放弃标注").hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertSecondButtonReturn { discard() }
+        }
+    }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        confirmDiscard { [weak self] in self?.cancel() }
+        return false
+    }
     func windowWillClose(_ notification: Notification) {
-        recognition?.cancel()
+        canvas.onChange = nil
+        canvas.cancelRedaction()
         let callback = completion
         completion = nil
         callback?(result)
     }
 
     private func select(_ tool: AnnotationTool) {
-        recognition?.cancel()
         canvas.finishText()
         canvas.tool = tool
         palette?.removeFromSuperview()
@@ -84,15 +101,20 @@ final class PinEditor: NSObject, NSWindowDelegate {
         window.makeFirstResponder(canvas)
     }
     private func updateControls() {
+        window.title = canvas.isRedacting ? "正在打码…" : "贴图标注"
         for case let button as RegionToolButton in toolbar.subviews { button.update(canvas: canvas) }
         palette?.update(canvas)
     }
     @objc private func choose(_ button: RegionToolButton) {
+        if canvas.isRedacting {
+            if button.item == .cancel { canvas.cancelRedaction() }
+            return
+        }
         if let tool = button.item.tool { select(tool); return }
         switch button.item {
         case .undo: canvas.undoMark()
         case .redo: canvas.redoMark()
-        case .cancel: cancel()
+        case .cancel: confirmDiscard { [weak self] in self?.cancel() }
         case .finishAnnotation:
             guard let image = canvas.flattened() else { NSSound.beep(); return }
             result = image
@@ -101,20 +123,15 @@ final class PinEditor: NSObject, NSWindowDelegate {
         }
     }
     private func redactText() {
-        recognition?.cancel()
-        guard let image = canvas.flattened() else { return }
-        recognition = Task { [weak self] in
-            do {
-                let lines = try await CaptureOCR.lines(image)
-                guard !Task.isCancelled, let self else { return }
-                let regions = CaptureOCR.sensitiveRegions(in: lines, size: canvas.snapshot.frame.size)
-                if regions.isEmpty {
-                    let alert = NSAlert()
-                    alert.messageText = "未识别到手机号、邮箱或证件号码"
-                    alert.beginSheetModal(for: window) { _ in }
-                } else { canvas.redactRegions(regions) }
-            } catch {
-                guard !Task.isCancelled, let self else { return }
+        canvas.toggleRedaction { [weak self] result in
+            guard let self, window.attachedSheet == nil else { return }
+            switch result {
+            case .success(0):
+                let alert = NSAlert()
+                alert.messageText = "未识别到手机号、邮箱或证件号码"
+                alert.beginSheetModal(for: window) { _ in }
+            case .success: break
+            case .failure(let error):
                 NSAlert(error: error).beginSheetModal(for: window) { _ in }
             }
         }

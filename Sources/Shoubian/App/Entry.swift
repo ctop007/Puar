@@ -21,6 +21,7 @@ enum Entry {
             catch { fputs("无法创建权限报告。\n",stderr); exit(1) }
         }
         app.setActivationPolicy(.regular)
+        LegacyPreferencesMigration.migrateIfNeeded()
         let delegate = AppDelegate()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }

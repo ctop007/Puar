@@ -146,22 +146,66 @@ private struct ClipTextInput: View {
     }
 }
 
+/// 窗口关闭与退出应用使用同一份草稿，保存期间不接受重复提交或新的编辑。
+@MainActor
+final class SnippetEditorDraft: ObservableObject {
+    private let original: ClipItem?
+    private let initialGroup: String
+    @Published var title: String
+    @Published var group: String
+    @Published var text: String
+    @Published private(set) var saving = false
+    @Published private(set) var failure = ""
+    @Published private(set) var conflict = false
+    private(set) var savedID: UUID?
+
+    init(item: ClipItem?, group: String) {
+        original = item
+        initialGroup = item?.group ?? group
+        title = item?.name ?? ""
+        self.group = initialGroup
+        text = item?.text ?? ""
+    }
+
+    var hasChanges: Bool {
+        savedID == nil && (title != (original?.name ?? "") || group != initialGroup || text != (original?.text ?? ""))
+    }
+    var tooLarge: Bool { text.utf8.count > 64 * 1024 }
+    var canSave: Bool {
+        !saving && savedID == nil && !tooLarge && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func save(using controller: ClipboardController, finish: @escaping @MainActor () -> Void) {
+        guard canSave else { return }
+        saving = true
+        failure = ""
+        let prior = conflict ? nil : original
+        let title = title, group = group, text = text
+        controller.changeSnippets({ store in
+            try store.saveSnippet(id: prior?.id, text: text, name: title, group: group, replacing: prior)
+        }) { [weak self] result in
+            guard let self else { return }
+            self.saving = false
+            switch result {
+            case .success(let id):
+                self.savedID = id
+                finish()
+            case .failure(let error):
+                if case SnippetError.changed = error { self.conflict = true }
+                self.failure = error.localizedDescription
+            }
+        }
+    }
+}
+
 struct ClipEditor: View {
     @ObservedObject var controller: ClipboardController
+    @ObservedObject var draft: SnippetEditorDraft
     let cancel: () -> Void
-    let save: (String, String, String) -> Void
-    @State private var title: String
-    @State private var group: String
-    @State private var text: String
+    let finish: () -> Void
 
-    init(item: ClipItem?, group: String = "常用", controller: ClipboardController, cancel: @escaping () -> Void, save: @escaping (String, String, String) -> Void) {
-        self.controller = controller
-        self.cancel = cancel
-        self.save = save
-        _title = State(initialValue: item?.name ?? "")
-        _group = State(initialValue: item?.group ?? group)
-        _text = State(initialValue: item?.text ?? "")
-    }
+    private func save() { draft.save(using: controller, finish: finish) }
+
     private func field(_ label: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: label).font(HandworkStyle.rowTitle).accessibilityHidden(true)
@@ -172,18 +216,17 @@ struct ClipEditor: View {
     }
 
     var body: some View {
-        let tooLarge = text.utf8.count > 64 * 1024
         VStack(alignment: .leading, spacing: 10) {
             HandworkCard(padding: 12) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top, spacing: 10) {
-                        field("片段名称", text: $title)
+                        field("片段名称", text: $draft.title)
                         HStack(alignment: .bottom, spacing: 3) {
-                            field("分组", text: $group)
+                            field("分组", text: $draft.group)
                             if !controller.snippetLibrary.groups.isEmpty {
                                 Menu {
                                     ForEach(controller.snippetLibrary.groups) { folder in
-                                        Button(folder.name) { group = folder.name }
+                                        Button(folder.name) { draft.group = folder.name }
                                     }
                                 } label: { Image(systemName: "chevron.down") }
                                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -195,27 +238,33 @@ struct ClipEditor: View {
                         HStack {
                             Text("片段内容").font(HandworkStyle.rowTitle).accessibilityHidden(true)
                             Spacer()
-                            Text("\(text.count) 字").font(HandworkStyle.micro)
-                                .foregroundStyle(tooLarge ? HandworkStyle.dangerInk : HandworkStyle.textSecondary)
+                            Text("\(draft.text.count) 字").font(HandworkStyle.micro).monospacedDigit()
+                                .foregroundStyle(draft.tooLarge ? HandworkStyle.dangerInk : HandworkStyle.textSecondary)
                         }
-                        ClipTextInput(label: "片段内容", text: $text)
+                        ClipTextInput(label: "片段内容", text: $draft.text)
                     }
                 }
             }
-            if tooLarge {
+            if draft.tooLarge {
                 HandworkStatusBanner(tone: .danger, message: ClipStoreError.tooLarge.localizedDescription)
-            } else if !controller.status.isEmpty {
-                HandworkStatusBanner(tone: .danger, message: controller.status)
+            } else if !draft.failure.isEmpty {
+                HandworkStatusBanner(tone: .danger, message: draft.failure)
             }
             HStack(spacing: 8) {
                 Spacer()
                 Button("取消", action: cancel)
                     .buttonStyle(HandworkSecondaryButtonStyle()).keyboardShortcut(.cancelAction)
-                Button("保存") { save(title, group, text) }
+                Button(draft.saving ? "正在保存…" : (draft.conflict ? "保存为副本" : "保存"), action: save)
                     .buttonStyle(HandworkPrimaryButtonStyle()).keyboardShortcut(.defaultAction)
-                    .disabled(tooLarge || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!draft.canSave)
             }
         }
+        .background {
+            Button("保存片段", action: save)
+                .keyboardShortcut("s").disabled(!draft.canSave)
+                .frame(width: 0, height: 0).opacity(0).focusable(false).accessibilityHidden(true)
+        }
+        .disabled(draft.saving)
         .padding(14)
         .foregroundStyle(HandworkStyle.textPrimary)
         .tint(HandworkStyle.accent)

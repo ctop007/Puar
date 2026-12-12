@@ -20,6 +20,19 @@ enum CaptureGeometry {
         return CGRect(x: max(bounds.minX, min(r.minX, bounds.maxX - w)),
                       y: max(bounds.minY, min(r.minY, bounds.maxY - h)), width: w, height: h)
     }
+
+    /// 以截图像素为单位，在 Retina 屏幕和缩放后的贴图画布上保持相同的微调精度。
+    static func arrowDelta(_ event: NSEvent, pixel: CGSize) -> CGPoint? {
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return nil }
+        let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+        switch event.keyCode {
+        case 123: return CGPoint(x: -pixel.width * step, y: 0)
+        case 124: return CGPoint(x: pixel.width * step, y: 0)
+        case 125: return CGPoint(x: 0, y: -pixel.height * step)
+        case 126: return CGPoint(x: 0, y: pixel.height * step)
+        default: return nil
+        }
+    }
 }
 
 extension NSScreen {
@@ -134,11 +147,13 @@ class CapturePanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { escape?() }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.keyCode == 53, let text = firstResponder as? NSTextView, text.hasMarkedText() { return false }
-        if event.keyCode == 53 { escape?(); return true }
+        if event.keyCode == 53 { if !event.isARepeat { escape?() }; return true }
         return super.performKeyEquivalent(with: event)
     }
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { escape?() } else { super.keyDown(with: event) }
+        if event.keyCode == 53 {
+            if !event.isARepeat { escape?() }
+        } else { super.keyDown(with: event) }
     }
 
     static func overlay(frame: CGRect, content: NSView, orderFront: Bool = true, escape: @escaping () -> Void) -> CapturePanel {

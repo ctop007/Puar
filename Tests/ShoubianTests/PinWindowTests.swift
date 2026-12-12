@@ -3,6 +3,77 @@ import XCTest
 @testable import Shoubian
 
 final class PinWindowTests: XCTestCase {
+    @MainActor func testPinDraftCannotPublishOriginalAndBatchConfirmationKeepsAllWindowsUntilAccepted() async throws {
+        _ = NSApplication.shared
+        let board = NSPasteboard.withUniqueName()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let pins = PinCollection(pasteboard: board, library: folder)
+        defer { pins.shutdown(); board.releaseGlobally(); try? FileManager.default.removeItem(at: folder) }
+        let context = try XCTUnwrap(CGContext(data: nil, width: 140, height: 96, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let frame = CGRect(x: 80, y: 80, width: 140, height: 96)
+        let snapshot = RegionSnapshot(image: try XCTUnwrap(context.makeImage()), frame: frame)
+        pins.add(snapshot)
+        pins.add(snapshot)
+        let pin = pins.pins[0]
+        let menu = try XCTUnwrap(pin.picture.menu)
+        let originalChange = board.changeCount
+        pin.annotate()
+        let editor = try XCTUnwrap(pin.editor)
+        editor.canvas.redactRegions([CGRect(x: 10, y: 12, width: 45, height: 22)])
+        XCTAssertFalse(pins.copy(pin))
+        let extracted = await pin.copyRecognizedText()
+        XCTAssertEqual(extracted, 0)
+        pin.saveToLibrary()
+        XCTAssertFalse(pin.writing)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(board.changeCount, originalChange)
+        for title in ["拷贝", "另存为…", "保存至贴图库", "识别并复制文字"] {
+            let item = try XCTUnwrap(menu.item(withTitle: title))
+            XCTAssertFalse(pin.validateMenuItem(item))
+        }
+        pin.collapse()
+        var prompts = 0
+        pins.confirmClosingPins = { total, drafts in
+            XCTAssertEqual(total, 2)
+            XCTAssertEqual(drafts, 1)
+            prompts += 1
+            return prompts > 1
+        }
+        pins.confirmCloseAll(from: pins.pins[1].window)
+        XCTAssertEqual(pins.pins.count, 2)
+        XCTAssertTrue(editor.window.isVisible)
+        XCTAssertEqual(editor.canvas.marks.count, 1)
+        XCTAssertTrue(pins.canClosePins())
+        XCTAssertEqual(pins.pins.count, 2, "退出前的预检查不能关闭任何窗口")
+        let toolbar = try XCTUnwrap(editor.window.contentView?.subviews.compactMap { $0 as? RegionToolbar }.first)
+        let finish = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? RegionToolButton }.first { $0.item == .finishAnnotation })
+        editor.canvas.recognizeLines = { _ in try await Task.sleep(for: .seconds(5)); return [] }
+        editor.canvas.toggleRedaction { _ in XCTFail("取消的打码任务不应回写") }
+        XCTAssertFalse(finish.isEnabled)
+        XCTAssertNil(editor.canvas.flattened())
+        editor.canvas.cancelRedaction()
+        XCTAssertTrue(finish.isEnabled)
+        finish.performClick(nil)
+        XCTAssertNil(pin.editor)
+        XCTAssertFalse(pin.bitmap === snapshot.image)
+        XCTAssertTrue(pins.copy(pin))
+        XCTAssertTrue(pins.canClosePins())
+        XCTAssertEqual(prompts, 2)
+    }
+
+    @MainActor func testDelayedTextCopyKeepsNewClipboardContentUntilExplicitRetry() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let change = board.changeCount
+        board.clearContents()
+        board.setString("用户刚复制的内容", forType: .string)
+        XCTAssertEqual(CaptureTextCopy.write("截图文字", to: board, ifUnchangedSince: change), .clipboardChanged)
+        XCTAssertEqual(board.string(forType: .string), "用户刚复制的内容")
+        XCTAssertEqual(CaptureTextCopy.write("截图文字", to: board), .copied(4))
+        XCTAssertEqual(board.string(forType: .string), "截图文字")
+    }
+
     @MainActor private func choose(_ title: String, in menu: NSMenu) throws {
         menu.update()
         let item = try XCTUnwrap(menu.item(withTitle: title), title)
@@ -60,14 +131,20 @@ final class PinWindowTests: XCTestCase {
         XCTAssertEqual(copies, 1)
         let expected = try CapturePNG.encode(snapshot.image)
         XCTAssertEqual(board.data(forType: .png), expected); XCTAssertNotNil(board.data(forType: .tiff))
+        var reportedFile: URL?
+        pins.didSave = { url, rect in
+            reportedFile = url
+            XCTAssertEqual(rect, pin.imageFrame)
+        }
         try choose("保存至贴图库", in: menu)
         var files = [URL]()
         for _ in 0..<80 {
             files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
-            if !files.isEmpty { break }
+            if !files.isEmpty, reportedFile != nil { break }
             try await Task.sleep(for: .milliseconds(25))
         }
         let saved = try XCTUnwrap(files.first)
+        XCTAssertEqual(reportedFile?.resolvingSymlinksInPath(), saved.resolvingSymlinksInPath())
         XCTAssertNotNil(saved.lastPathComponent.range(of: #"^Puar 截图_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.png$"#, options: .regularExpression))
         XCTAssertEqual(try Data(contentsOf: saved), expected)
         let loaded = try PinCollection.readImage(saved)

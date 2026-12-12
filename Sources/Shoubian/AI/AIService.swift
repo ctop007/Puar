@@ -20,6 +20,20 @@ enum AIProtocol: String, CaseIterable, Codable, Identifiable {
         case .gemini: "Gemini"
         }
     }
+
+    private var defaultBaseURL: String {
+        switch self {
+        case .chat, .responses: "https://api.openai.com/v1"
+        case .anthropic: "https://api.anthropic.com/v1"
+        case .gemini: "https://generativelanguage.googleapis.com/v1beta"
+        }
+    }
+
+    func suggestedBaseURL(replacing old: Self, current: String) -> String {
+        let value = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.isEmpty || value == old.defaultBaseURL || value == old.defaultBaseURL + "/" else { return current }
+        return defaultBaseURL
+    }
 }
 
 struct AIProvider: Identifiable, Codable, Equatable {
@@ -85,6 +99,22 @@ struct AIConfiguration: Codable {
 final class AIServiceStore: ObservableObject {
     static let shared = AIServiceStore()
     private let defaults: UserDefaults
+    // 只追踪正在修改的窗口，不在共享状态中保存未提交的密钥。
+    private var editedSessions = Set<UUID>()
+    var confirmDiscard: () -> Bool = {
+        let alert = NSAlert()
+        alert.messageText = "放弃对 AI 服务的修改？"
+        alert.addButton(withTitle: "继续编辑").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "放弃修改").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func setEdited(_ edited: Bool, session: UUID) {
+        if edited { editedSessions.insert(session) }
+        else { editedSessions.remove(session) }
+    }
+
+    func canLeaveEditors() -> Bool { editedSessions.isEmpty || confirmDiscard() }
     @Published var configuration: AIConfiguration {
         didSet {
             if let data = try? JSONEncoder().encode(configuration) { defaults.set(data, forKey: AIConfiguration.key) }
@@ -122,7 +152,7 @@ final class AIServiceStore: ObservableObject {
     }
     /// 将指定服务置顶为首选服务，便于一键切换默认线路。
     func setPrimary(_ provider: AIProvider) {
-        guard let index = configuration.providers.firstIndex(where: { $0.id == provider.id }), index > 0 else { return }
+        guard let index = configuration.providers.firstIndex(where: { $0.id == provider.id }) else { return }
         var next = configuration
         let item = next.providers.remove(at: index)
         next.providers.insert(item, at: 0)
@@ -270,6 +300,7 @@ struct AIServiceClient {
             if candidate?["finishReason"] as? String == "MAX_TOKENS" { throw AIServiceError.incomplete }
             let content = candidate?["content"] as? [String: Any]
             text = (content?["parts"] as? [[String: Any]])?
+                .filter { $0["thought"] as? Bool != true }
                 .compactMap { $0["text"] as? String }.joined()
         }
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {

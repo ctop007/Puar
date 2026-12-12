@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import Combine
 import SwiftUI
 
 final class RecordingControlsHost: NSHostingView<RecordingView> {
@@ -17,6 +19,7 @@ struct RecordingView: View {
     @Environment(\.displayScale) private var scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var holdingConfirmation = false
 
     private var audio: Bool { model.mode == .audio }
     private var needsSource: Bool { audio && !model.microphone && !model.systemSound }
@@ -28,13 +31,21 @@ struct RecordingView: View {
     }
 
     var body: some View {
-        let shell = HandworkStyle.shape(model.isRecording || model.stage == .saved ? 48 : HandworkStyle.Radius.panel)
+        let shell = HandworkStyle.shape(model.isRecording || model.stage == .saving ? 48 : HandworkStyle.Radius.panel)
         Group {
             switch model.stage {
             case .setup: setup
             case .countdown where audio: audioCountdown
             case .running, .paused, .pausing: live
             case .draft: draft
+            case .saving:
+                HStack(spacing: 9) {
+                    ProgressView().controlSize(.small)
+                    Text(model.selectedDraft?.mode == .audio ? "正在保存录音…" : "正在保存录屏…")
+                        .font(HandworkStyle.bodyFont)
+                    icon("隐藏保存进度", "chevron.down", action: model.hide)
+                }
+                .padding(.horizontal, 12).frame(height: 42)
             case .saved:
                 if let result = model.result { savedConfirmation(result) }
             default: EmptyView()
@@ -78,6 +89,7 @@ struct RecordingView: View {
                         if model.microphone {
                             icon(model.previewing ? "结束试音" : "试音", model.previewing ? "stop.circle" : "waveform.circle",
                                  action: model.preview)
+                                .disabled(model.selectedMicrophoneMissing)
                         }
                     }
                     .frame(height: 21)
@@ -98,7 +110,7 @@ struct RecordingView: View {
                 }
                 RecordingButton(title: startTitle, action: model.start)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(needsSource || model.working)
+                    .disabled(needsSource || model.working || model.selectedMicrophoneMissing)
             }
             if model.mode == .window {
                 HStack(spacing: 8) {
@@ -111,8 +123,13 @@ struct RecordingView: View {
                             }
                         }.pickerStyle(.menu).controlSize(.small)
                     }
-                    Button("刷新窗口", action: model.loadWindows)
-                        .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                    if model.working {
+                        ProgressView().controlSize(.small)
+                        Text("正在读取窗口…").font(HandworkStyle.caption)
+                    } else {
+                        Button("刷新窗口", action: model.loadWindows)
+                            .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                    }
                 }
             }
             if let message = model.message {
@@ -120,12 +137,17 @@ struct RecordingView: View {
                 if let permission = model.permission {
                     HStack(spacing: 7) {
                         Button("打开系统设置…", action: model.permissionsSettings)
-                        Button(permission == "mic" ? "关闭麦克风" : "改为仅麦克风录音", action: model.useAlternative)
+                        Button(permission == "mic" ? (audio ? "改为仅录系统声音" : "关闭麦克风") : "改为仅麦克风录音",
+                               action: model.useAlternative)
                     }
                     .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
                 }
             } else if needsSource {
                 HandworkStatusBanner(tone: .warning, icon: "mic.slash", message: "请至少选择一个音源。")
+            }
+            if model.selectedMicrophoneMissing || needsSource {
+                Button("使用系统默认麦克风") { model.chooseMicrophone("") }
+                    .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
             }
             if !model.defaultSaveFolder.isEmpty {
                 Label {
@@ -140,6 +162,11 @@ struct RecordingView: View {
         .onChange(of: model.mode) { model.updatePresentation() }
         .onChange(of: model.display) { model.updatePresentation() }
         .onChange(of: model.windowID) { model.updatePresentation() }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .receive(on: DispatchQueue.main)) { _ in
+                model.refreshMicrophones()
+            }
     }
 
     private func modeIcon(_ symbol: String) -> some View {
@@ -191,16 +218,10 @@ struct RecordingView: View {
 
     private var microphoneMenu: some View {
         Menu {
-            Button("关闭") { model.microphone = false }
-            Button("系统默认") {
-                model.deviceID = ""
-                model.microphone = true
-            }
+            Button("关闭") { model.chooseMicrophone(nil) }
+            Button("系统默认") { model.chooseMicrophone("") }
             ForEach(model.devices, id: \.uniqueID) { device in
-                Button(device.localizedName) {
-                    model.deviceID = device.uniqueID
-                    model.microphone = true
-                }
+                Button(device.localizedName) { model.chooseMicrophone(device.uniqueID) }
             }
         } label: {
             HStack(spacing: 4) {
@@ -346,19 +367,32 @@ struct RecordingView: View {
 
     private func savedConfirmation(_ result: RecordingResult) -> some View {
         let partial = result.skipped > 0 || !result.missingAudio.isEmpty
-        return HStack(spacing: 7) {
-            Image(systemName: partial ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(partial ? HandworkStyle.warningInk : HandworkStyle.inkAccent)
-                .accessibilityHidden(true)
-            Text(partial ? "已保存可用片段" : "已保存").font(HandworkStyle.bodyFont)
-            Text(verbatim: result.url.lastPathComponent).font(HandworkStyle.caption)
-                .foregroundStyle(HandworkStyle.textSecondary).lineLimit(1).truncationMode(.middle)
-                .frame(maxWidth: 230)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 9) {
+                Image(systemName: partial ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(partial ? HandworkStyle.warningInk : HandworkStyle.inkAccent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(partial ? "已保存可用片段" : "已保存").font(HandworkStyle.rowTitle)
+                    Text(verbatim: result.url.lastPathComponent).font(HandworkStyle.caption)
+                        .foregroundStyle(HandworkStyle.textSecondary).lineLimit(1).truncationMode(.middle)
+                        .help(result.url.path)
+                }
+                Spacer(minLength: 0)
+                Button("在访达中显示") {
+                    model.hide()
+                    NSWorkspace.shared.activateFileViewerSelecting([result.url])
+                }.buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small).fixedSize()
+                icon("关闭", "xmark", action: model.hide)
+            }
+            if let message = model.message { HandworkStatusBanner(tone: .warning, message: message) }
         }
-        .padding(.horizontal, 12).frame(height: 34)
-        .accessibilityElement(children: .combine)
-        .task(id: result.url) {
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        .padding(.horizontal, 12).padding(.vertical, 9).frame(width: 370)
+        .onHover { holdingConfirmation = $0 }
+        .onDisappear { holdingConfirmation = false }
+        .task(id: holdingConfirmation) {
+            guard !holdingConfirmation else { return }
+            do { try await Task.sleep(for: .seconds(model.message == nil ? 6 : 14)) } catch { return }
             if model.stage == .saved, model.result?.url == result.url { model.hide() }
         }
     }

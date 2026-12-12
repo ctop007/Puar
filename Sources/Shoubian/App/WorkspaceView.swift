@@ -9,6 +9,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 
     var shortcutKey: String {
         let number = Self.allCases.firstIndex(of: self)! + 1
+        // ⌘0 已用于从任何窗口回到工作台。
         return number <= 9 ? String(number) : ""
     }
     var shortcutLabel: String { shortcutKey.isEmpty ? "" : "⌘" + shortcutKey }
@@ -76,7 +77,6 @@ struct WorkspaceView: View {
     @ObservedObject var app: AppDelegate
     @State private var restoreFocus: (() -> Void)?
     @State private var pendingCommand: WorkspaceCommand?
-    @State private var homeTodoDraft = ""
 
     var body: some View {
         ZStack {
@@ -169,12 +169,13 @@ struct WorkspaceView: View {
 
     @ViewBuilder private var pageContent: some View {
         switch app.workspacePage {
-        case .home: WorkspaceHome(app: app, keys: app.shortcuts, desk: app.organizer, todoDraft: $homeTodoDraft)
+        case .home: WorkspaceHome(app: app, keys: app.shortcuts, desk: app.organizer)
         case .clipboard: WorkspaceClipboard(controller: app.clip)
         case .organizer: WorkspaceOrganizer(model: app.organizer)
         case .capture:
-            WorkspaceCapture(collection: app.capture.pins, capture: { app.captureFromWorkspace(.capture) },
-                             ocr: { app.captureTextFromWorkspace() })
+            WorkspaceCapture(collection: app.capture.pins, keys: app.shortcuts,
+                             capture: { app.captureFromWorkspace(.capture) }, ocr: { app.captureFromWorkspace(.regionOCR) },
+                             customize: { app.showShortcutSettings(for: .capture) })
         case .translation:
             WorkspaceTranslation(capture: app.capture, region: { app.captureFromWorkspace(.regionTranslation) },
                                  settings: { app.showSettings(page: "翻译") })
@@ -182,7 +183,10 @@ struct WorkspaceView: View {
             WorkspaceRecording(model: app.workspaceRecorder) { app.beginRecording(audio: $0, fromWorkspace: true) }
         case .brightness: ScrollView { BrightnessView(model: app.brightness) }
         case .windows:
-            WindowWorkspaceView(manager: app.windows, keys: app.shortcuts) { app.showSettings(page: "窗口管理") }
+            WindowWorkspaceView(manager: app.windows, keys: app.shortcuts) { command in
+                if let command { app.showShortcutSettings(for: .window(command)) }
+                else { app.showSettings(page: "窗口管理") }
+            }
         case .proxy: WorkspaceProxy(model: app.workspaceRelay)
         case .transfer: WorkspaceTransfer(model: app.workspaceTransfer)
         }
@@ -218,9 +222,19 @@ private struct WorkspaceSidebar: View {
     @State private var updateHovered = false
 
     var body: some View {
+        GeometryReader { proxy in
+            sidebar(compact: proxy.size.height < 565)
+        }
+        .frame(width: 188)
+        .background(HandworkStyle.surfaceElevated.ignoresSafeArea())
+        .overlay(alignment: .trailing) { HandworkDivider(vertical: true).ignoresSafeArea() }
+        .onChange(of: app.enabled(.todo), initial: true) { if app.enabled(.todo) { organizer.openStore() } }
+    }
+
+    private func sidebar(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                HandworkBrandMark(size: 48)
+                HandworkBrandMark(size: compact ? 40 : 48)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(PuarBrand.name)
                         .font(.system(size: 20, weight: .semibold)).foregroundStyle(HandworkStyle.textPrimary)
@@ -237,7 +251,7 @@ private struct WorkspaceSidebar: View {
                 }
             }
             .accessibilityElement(children: .combine)
-            .padding(.leading, 6).padding(.top, 2).padding(.bottom, 10)
+            .padding(.leading, 6).padding(.top, 2).padding(.bottom, compact ? 6 : 10)
 
             Button(action: showCommands) {
                 HStack(spacing: 7) {
@@ -260,20 +274,24 @@ private struct WorkspaceSidebar: View {
             .onHover { searchHovered = $0 }
             .keyboardShortcut("k", modifiers: .command)
             .accessibilityLabel("搜索命令").help("搜索命令或页面（⌘K）")
-            .padding(.bottom, 14)
+            .padding(.bottom, compact ? 6 : 14)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 15) {
-                    ForEach(WorkspacePage.Section.allCases, id: \.self) { section in
-                        group(section, pages: WorkspacePage.allCases.filter { $0.section == section })
-                    }
-                }.padding(.vertical, 2)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: compact ? 6 : 15) {
+                        ForEach(WorkspacePage.Section.allCases, id: \.self) { section in
+                            group(section, pages: WorkspacePage.allCases.filter { $0.section == section }, compact: compact)
+                        }
+                    }.padding(.vertical, 2)
+                }
+                .onChange(of: app.workspacePage, initial: true) { scroll.scrollTo(app.workspacePage) }
+                .onChange(of: compact) { scroll.scrollTo(app.workspacePage) }
             }
             if let release = updater.availableRelease {
                 sidebarUpdateBanner(for: release)
                     .padding(.top, 6)
             }
-            HandworkDivider().padding(.horizontal, 5).padding(.vertical, 7)
+            HandworkDivider().padding(.horizontal, 5).padding(.vertical, compact ? 4 : 7)
             Button { app.showSettings() } label: {
                 HStack(spacing: 9) {
                     Image(systemName: "gearshape").frame(width: 19)
@@ -282,22 +300,19 @@ private struct WorkspaceSidebar: View {
                     HandworkKeycap(text: "⌘,")
                 }
             }
-            .buttonStyle(HandworkSidebarRowStyle(selected: false)).accessibilityLabel("设置").help("设置（⌘,）")
+            .buttonStyle(HandworkSidebarRowStyle(selected: false, compact: compact)).accessibilityLabel("设置").help("设置（⌘,）")
         }
-        .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 8).frame(width: 188)
-        .background(HandworkStyle.surfaceElevated.ignoresSafeArea())
-        .overlay(alignment: .trailing) { HandworkDivider(vertical: true).ignoresSafeArea() }
-        .onChange(of: app.enabled(.todo), initial: true) { if app.enabled(.todo) { organizer.openStore() } }
+        .padding(.horizontal, 12).padding(.top, compact ? 5 : 10).padding(.bottom, compact ? 5 : 8)
     }
 
     private func sidebarUpdateBanner(for release: AppReleaseInfo) -> some View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.button)
         let status: (symbol: String, title: String, badge: String, ready: Bool) = {
             switch updater.state {
-            case .downloading(_, let progress, _, _):
-                return ("arrow.down.circle", "正在下载更新", "\(Int(progress * 100))%", false)
-            case .readyToInstall:
-                return ("arrow.up.circle.fill", "新版本已就绪", "重启", true)
+            case .downloading(_, let progress, _, let total):
+                return ("arrow.down.circle", "正在下载更新", total > 0 ? "\(Int(progress * 100))%" : "…", false)
+            case .readyToInstall(_, let file):
+                return ("arrow.up.circle.fill", "新版本已就绪", file.pathExtension.lowercased() == "dmg" ? "安装" : "重启", true)
             default:
                 return ("arrow.up.circle", "新版本 \(release.tagName)", "更新", false)
             }
@@ -342,11 +357,11 @@ private struct WorkspaceSidebar: View {
         .help("发现新版本 \(release.tagName)，点击前往更新")
     }
 
-    private func group(_ section: WorkspacePage.Section, pages: [WorkspacePage]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func group(_ section: WorkspacePage.Section, pages: [WorkspacePage], compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: compact ? 1 : 2) {
             if section != .overview {
                 Text(section.rawValue).font(.system(size: 11, weight: .semibold)).foregroundStyle(HandworkStyle.textSecondary)
-                    .padding(.leading, 13).padding(.bottom, 3).accessibilityAddTraits(.isHeader)
+                    .padding(.leading, 13).padding(.bottom, compact ? 0 : 3).accessibilityAddTraits(.isHeader)
             }
             ForEach(pages) { page in
                 let selected = app.workspacePage == page
@@ -372,9 +387,10 @@ private struct WorkspaceSidebar: View {
                         }
                     }
                 }
-                .buttonStyle(HandworkSidebarRowStyle(selected: selected))
+                .buttonStyle(HandworkSidebarRowStyle(selected: selected, compact: compact))
                 .accessibilityLabel(page.rawValue).accessibilityValue(enabled ? (proxy?.label ?? (page == .transfer && app.transferActive ? "等待接收" : status)) : "模块已关闭")
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .id(page)
                 .accessibilityIdentifier("workspace.nav." + String(describing: page))
                 .help([page.shortcutLabel.isEmpty ? page.rawValue : "\(page.rawValue)（\(page.shortcutLabel)）",
                        enabled ? (proxy?.label ?? (page == .transfer && app.transferActive ? "等待接收" : nil)) : "模块已关闭"].compactMap { $0 }.joined(separator: " · "))

@@ -2,34 +2,122 @@ import AppKit
 import Foundation
 
 /// 供后台 HTTP 服务线程安全读取与更新配对状态的同步桥接层，避免阻塞主线程。
-private final class TransferAuthBridge: TransferServerDelegate {
+final class TransferAuthBridge: TransferServerDelegate {
     private let lock = NSLock()
     private var config: TransferConfiguration
     private var outbox: [OutgoingTransferItem] = []
+    private var attempts: [UUID: UUID] = [:]
+    private var onlineSince: [UUID: Date] = [:]
+    private var uploads: [UUID: (deviceID: UUID, key: TransferUploadKey?, cancel: () -> Void)] = [:]
+    private var receipts: [TransferRecord]
 
-    var onTrustedDevicesChanged: (([TransferTrustedDevice]) -> Void)?
+    var onTrustedDevicesChanged: (() -> Void)?
     var onTransferStarted: ((ActiveTransfer) -> Void)?
     var onTransferProgress: ((UUID, Int64, Double) -> Void)?
     var onTransferFinished: ((UUID, TransferRecord) -> Void)?
     var onTransferFailed: ((UUID, String) -> Void)?
     var onPhoneHeartbeat: ((TransferTrustedDevice) -> Void)?
-    var onOutgoingChanged: (([OutgoingTransferItem]) -> Void)?
-    var onSharedTextReceived: ((String, TransferTrustedDevice) -> Void)?
+    var onOutgoingChanged: (() -> Void)?
+    var onSharedTextReceived: ((String, TransferTrustedDevice, @escaping (Bool) -> Void) -> Void)?
 
     init(config: TransferConfiguration) {
         self.config = config
+        receipts = config.records.filter { $0.uploadKey != nil }
     }
 
+    // 配对、撤销和队列操作始终读取锁内最新值，避免迟到的进度回调恢复已删除条目。
     func updateConfiguration(_ updated: TransferConfiguration) {
         lock.lock()
+        let devices = config.trustedDevices
         config = updated
+        config.trustedDevices = devices
         lock.unlock()
     }
 
-    func updateOutbox(_ items: [OutgoingTransferItem]) {
+    var devices: [TransferTrustedDevice] {
         lock.lock()
-        outbox = items
+        defer { lock.unlock() }
+        return config.trustedDevices
+    }
+
+    func revoke(_ ids: Set<UUID>) {
+        lock.lock()
+        let interrupted = uploads.filter { ids.contains($0.value.deviceID) }
+        for id in interrupted.keys { uploads.removeValue(forKey: id) }
+        config.trustedDevices.removeAll { ids.contains($0.id) }
+        for id in ids { onlineSince.removeValue(forKey: id) }
+        for i in outbox.indices where outbox[i].status != .delivered {
+            guard let recipient = outbox[i].recipientID, ids.contains(recipient) else { continue }
+            attempts.removeValue(forKey: outbox[i].id)
+            outbox[i].assign(to: nil)
+        }
         lock.unlock()
+        // 空闲连接也需主动关闭，不能等下一块内容抵达后才释放临时文件。
+        for entry in interrupted.values { entry.cancel() }
+    }
+
+    func resetConnections() {
+        lock.lock()
+        defer { lock.unlock() }
+        onlineSince.removeAll()
+        attempts.removeAll()
+        uploads.removeAll()
+        for i in outbox.indices where outbox[i].status == .sending {
+            outbox[i].status = .waiting
+            outbox[i].sentBytes = 0
+        }
+    }
+
+    var onlineDevices: [TransferTrustedDevice] {
+        lock.lock()
+        defer { lock.unlock() }
+        let cutoff = Date().addingTimeInterval(-12)
+        return config.trustedDevices.filter { (onlineSince[$0.id] ?? .distantPast) >= cutoff }
+    }
+
+    var isTransferring: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !attempts.isEmpty || !uploads.isEmpty
+    }
+
+    var hasPendingTransfers: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !uploads.isEmpty || outbox.contains { $0.status != .delivered }
+    }
+
+    var outboxSnapshot: [OutgoingTransferItem] {
+        lock.lock()
+        defer { lock.unlock() }
+        return outbox
+    }
+
+    @discardableResult
+    func editOutbox(_ mutation: (inout [OutgoingTransferItem]) -> Void) -> [OutgoingTransferItem] {
+        lock.lock()
+        defer { lock.unlock() }
+        mutation(&outbox)
+        attempts = attempts.filter { id, _ in outbox.contains { $0.id == id && $0.status == .sending } }
+        return outbox
+    }
+
+    // 菜单展开后，手机可能已开始下载或被移除。只更改用户点选时看到的那一批文件。
+    func changeRecipient(to deviceID: UUID?, for items: [OutgoingTransferItem]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let recipient = config.trustedDevices.first { $0.id == deviceID }
+        guard !items.isEmpty, deviceID == nil || recipient != nil else { return false }
+        let expected = Set(items.map(\.id))
+        let indices = outbox.indices.filter { expected.contains(outbox[$0].id) }
+        guard indices.count == items.count, indices.allSatisfy({ index in
+            let entry = outbox[index]
+            return (entry.status == .choosingRecipient || entry.status == .waiting) && attempts[entry.id] == nil
+        }) else { return false }
+        let current = Dictionary(uniqueKeysWithValues: indices.map { (outbox[$0].id, outbox[$0]) })
+        guard items.allSatisfy({ current[$0.id] == $0 }) else { return false }
+        for i in indices { outbox[i].assign(to: recipient) }
+        return true
     }
 
     func serverSnapshot() -> TransferServerSnapshot {
@@ -48,8 +136,8 @@ private final class TransferAuthBridge: TransferServerDelegate {
 
     func handlePairRequest(_ request: TransferPairRequest) -> Result<TransferTrustedDevice, TransferServerAuthError> {
         let clientId = request.clientId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawName = request.clientName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let clientName = rawName.isEmpty ? "手机设备" : String(rawName.prefix(48))
+        let rawName = TransferTrustedDevice.cleanName(request.clientName)
+        let clientName = rawName.isEmpty ? "手机设备" : rawName
         guard !clientId.isEmpty else {
             return .failure(.badRequest("缺少设备标识 clientId"))
         }
@@ -67,7 +155,7 @@ private final class TransferAuthBridge: TransferServerDelegate {
                 authorized = .failure(.invalidQRCode)
             }
         case "passcode":
-            if !current.requirePasscode || current.passcode.isEmpty {
+            if !current.requirePasscode {
                 authorized = .success(())
             } else {
                 let input = request.passcode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -80,7 +168,7 @@ private final class TransferAuthBridge: TransferServerDelegate {
                 }
             }
         case "open":
-            if !current.requirePasscode || current.passcode.isEmpty {
+            if !current.requirePasscode {
                 authorized = .success(())
             } else {
                 authorized = .failure(.passcodeRequired)
@@ -115,10 +203,45 @@ private final class TransferAuthBridge: TransferServerDelegate {
                 trusted = created
             }
             config.trustedDevices = devices
+            let refreshed = updateRecipientNameLocked(trusted)
             lock.unlock()
-            onTrustedDevicesChanged?(devices)
+            onTrustedDevicesChanged?()
+            if refreshed { onOutgoingChanged?() }
             return .success(trusted)
         }
+    }
+
+    /// 名称仅随当前凭证更新。撤销配对后，晚到的请求不能给新配对的同名手机改名。
+    func renameDevice(token: String, name: String) -> TransferTrustedDevice? {
+        let cleaned = TransferTrustedDevice.cleanName(name)
+        guard !cleaned.isEmpty else { return nil }
+        lock.lock()
+        guard let index = config.trustedDevices.firstIndex(where: { $0.token == token }) else {
+            lock.unlock()
+            return nil
+        }
+        let now = Date()
+        config.trustedDevices[index].name = cleaned
+        config.trustedDevices[index].lastSeenAt = now
+        let device = config.trustedDevices[index]
+        onlineSince[device.id] = now
+        let refreshed = updateRecipientNameLocked(device)
+        lock.unlock()
+        onTrustedDevicesChanged?()
+        onPhoneHeartbeat?(device)
+        if refreshed { onOutgoingChanged?() }
+        return device
+    }
+
+    /// 已收件的记录保留发送时的名称，未完成任务只更新展示名称，传输和进度不变。
+    private func updateRecipientNameLocked(_ device: TransferTrustedDevice) -> Bool {
+        var changed = false
+        for index in outbox.indices where outbox[index].recipientID == device.id &&
+            outbox[index].status != .delivered && outbox[index].deliveredTo != device.name {
+            outbox[index].deliveredTo = device.name
+            changed = true
+        }
+        return changed
     }
 
     func validateToken(_ token: String) -> TransferTrustedDevice? {
@@ -133,71 +256,127 @@ private final class TransferAuthBridge: TransferServerDelegate {
             device.lastSeenAt = Date()
             config.trustedDevices[index] = device
         }
-        let updatedDevices = shouldTouch ? config.trustedDevices : nil
+        onlineSince[device.id] = Date()
         lock.unlock()
-        if let updatedDevices {
-            onTrustedDevicesChanged?(updatedDevices)
-        }
+        if shouldTouch { onTrustedDevicesChanged?() }
         onPhoneHeartbeat?(device)
         return device
     }
 
     func outboxItems(for device: TransferTrustedDevice) -> [OutgoingTransferItem] {
-        onPhoneHeartbeat?(device)
         lock.lock()
-        let pending = outbox.filter { $0.status == .waiting || $0.status == .sending }
-        lock.unlock()
-        return pending
+        defer { lock.unlock() }
+        guard config.trustedDevices.contains(where: { $0.id == device.id }) else { return [] }
+        return outbox.filter { $0.isVisible(to: device) }
     }
 
-    func outboxDownloadTarget(id: UUID, for device: TransferTrustedDevice) -> OutgoingTransferItem? {
-        onPhoneHeartbeat?(device)
+    func outboxDownloadTarget(id: UUID, for device: TransferTrustedDevice, attempt: UUID) -> OutgoingTransferItem? {
         lock.lock()
-        guard let index = outbox.firstIndex(where: { $0.id == id && ($0.status == .waiting || $0.status == .sending) }) else {
+        guard config.trustedDevices.contains(where: { $0.id == device.id }),
+              let index = outbox.firstIndex(where: { $0.id == id && $0.isVisible(to: device) }),
+              attempts[id] == nil else {
             lock.unlock()
             return nil
         }
+        // 一个文件同一时间只有一个下载者。中断重试时旧连接的回调不能改写新进度。
+        attempts[id] = attempt
+        outbox[index].assign(to: device)
         outbox[index].status = .sending
         let item = outbox[index]
-        let snapshot = outbox
         lock.unlock()
-        onOutgoingChanged?(snapshot)
+        onOutgoingChanged?()
         return item
     }
 
-    func outgoingDidProgress(id: UUID, sentBytes: Int64) {
+    func isSending(id: UUID, attempt: UUID) -> Bool {
         lock.lock()
-        guard let index = outbox.firstIndex(where: { $0.id == id }) else {
+        defer { lock.unlock() }
+        return attempts[id] == attempt
+    }
+
+    func outgoingDidProgress(id: UUID, attempt: UUID, sentBytes: Int64) {
+        lock.lock()
+        guard attempts[id] == attempt, let index = outbox.firstIndex(where: { $0.id == id }) else {
             lock.unlock()
             return
         }
+        let complete = sentBytes == outbox[index].size
         outbox[index].sentBytes = sentBytes
-        if outbox[index].status == .waiting {
-            outbox[index].status = .sending
+        if complete {
+            attempts.removeValue(forKey: id)
+            outbox[index].status = .awaitingReceipt
         }
-        let snapshot = outbox
         lock.unlock()
-        onOutgoingChanged?(snapshot)
+        onOutgoingChanged?()
+    }
+
+    func outgoingInterrupted(id: UUID, attempt: UUID, fileError: String?) {
+        lock.lock()
+        guard attempts[id] == attempt, let index = outbox.firstIndex(where: { $0.id == id }) else {
+            lock.unlock()
+            return
+        }
+        attempts.removeValue(forKey: id)
+        outbox[index].sentBytes = 0
+        outbox[index].status = fileError == nil ? .waiting : .failed
+        outbox[index].failureMessage = fileError ?? "连接中断，可在手机上重试"
+        lock.unlock()
+        onOutgoingChanged?()
     }
 
     func outgoingDidAck(id: UUID, by device: TransferTrustedDevice) -> Bool {
-        onPhoneHeartbeat?(device)
         lock.lock()
-        guard let index = outbox.firstIndex(where: { $0.id == id }) else {
+        guard let index = outbox.firstIndex(where: { $0.id == id }),
+              outbox[index].recipientID == device.id,
+              outbox[index].status == .awaitingReceipt || outbox[index].status == .delivered else {
             lock.unlock()
             return false
         }
+        if outbox[index].status == .delivered {
+            lock.unlock()
+            return true
+        }
         outbox[index].status = .delivered
-        outbox[index].sentBytes = outbox[index].size
-        outbox[index].deliveredTo = device.name
-        let snapshot = outbox
+        outbox[index].deliveredTo = config.trustedDevices.first(where: { $0.id == device.id })?.name ?? device.name
         lock.unlock()
-        onOutgoingChanged?(snapshot)
+        onOutgoingChanged?()
         return true
     }
 
-    func transferDidStart(_ transfer: ActiveTransfer) {
-        onTransferStarted?(transfer)
+    func clearReceipts() {
+        lock.lock()
+        receipts.removeAll()
+        lock.unlock()
+    }
+
+    // 查询回执和开始传输走相同的检查。相同请求同时到达时，只能有一个任务获得写入权。
+    func uploadDecision(for device: TransferTrustedDevice, key: TransferUploadKey?, bytes: Int64,
+                        start transfer: ActiveTransfer?, cancel: @escaping () -> Void) -> TransferUploadDecision {
+        lock.lock()
+        guard config.trustedDevices.contains(where: { $0.id == device.id }), key == nil || key?.deviceID == device.id else {
+            lock.unlock()
+            return .revoked
+        }
+        if let key {
+            if let record = receipts.first(where: { $0.uploadKey?.matchesRequest(key) == true }) {
+                lock.unlock()
+                return record.uploadKey == key && record.size == bytes ? .saved(record) : .changed
+            }
+            if uploads.values.contains(where: { $0.key?.matchesRequest(key) == true }) {
+                lock.unlock()
+                return .inProgress
+            }
+        }
+        if let transfer { uploads[transfer.id] = (device.id, key, cancel) }
+        lock.unlock()
+        if let transfer { onTransferStarted?(transfer) }
+        return .available
+    }
+
+    func isReceiving(_ id: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return uploads[id] != nil
     }
 
     func transferDidProgress(id: UUID, receivedBytes: Int64, bytesPerSecond: Double) {
@@ -205,16 +384,26 @@ private final class TransferAuthBridge: TransferServerDelegate {
     }
 
     func transferDidFinish(id: UUID, record: TransferRecord) {
+        lock.lock()
+        uploads.removeValue(forKey: id)
+        if record.uploadKey != nil {
+            receipts.insert(record, at: 0)
+            if receipts.count > 100 { receipts.removeLast() }
+        }
+        lock.unlock()
         onTransferFinished?(id, record)
     }
 
     func transferDidFail(id: UUID, reason: String) {
+        lock.lock()
+        uploads.removeValue(forKey: id)
+        lock.unlock()
         onTransferFailed?(id, reason)
     }
 
-    func didReceiveSharedText(_ text: String, from device: TransferTrustedDevice) {
-        onPhoneHeartbeat?(device)
-        onSharedTextReceived?(text, device)
+    func didReceiveSharedText(_ text: String, from device: TransferTrustedDevice, completion: @escaping (Bool) -> Void) {
+        guard let onSharedTextReceived else { completion(false); return }
+        onSharedTextReceived(text, device, completion)
     }
 }
 
@@ -236,19 +425,24 @@ final class TransferController: ObservableObject {
     @Published private(set) var records: [TransferRecord]
     @Published private(set) var activeTransfers: [ActiveTransfer] = []
     @Published private(set) var outgoingTransfers: [OutgoingTransferItem] = []
-    @Published private(set) var activePhoneName: String?
+    @Published private(set) var activePhones: [TransferTrustedDevice] = []
+    var activePhoneName: String? { activePhones.count == 1 ? activePhones[0].displayName(among: trustedDevices) : nil }
     @Published private(set) var qrImage: NSImage?
     @Published private(set) var qrPayloadString: String = ""
-    @Published var statusMessage: String = ""
-    @Published var errorMessage: String = ""
+    @Published var statusMessage: String = "" {
+        didSet { if !statusMessage.isEmpty && !errorMessage.isEmpty { errorMessage = "" } }
+    }
+    @Published var errorMessage: String = "" {
+        didSet { if !errorMessage.isEmpty && !statusMessage.isEmpty { statusMessage = "" } }
+    }
 
     var onRunningStateChange: ((Bool) -> Void)?
 
     /// 当前是否有手机处于活跃连接状态（12 秒内有通信心跳）。
-    var hasActiveConnectedPhone: Bool {
-        guard let lastPhoneHeartbeat else { return false }
-        return Date().timeIntervalSince(lastPhoneHeartbeat) <= 12
-    }
+    var hasActiveConnectedPhone: Bool { !bridge.onlineDevices.isEmpty }
+    var hasTransfersInProgress: Bool { bridge.isTransferring }
+    var hasPendingTransfers: Bool { bridge.hasPendingTransfers }
+    var needsRecipientSelection: Bool { outgoingTransfers.contains { $0.status == .choosingRecipient } }
 
     private let store: TransferStore
     private let server: TransferHTTPServer
@@ -256,7 +450,8 @@ final class TransferController: ObservableObject {
     private let bridge: TransferAuthBridge
     private let enableDiscovery: Bool
     private var config: TransferConfiguration
-    private var lastPhoneHeartbeat: Date?
+    private let pasteboard: NSPasteboard
+    private var serviceID = UUID()
     private var heartbeatWatchdog: Timer?
 
     var primaryAddress: String {
@@ -291,9 +486,12 @@ final class TransferController: ObservableObject {
 
     init(store: TransferStore = TransferStore(),
          discoveryPort: UInt16 = TransferProtocol.discoveryUDPPort,
-         enableDiscovery: Bool = true) {
+         enableDiscovery: Bool = true,
+         loopbackOnly: Bool = false,
+         pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
         self.store = store
-        self.enableDiscovery = enableDiscovery
+        self.enableDiscovery = enableDiscovery && !loopbackOnly
         let loaded = store.load()
         self.config = loaded
         self.deviceId = loaded.deviceId
@@ -307,7 +505,7 @@ final class TransferController: ObservableObject {
         self.records = loaded.records
         self.actualPort = loaded.preferredPort
 
-        self.server = TransferHTTPServer()
+        self.server = TransferHTTPServer(loopbackOnly: loopbackOnly)
         self.discovery = TransferDiscoveryService(udpPort: discoveryPort)
         self.bridge = TransferAuthBridge(config: loaded)
         self.server.delegate = bridge
@@ -324,16 +522,17 @@ final class TransferController: ObservableObject {
     /// 启动局域网接收与自动发现服务。
     func start() {
         guard !running && !starting else { return }
+        let requestedID = UUID()
+        serviceID = requestedID
         starting = true
         errorMessage = ""
         statusMessage = ""
         refreshNetworkInterfaces(updateDiscovery: false)
 
         let preferred = config.preferredPort
-        let bonjourName = enableDiscovery ? "Puar 快传 · \(deviceName)" : nil
-        server.start(preferredPort: preferred, bonjourName: bonjourName) { [weak self] result in
+        server.start(preferredPort: preferred) { [weak self] result in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.serviceID == requestedID else { return }
                 self.starting = false
                 switch result {
                 case .success(let port):
@@ -361,11 +560,16 @@ final class TransferController: ObservableObject {
         running = false
         heartbeatWatchdog?.invalidate()
         heartbeatWatchdog = nil
-        lastPhoneHeartbeat = nil
-        activePhoneName = nil
+        serviceID = UUID()
+        activePhones = []
+        qrImage = nil
+        qrPayloadString = ""
         discovery.stop()
         server.stop()
+        bridge.resetConnections()
+        outgoingTransfers = bridge.outboxSnapshot
         activeTransfers.removeAll()
+        statusMessage = ""
         if wasRunning {
             onRunningStateChange?(false)
             AppLog.info("Transfer", "局域网快传服务已停止")
@@ -375,36 +579,62 @@ final class TransferController: ObservableObject {
     /// 将电脑端文件加入发往手机的队列，并自动确保服务已开启。
     @discardableResult
     func enqueueOutgoingFiles(_ urls: [URL]) -> Int {
+        // 多台设备共用电脑时，最近有心跳的手机未必是用户要发送给的那一台。
+        let candidates = bridge.devices
         var added: [OutgoingTransferItem] = []
-        var skippedFolders = 0
-        for url in urls {
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .fileSizeKey])
-            if values?.isDirectory == true {
-                skippedFolders += 1
-                continue
-            }
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            let size = Int64(values?.fileSize ?? 0)
-            added.append(OutgoingTransferItem(fileName: url.lastPathComponent, filePath: url.path, size: size))
+        var paths = Set<String>()
+        for url in urls where url.isFileURL && paths.insert(url.standardizedFileURL.path).inserted {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true, let size = values.fileSize,
+                  FileManager.default.isReadableFile(atPath: url.path) else { continue }
+            var item = OutgoingTransferItem(fileName: url.lastPathComponent, filePath: url.path, size: Int64(size))
+            item.assign(to: candidates.count == 1 ? candidates.first : nil)
+            added.append(item)
         }
         guard !added.isEmpty else {
-            if skippedFolders > 0 {
-                errorMessage = "暂仅支持发送单个或多个文件，请选中文件后右键「快传到手机」。"
-            }
+            errorMessage = "没有可发送的文件，请选择可读取的普通文件。"
             return 0
         }
-        outgoingTransfers.insert(contentsOf: added, at: 0)
-        bridge.updateOutbox(outgoingTransfers)
-        if !running && !starting {
-            start()
-        }
-        if hasActiveConnectedPhone, let phone = activePhoneName {
-            statusMessage = "正在发送 \(added.count) 个文件到「\(phone)」…"
+        outgoingTransfers = bridge.editOutbox { $0.insert(contentsOf: added, at: 0) }
+        if !running && !starting { start() }
+        if added.count < urls.count {
+            errorMessage = "已加入 \(added.count) 个文件，跳过 \(urls.count - added.count) 项重复、文件夹或不可读取的项目。"
         } else {
-            statusMessage = "已准备发送 \(added.count) 个文件，请在手机打开「Puar 快传」连接本机即可自动接收。"
+            errorMessage = ""
+            statusMessage = ""
+        }
+        return added.count
+    }
+
+    func chooseRecipient(_ device: TransferTrustedDevice?, for items: [OutgoingTransferItem]? = nil) {
+        let selected = items ?? outgoingTransfers.filter { $0.status == .choosingRecipient }
+        let changed = bridge.changeRecipient(to: device?.id, for: selected)
+        outgoingTransfers = bridge.outboxSnapshot
+        guard changed else {
+            errorMessage = "设备或文件状态已变化，请重新选择。"
+            return
         }
         errorMessage = ""
-        return added.count
+        if device != nil && !running && !starting { start() }
+    }
+
+    func retryOutgoingItem(_ item: OutgoingTransferItem) {
+        guard item.status == .failed else { return }
+        let file = item.fileURL
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let size = values.fileSize,
+              FileManager.default.isReadableFile(atPath: file.path) else {
+            errorMessage = "无法读取「\(item.fileName)」，请重新选择文件。"
+            return
+        }
+        // 为重选的文件生成新的编号，手机端不会沿用之前失败的下载任务。
+        outgoingTransfers = bridge.editOutbox { entries in
+            guard let i = entries.firstIndex(where: { $0.id == item.id && $0.status == .failed }) else { return }
+            entries[i] = OutgoingTransferItem(fileName: item.fileName, filePath: item.filePath, size: Int64(size),
+                                              recipientID: item.recipientID, deliveredTo: item.deliveredTo)
+        }
+        errorMessage = ""
+        if !running && !starting { start() }
     }
 
     func chooseFilesToSendToPhone() {
@@ -419,13 +649,11 @@ final class TransferController: ObservableObject {
     }
 
     func removeOutgoingItem(_ item: OutgoingTransferItem) {
-        outgoingTransfers.removeAll { $0.id == item.id }
-        bridge.updateOutbox(outgoingTransfers)
+        outgoingTransfers = bridge.editOutbox { $0.removeAll { $0.id == item.id } }
     }
 
     func clearDeliveredOutgoing() {
-        outgoingTransfers.removeAll { $0.status == .delivered }
-        bridge.updateOutbox(outgoingTransfers)
+        outgoingTransfers = bridge.editOutbox { $0.removeAll { $0.status == .delivered } }
     }
 
     func toggle() {
@@ -435,6 +663,15 @@ final class TransferController: ObservableObject {
     /// 刷新本机局域网网卡地址，并在服务运行中实时更新二维码与 UDP 广播。
     func refreshNetwork() {
         refreshNetworkInterfaces(updateDiscovery: running)
+    }
+
+    func networkPathChanged() {
+        guard enableDiscovery, running else { return }
+        let current = LocalNetworkInterface.currentLANInterfaces()
+        guard current != interfaces else { return }
+        interfaces = current
+        rebuildQRCode()
+        startOrUpdateDiscovery()
     }
 
     func updateDeviceName(_ rawName: String) {
@@ -521,60 +758,67 @@ final class TransferController: ObservableObject {
 
     func openSaveDirectory() {
         let url = saveDirectoryURL
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(url)
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            if !NSWorkspace.shared.open(url) { errorMessage = "无法打开保存位置，请更改目录。" }
+        } catch {
+            errorMessage = "无法访问保存位置，请更改目录。"
+        }
     }
 
     func revealInFinder(_ record: TransferRecord) {
         if record.existsOnDisk {
             NSWorkspace.shared.activateFileViewerSelecting([record.fileURL])
         } else {
-            openSaveDirectory()
-            statusMessage = "原文件已移动或删除，已打开保存目录。"
+            errorMessage = "原文件已移动或删除。"
         }
     }
 
     func openFile(_ record: TransferRecord) {
         if record.existsOnDisk {
-            NSWorkspace.shared.open(record.fileURL)
+            if !NSWorkspace.shared.open(record.fileURL) { errorMessage = "无法打开文件，请在访达中选择打开方式。" }
         } else {
-            statusMessage = "文件已不存在于当前保存目录。"
+            errorMessage = "原文件已移动或删除。"
         }
     }
 
     func removeTrustedDevice(_ device: TransferTrustedDevice) {
-        trustedDevices.removeAll { $0.id == device.id }
-        config.trustedDevices = trustedDevices
-        persistAndSync(rebuildQR: false)
+        revokeDevices([device.id])
         statusMessage = "已移除信任设备「\(device.name)」。"
     }
 
     func clearTrustedDevices() {
         guard !trustedDevices.isEmpty else { return }
-        trustedDevices.removeAll()
-        config.trustedDevices = []
-        persistAndSync(rebuildQR: false)
+        revokeDevices(Set(bridge.devices.map(\.id)))
         statusMessage = "已清空全部已信任设备。"
+    }
+
+    private func revokeDevices(_ ids: Set<UUID>) {
+        bridge.revoke(ids)
+        syncTrustedDevices()
+        refreshActivePhones()
+        outgoingTransfers = bridge.outboxSnapshot
     }
 
     func clearRecords() {
         guard !records.isEmpty else { return }
         records.removeAll()
+        bridge.clearReceipts()
         config.records = []
         store.save(config)
     }
 
     func copyConnectionAddress() {
         let text = "\(primaryAddress):\(actualPort)"
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
         statusMessage = "已复制连接地址 \(text)"
     }
 
     func copyWebAccessURL() {
         let text = webAccessURL
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
         statusMessage = "已复制网页快传地址 \(text)"
     }
 
@@ -584,8 +828,8 @@ final class TransferController: ObservableObject {
     }
 
     func copyPasscode() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(passcode, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(passcode, forType: .string)
         statusMessage = "已复制连接密码。"
     }
 
@@ -594,17 +838,12 @@ final class TransferController: ObservableObject {
     }
 
     private func wireBridgeCallbacks() {
-        bridge.onTrustedDevicesChanged = { [weak self] devices in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.trustedDevices = devices
-                self.config.trustedDevices = devices
-                self.store.save(self.config)
-            }
+        bridge.onTrustedDevicesChanged = { [weak self] in
+            Task { @MainActor [weak self] in self?.syncTrustedDevices() }
         }
         bridge.onTransferStarted = { [weak self] transfer in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.running, self.bridge.isReceiving(transfer.id) else { return }
                 self.activeTransfers.insert(transfer, at: 0)
             }
         }
@@ -625,7 +864,8 @@ final class TransferController: ObservableObject {
                 }
                 self.config.records = self.records
                 self.store.save(self.config)
-                self.statusMessage = "已接收「\(record.fileName)」并保存到 \(self.saveDirectoryURL.lastPathComponent)"
+                self.errorMessage = ""
+                self.statusMessage = ""
                 AppLog.info("Transfer", "文件接收完成", metadata: [
                     "file": record.fileName,
                     "size": String(record.size),
@@ -636,42 +876,53 @@ final class TransferController: ObservableObject {
         bridge.onTransferFailed = { [weak self] id, reason in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.activeTransfers.removeAll { $0.id == id }
-                self.errorMessage = "接收中断：\(reason)"
+                guard let index = self.activeTransfers.firstIndex(where: { $0.id == id }) else { return }
+                self.activeTransfers.remove(at: index)
+                if self.running && reason != "已移除设备信任" { self.errorMessage = "接收中断：\(reason)" }
             }
         }
-        bridge.onPhoneHeartbeat = { [weak self] device in
+        bridge.onPhoneHeartbeat = { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.lastPhoneHeartbeat = Date()
-                if self.activePhoneName != device.name {
-                    self.activePhoneName = device.name
-                }
+                guard let self, self.running else { return }
+                self.refreshActivePhones()
                 self.ensureHeartbeatWatchdog()
             }
         }
-        bridge.onOutgoingChanged = { [weak self] snapshot in
+        bridge.onOutgoingChanged = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let previousDelivered = Set(self.outgoingTransfers.filter { $0.status == .delivered }.map(\.id))
-                self.outgoingTransfers = snapshot
-                if let newlyDelivered = snapshot.first(where: { $0.status == .delivered && !previousDelivered.contains($0.id) }) {
-                    let target = newlyDelivered.deliveredTo ?? "手机"
-                    self.statusMessage = "「\(newlyDelivered.fileName)」已送达 \(target)"
-                }
+                let latest = self.bridge.outboxSnapshot
+                if latest != self.outgoingTransfers { self.outgoingTransfers = latest }
             }
         }
-        bridge.onSharedTextReceived = { [weak self] text, device in
+        bridge.onSharedTextReceived = { [weak self] text, device, completion in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-                let preview = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let short = preview.count > 24 ? String(preview.prefix(24)) + "…" : preview
-                self.statusMessage = "已收到来自「\(device.name)」的文字并写入剪贴板：\(short)"
+                guard let self, self.running, self.bridge.devices.contains(where: { $0.id == device.id }) else {
+                    completion(false)
+                    return
+                }
+                self.pasteboard.clearContents()
+                let copied = self.pasteboard.setString(text, forType: .string)
+                completion(copied)
+                guard copied else { self.errorMessage = "无法写入剪贴板，请重试。"; return }
+                self.statusMessage = "已将「\(device.name)」发来的文字复制到剪贴板。"
                 AppLog.info("Transfer", "已接收手机快传文字", metadata: ["sender": device.name, "length": String(text.count)])
             }
         }
+    }
+
+    private func syncTrustedDevices() {
+        let latest = bridge.devices
+        guard latest != trustedDevices else { return }
+        trustedDevices = latest
+        config.trustedDevices = latest
+        refreshActivePhones()
+        store.save(config)
+    }
+
+    private func refreshActivePhones() {
+        let latest = bridge.onlineDevices
+        if latest != activePhones { activePhones = latest }
     }
 
     private func ensureHeartbeatWatchdog() {
@@ -679,8 +930,8 @@ final class TransferController: ObservableObject {
         heartbeatWatchdog = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if !self.hasActiveConnectedPhone {
-                    self.activePhoneName = nil
+                self.refreshActivePhones()
+                if self.activePhones.isEmpty {
                     self.heartbeatWatchdog?.invalidate()
                     self.heartbeatWatchdog = nil
                 }
@@ -705,7 +956,12 @@ final class TransferController: ObservableObject {
     }
 
     private func rebuildQRCode() {
-        let hosts = localAddresses.isEmpty ? ["127.0.0.1"] : localAddresses
+        let hosts = localAddresses
+        guard running, !hosts.isEmpty else {
+            qrPayloadString = ""
+            qrImage = nil
+            return
+        }
         let uri = TransferQRCode.webPairingURL(
             deviceId: deviceId,
             deviceName: deviceName,
@@ -736,9 +992,10 @@ final class TransferController: ObservableObject {
             host: primary,
             hosts: hosts.isEmpty ? [primary] : hosts,
             port: actualPort,
-            requiresPasscode: requirePasscode && !passcode.isEmpty
+            requiresPasscode: requirePasscode
         )
-        let broadcasts = interfaces.compactMap(\.broadcast)
+        server.updateBonjour(hosts.isEmpty ? nil : payload)
+        let broadcasts = interfaces.compactMap(\.broadcast) + ["255.255.255.255"]
         discovery.start(payload: payload, broadcastAddresses: broadcasts)
     }
 }

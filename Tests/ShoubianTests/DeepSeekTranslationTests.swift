@@ -124,9 +124,18 @@ final class DeepSeekTranslationTests: XCTestCase {
         try await waitForResult(session.translation)
         XCTAssertFalse(session.showsOriginal)
         XCTAssertEqual(session.translation.output.first?.text, "おはよう。")
-        window.cancelOperation(nil)
+        let controls = try XCTUnwrap(toolbar.contentView as? NSHostingView<TranslationToolbar>)
+        controls.rootView.edit()
         XCTAssertFalse(window.isVisible)
         XCTAssertFalse(toolbar.isVisible)
+        let textWindow = try XCTUnwrap(NSApp.windows.first { $0.isVisible && $0.title == "截图翻译" })
+        let editor = try XCTUnwrap((textWindow.contentView as? NSHostingView<TextTranslationView>)?.rootView.editor)
+        XCTAssertEqual(editor.input, original.text)
+        XCTAssertEqual(editor.target, .japanese)
+        XCTAssertEqual(editor.model.translatedText, "おはよう。")
+        XCTAssertEqual(editor.history.first?.output, editor.model.translatedText)
+        XCTAssertEqual(editor.model.phase, .ready)
+        textWindow.close()
     }
 
     @MainActor

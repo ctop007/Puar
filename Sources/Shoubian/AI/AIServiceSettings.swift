@@ -1,14 +1,15 @@
 import SwiftUI
 
 struct AIServiceSettings: View {
-    @ObservedObject private var store = AIServiceStore.shared
+    @ObservedObject var store = AIServiceStore.shared
     @State private var editing: EditorRequest?
     @State private var removing: AIProvider?
     @State private var selectedCategory: AIProviderCategory = .all
     @State private var error: String?
     @State private var keyStatuses: [UUID: Bool] = [:]
     @State private var probeResults: [UUID: ProbeResult] = [:]
-    @State private var probingIDs: Set<UUID> = []
+    @State private var probes: [UUID: Task<Void, Never>] = [:]
+    @State private var query = ""
 
     private struct EditorRequest: Identifiable {
         let id = UUID()
@@ -23,8 +24,7 @@ struct AIServiceSettings: View {
     }
 
     private var filteredPresets: [AIProviderPreset] {
-        guard selectedCategory != .all else { return AIProviderCatalog.presets }
-        return AIProviderCatalog.presets.filter { $0.category == selectedCategory }
+        AIProviderCatalog.search(query, category: selectedCategory)
     }
 
     var body: some View {
@@ -34,7 +34,14 @@ struct AIServiceSettings: View {
             if let error { HandworkStatusBanner(tone: .danger, message: error) }
         }
         .onAppear { refreshKeyStatuses() }
-        .onChange(of: store.configuration.providers) { refreshKeyStatuses() }
+        .onDisappear {
+            probes.values.forEach { $0.cancel() }
+            probes.removeAll()
+        }
+        .onChange(of: store.configuration.providers) { previous, current in
+            for provider in previous where !current.contains(provider) { cancelProbe(provider.id) }
+            refreshKeyStatuses()
+        }
         .sheet(item: $editing, onDismiss: { refreshKeyStatuses() }) { request in
             AIProviderEditor(
                 provider: request.provider,
@@ -48,7 +55,7 @@ struct AIServiceSettings: View {
             Button("删除", role: .destructive) {
                 do {
                     try store.remove(provider)
-                    probeResults.removeValue(forKey: provider.id)
+                    cancelProbe(provider.id)
                     error = nil
                 } catch {
                     self.error = error.localizedDescription
@@ -85,8 +92,7 @@ struct AIServiceSettings: View {
                 HandworkCard(padding: 20) {
                     HandworkEmptyState(
                         symbol: "cpu",
-                        title: "尚未配置 AI 服务",
-                        detail: "从下方选择常用官方厂商，只需填写 API Key 即可快速启用，也可自定义兼容接口。"
+                        title: "尚未配置 AI 服务"
                     )
                 }
             } else {
@@ -105,7 +111,8 @@ struct AIServiceSettings: View {
     private func configuredRow(_ provider: AIProvider, index: Int) -> some View {
         let preset = provider.matchedPreset
         let hasKey = keyStatuses[provider.id] ?? false
-        let isProbing = probingIDs.contains(provider.id)
+        let isProbing = probes[provider.id] != nil
+        let isPrimary = store.configuration.translationQueue.first?.id == provider.id
         let probe = probeResults[provider.id]
 
         return HStack(spacing: 12) {
@@ -116,12 +123,14 @@ struct AIServiceSettings: View {
                     Text(provider.name)
                         .font(HandworkStyle.rowTitle)
                         .foregroundStyle(HandworkStyle.textPrimary)
-                        .lineLimit(1)
-                    if index == 0 {
+                        .lineLimit(1).help(provider.name)
+                    if isPrimary {
                         HandworkBadge(text: "首选", tone: .accent, dot: true)
+                    } else if !store.configuration.translationServices.contains(provider.id) {
+                        HandworkBadge(text: "未启用", tone: .neutral)
                     }
                     if !provider.requiresKey {
-                        HandworkBadge(text: "本机免密", tone: .info)
+                        HandworkBadge(text: "免密", tone: .info)
                     } else if hasKey {
                         HandworkBadge(text: "已配 Key", tone: .accent)
                     } else {
@@ -139,19 +148,14 @@ struct AIServiceSettings: View {
                         .font(HandworkStyle.caption.monospaced())
                         .foregroundStyle(HandworkStyle.textSecondary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let probe {
-                        switch probe {
-                        case .ok(let ms):
-                            HandworkBadge(text: "\(ms) ms", icon: "checkmark", tone: .accent)
-                        case .fail(let msg):
-                            Text(msg)
-                                .font(HandworkStyle.micro)
-                                .foregroundStyle(HandworkStyle.dangerInk)
-                                .lineLimit(1)
-                                .help(msg)
-                        }
+                        .truncationMode(.middle).help(provider.model)
+                    if case .ok(let ms) = probe {
+                        HandworkBadge(text: "\(ms) ms", icon: "checkmark", tone: .accent)
                     }
+                }
+                if case .fail(let msg) = probe {
+                    Text(msg).font(HandworkStyle.caption).foregroundStyle(HandworkStyle.dangerInk)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -164,7 +168,7 @@ struct AIServiceSettings: View {
                     }
                     .buttonStyle(HandworkPrimaryButtonStyle())
                     .controlSize(.small)
-                } else if index > 0 {
+                } else if !isPrimary {
                     Button("设为首选") {
                         store.setPrimary(provider)
                     }
@@ -172,37 +176,32 @@ struct AIServiceSettings: View {
                     .controlSize(.small)
                 }
 
-                Button {
-                    quickProbe(provider)
-                } label: {
-                    if isProbing {
-                        ProgressView().controlSize(.mini).frame(width: 14, height: 14)
-                    } else {
-                        Image(systemName: "bolt")
+                if !provider.requiresKey || hasKey {
+                    Button {
+                        if isProbing { cancelProbe(provider.id) } else { quickProbe(provider) }
+                    } label: {
+                        Image(systemName: isProbing ? "stop.circle" : "bolt")
                     }
+                    .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
+                    .help(isProbing ? "取消测试" : "测试连接与延迟")
+                    .accessibilityLabel((isProbing ? "取消测试 " : "测试 ") + provider.name)
                 }
-                .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
-                .disabled(isProbing)
-                .help("测试连接与延迟")
-                .accessibilityLabel("测试 " + provider.name)
-
-                Button { store.move(provider, by: -1) } label: { Image(systemName: "chevron.up") }
-                    .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
-                    .help("上移").accessibilityLabel("上移 " + provider.name)
-                    .disabled(index == 0)
-
-                Button { store.move(provider, by: 1) } label: { Image(systemName: "chevron.down") }
-                    .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
-                    .help("下移").accessibilityLabel("下移 " + provider.name)
-                    .disabled(index == store.configuration.providers.count - 1)
 
                 Button { openEditor(for: provider) } label: { Image(systemName: "pencil") }
                     .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                     .help("编辑服务").accessibilityLabel("编辑 " + provider.name)
-
-                Button { removing = provider } label: { Image(systemName: "trash") }
-                    .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
-                    .help("删除服务").accessibilityLabel("删除 " + provider.name)
+                Menu {
+                    Button { store.move(provider, by: -1) } label: { Label("上移", systemImage: "arrow.up") }
+                        .disabled(index == 0)
+                    Button { store.move(provider, by: 1) } label: { Label("下移", systemImage: "arrow.down") }
+                        .disabled(index == store.configuration.providers.count - 1)
+                    Divider()
+                    Button(role: .destructive) { removing = provider } label: { Label("删除服务", systemImage: "trash") }
+                } label: {
+                    Image(systemName: "ellipsis.circle").frame(width: 22, height: 22)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("排序或删除服务").accessibilityLabel(provider.name + " 的更多操作")
             }
         }
         .padding(.horizontal, 14)
@@ -210,46 +209,47 @@ struct AIServiceSettings: View {
         .contentShape(Rectangle())
     }
 
-    /// 区块二：官方厂商预设网格，参考 Magpie / CC Switch，一键选定厂商仅需填 API Key。
     private var officialCatalogSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("官方服务快速接入")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(HandworkStyle.textSecondary)
-                    Text("选择官方厂商仅需填写 API Key 即可使用，也可自定义中转地址与协议")
-                        .font(HandworkStyle.caption)
-                        .foregroundStyle(HandworkStyle.textTertiary)
-                }
-                .padding(.leading, 4)
+            HStack(spacing: 10) {
+                Text("添加服务").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(HandworkStyle.textSecondary).padding(.leading, 4)
                 Spacer()
-            }
-
-            HStack(spacing: 6) {
-                ForEach(AIProviderCategory.allCases) { category in
-                    let selected = selectedCategory == category
-                    Button {
-                        selectedCategory = category
-                    } label: {
-                        Text(category.rawValue)
-                            .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                            .padding(.horizontal, 10).frame(height: 25)
-                            .background(selected ? HandworkStyle.softAccent : HandworkStyle.surface, in: Capsule())
-                            .overlay {
-                                Capsule().strokeBorder(selected ? HandworkStyle.accent.opacity(0.45) : HandworkStyle.stroke, lineWidth: 0.75)
-                            }
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(HandworkStyle.textSecondary)
+                    TextField("搜索服务或模型", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(HandworkStyle.textSecondary)
+                        }.buttonStyle(.plain).accessibilityLabel("清空搜索")
                     }
-                    .buttonStyle(.plain)
                 }
-                Spacer()
+                .padding(.horizontal, 8).frame(maxWidth: 200, minHeight: 28)
+                .background(HandworkStyle.surface, in: HandworkStyle.shape(HandworkStyle.Radius.button))
+                Menu {
+                    Picker("类别", selection: $selectedCategory) {
+                        ForEach(AIProviderCategory.allCases) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.inline)
+                } label: {
+                    Label(selectedCategory.rawValue, systemImage: "line.3.horizontal.decrease")
+                }.fixedSize().accessibilityLabel("服务类别").accessibilityValue(selectedCategory.rawValue)
             }
-
+            if filteredPresets.isEmpty {
+                HandworkCard(padding: 16) {
+                    HStack {
+                        Text("没有匹配的服务").font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                        Spacer()
+                        Button("清除筛选") { query = ""; selectedCategory = .all }
+                            .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                    }
+                }
+            }
             let columns = [GridItem(.adaptive(minimum: 168, maximum: 240), spacing: 10)]
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(filteredPresets) { preset in
-                    let configured = store.configuration.providers.first { $0.matchedPreset?.id == preset.id }
+                    let configured = store.configuration.providers.first {
+                        $0.usesOfficialEndpoint && $0.matchedPreset?.id == preset.id
+                    }
                     PresetCatalogCard(preset: preset, isAdded: configured != nil) {
                         if let configured {
                             openEditor(for: configured)
@@ -262,18 +262,12 @@ struct AIServiceSettings: View {
                         }
                     }
                 }
-                CustomProviderCard {
-                    editing = EditorRequest(
-                        provider: AIProvider(name: "", format: .chat, baseURL: "", model: "", requiresKey: true),
-                        preset: nil,
-                        isCustomMode: true
-                    )
-                }
             }
         }
     }
 
     private func openEditor(for provider: AIProvider) {
+        cancelProbe(provider.id)
         let preset = provider.matchedPreset
         let isCustom = preset == nil || !provider.usesOfficialEndpoint
         editing = EditorRequest(provider: provider, preset: preset, isCustomMode: isCustom)
@@ -293,18 +287,26 @@ struct AIServiceSettings: View {
         keyStatuses = latest
     }
 
+    private func cancelProbe(_ id: UUID) {
+        probes.removeValue(forKey: id)?.cancel()
+        probeResults.removeValue(forKey: id)
+    }
+
     private func quickProbe(_ provider: AIProvider) {
-        guard !probingIDs.contains(provider.id) else { return }
-        probingIDs.insert(provider.id)
-        probeResults.removeValue(forKey: provider.id)
-        Task {
-            defer { probingIDs.remove(provider.id) }
+        cancelProbe(provider.id)
+        probes[provider.id] = Task {
+            let result: ProbeResult
             do {
+                try Task.checkCancellation()
                 let ms = try await AIProviderEditor.test(provider: provider, key: nil)
-                probeResults[provider.id] = .ok(ms)
+                result = .ok(ms)
             } catch {
-                probeResults[provider.id] = .fail(error.localizedDescription)
+                result = .fail(error.localizedDescription)
             }
+            guard !Task.isCancelled else { return }
+            probes.removeValue(forKey: provider.id)
+            guard store.configuration.providers.contains(provider) else { return }
+            probeResults[provider.id] = result
         }
     }
 }
@@ -319,34 +321,18 @@ private struct PresetCatalogCard: View {
     var body: some View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.card)
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 9) {
-                    AIProviderIconView(preset: preset, fallbackProtocol: preset.format, size: 30)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(preset.shortName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(HandworkStyle.textPrimary)
-                            .lineLimit(1)
-                        Text(preset.format.shortLabel)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(HandworkStyle.textTertiary)
-                    }
-                    Spacer(minLength: 0)
-                    if isAdded {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(HandworkStyle.inkAccent)
-                            .help("已配置，点击可快速编辑")
-                    } else {
-                        Image(systemName: "plus.circle")
-                            .font(.system(size: 13))
-                            .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
-                    }
+            HStack(spacing: 9) {
+                AIProviderIconView(preset: preset, fallbackProtocol: preset.format, size: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(preset.shortName).font(HandworkStyle.rowTitle)
+                        .foregroundStyle(HandworkStyle.textPrimary).lineLimit(1)
+                    Text(preset.format.shortLabel).font(HandworkStyle.micro)
+                        .foregroundStyle(HandworkStyle.textSecondary)
                 }
-                Text(preset.tagline)
-                    .font(HandworkStyle.caption)
-                    .foregroundStyle(HandworkStyle.textSecondary)
-                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(isAdded || hovered ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
             }
             .padding(11)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -361,63 +347,16 @@ private struct PresetCatalogCard: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .accessibilityLabel(preset.name + (isAdded ? "，已添加" : "，快速添加"))
+        .help((isAdded ? "编辑 " : "添加 ") + preset.name + " · " + preset.defaultModel)
+        .accessibilityLabel((isAdded ? "编辑 " : "添加 ") + preset.name)
     }
 }
 
-private struct CustomProviderCard: View {
-    let action: () -> Void
-    @State private var hovered = false
-
-    var body: some View {
-        let shape = HandworkStyle.shape(HandworkStyle.Radius.card)
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 9) {
-                    ZStack {
-                        HandworkStyle.shape(9).fill(HandworkStyle.softAccent)
-                        Image(systemName: "slider.horizontal.3")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(HandworkStyle.inkAccent)
-                    }
-                    .frame(width: 30, height: 30)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("自定义协议 / 网关")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(HandworkStyle.textPrimary)
-                            .lineLimit(1)
-                        Text("OpenAI / Claude / Gemini")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(HandworkStyle.textTertiary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-                Text("自由配置中转地址、协议与认证方式")
-                    .font(HandworkStyle.caption)
-                    .foregroundStyle(HandworkStyle.textSecondary)
-                    .lineLimit(1)
-            }
-            .padding(11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovered ? HandworkStyle.softAccent.opacity(0.6) : HandworkStyle.surface.opacity(0.6), in: shape)
-            .overlay {
-                shape.strokeBorder(
-                    hovered ? HandworkStyle.accent : HandworkStyle.strokeStrong,
-                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
-                )
-            }
-            .contentShape(shape)
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-    }
-}
-
-private struct AIProviderEditor: View {
+struct AIProviderEditor: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: AIServiceStore
     @State private var draft: AIProvider
+    @State private var session = UUID()
     @State private var key = ""
     @State private var showKey = false
     @State private var deleteKey = false
@@ -445,6 +384,20 @@ private struct AIProviderEditor: View {
         store.configuration.providers.contains(where: { $0.id == original.id })
     }
 
+    static func hasChanges(_ draft: AIProvider, original: AIProvider, key: String, deletingKey: Bool) -> Bool {
+        draft != original || !key.isEmpty || deletingKey
+    }
+
+    private var hasChanges: Bool {
+        Self.hasChanges(draft, original: original, key: key, deletingKey: deleteKey)
+    }
+
+    private func cancel() {
+        guard !hasChanges || store.confirmDiscard() else { return }
+        cancelProbe()
+        dismiss()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             editorHeader
@@ -462,11 +415,12 @@ private struct AIProviderEditor: View {
             HandworkDivider()
 
             HStack(spacing: 8) {
-                Button(probe == nil ? "测试连接" : "测试中…", action: testConnection)
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                    .disabled(probe != nil)
+                Button(probe == nil ? "测试连接" : "取消测试") {
+                    if probe == nil { testConnection() } else { cancelProbe() }
+                }
+                .buttonStyle(HandworkSecondaryButtonStyle())
                 Spacer()
-                Button("取消") { dismiss() }
+                Button("取消", action: cancel)
                     .buttonStyle(HandworkSecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 Button(isEditingExisting ? "保存更改" : "保存并启用", action: save)
@@ -478,52 +432,58 @@ private struct AIProviderEditor: View {
         .frame(width: 490)
         .background(HandworkStyle.canvas)
         .tint(HandworkStyle.accent)
+        .interactiveDismissDisabled(hasChanges)
+        .onChange(of: hasChanges, initial: true) { _, changed in
+            store.setEdited(changed, session: session)
+        }
         .onAppear {
             if !isCustomMode && draft.requiresKey {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { keyFieldFocused = true }
             }
         }
-        .onDisappear { probe?.cancel() }
+        .onDisappear {
+            probe?.cancel()
+            store.setEdited(false, session: session)
+        }
         .onChange(of: draft) { cancelProbe() }
         .onChange(of: key) { cancelProbe() }
-        .task(id: (try? draft.endpoint.base) ?? URL(fileURLWithPath: "/")) {
+        .task(id: draft.requiresKey ? try? draft.endpoint.base : nil) {
             hasKey = false
-            guard let endpoint = try? draft.endpoint else { return }
+            guard draft.requiresKey, let endpoint = try? draft.endpoint else { return }
             do {
                 let exists = try AIServiceKeychain.hasKey(for: endpoint, provider: draft.id)
                 hasKey = try exists || (draft.usesLegacyKey(endpoint) && AIServiceKeychain.hasKey(for: endpoint))
             } catch { message = error.localizedDescription }
         }
-        .onChange(of: draft.baseURL) { key = ""; deleteKey = false }
+        .onChange(of: draft.baseURL) { key = ""; deleteKey = false; showKey = false }
+        .onChange(of: draft.requiresKey) {
+            if !draft.requiresKey { deleteKey = false; showKey = false }
+        }
         .onChange(of: draft.format) { old, new in
-            if new == .anthropic && draft.baseURL == "https://api.openai.com/v1" {
-                draft.baseURL = "https://api.anthropic.com/v1"
-            } else if old == .anthropic && draft.baseURL == "https://api.anthropic.com/v1" {
-                draft.baseURL = "https://api.openai.com/v1"
-            } else if new == .gemini && (draft.baseURL.isEmpty || draft.baseURL == "https://api.openai.com/v1") {
-                draft.baseURL = "https://generativelanguage.googleapis.com/v1beta"
-            }
+            draft.baseURL = new.suggestedBaseURL(replacing: old, current: draft.baseURL)
         }
     }
 
     private var editorHeader: some View {
-        HStack(spacing: 12) {
+        let isOfficial = draft.usesOfficialEndpoint && !isCustomMode
+        return HStack(spacing: 12) {
             AIProviderIconView(preset: preset, fallbackProtocol: draft.format, size: 40)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(preset != nil && !isCustomMode ? preset!.name : (isEditingExisting ? "编辑自定义 AI 服务" : "添加自定义 AI 服务"))
+                    Text((isCustomMode ? nil : preset?.name) ?? (isEditingExisting ? "编辑自定义 AI 服务" : "添加自定义 AI 服务"))
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(HandworkStyle.textPrimary)
-                    if preset != nil && !isCustomMode {
-                        HandworkBadge(text: "官方方式", tone: .accent)
+                    if !isCustomMode {
+                        HandworkBadge(text: isOfficial ? "官方接口" : "自定义接口", tone: isOfficial ? .accent : .warning)
                     }
                 }
-                Text(preset != nil && !isCustomMode ? preset!.tagline : "支持 OpenAI / Anthropic / Gemini 及任意兼容中转接口")
-                    .font(HandworkStyle.caption)
-                    .foregroundStyle(HandworkStyle.textSecondary)
+                if let host = URL(string: draft.baseURL)?.host, !host.isEmpty {
+                    Text(verbatim: host).font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                        .lineLimit(1).truncationMode(.middle).help(host)
+                }
             }
             Spacer()
-            if let consoleURL = preset?.consoleURL {
+            if isOfficial, draft.requiresKey, let consoleURL = preset?.consoleURL {
                 Link(destination: consoleURL) {
                     Label("获取 Key", systemImage: "arrow.up.right")
                         .font(HandworkStyle.caption)
@@ -555,10 +515,11 @@ private struct AIProviderEditor: View {
                             .foregroundStyle(deleteKey ? HandworkStyle.inkAccent : HandworkStyle.dangerInk)
                         }
                     }
-                    apiKeyField(placeholder: hasKey && !deleteKey ? "已安全保存至钥匙串，输入新密钥可替换" : preset.keyPlaceholder)
+                    apiKeyField(placeholder: hasKey && !deleteKey ? "已保存，输入新密钥可替换" :
+                                    (draft.usesOfficialEndpoint ? preset.keyPlaceholder : "输入 API Key"))
                 }
             } else {
-                HandworkStatusBanner(tone: .info, icon: "desktopcomputer", message: "本机服务无需 API Key，默认连接 \(draft.baseURL)")
+                HandworkStatusBanner(tone: .info, icon: "desktopcomputer", message: "此服务不使用 API Key")
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -728,6 +689,7 @@ private struct AIProviderEditor: View {
     }
 
     nonisolated static func test(provider: AIProvider, key: String?) async throws -> Int {
+        try Task.checkCancellation()
         let client = try AIServiceClient(provider: provider, key: key)
         let start = ContinuousClock.now
         _ = try await client.complete(system: "Reply briefly.", input: "OK?", timeout: 15)
@@ -744,6 +706,12 @@ private struct AIProviderEditor: View {
             provider.name = provider.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !provider.name.isEmpty else { message = "请填写服务名称。"; return }
             let entered = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if provider.requiresKey, entered.isEmpty, !hasKey, !deleteKey,
+               !isEditingExisting || original.requiresKey != provider.requiresKey || (try? original.endpoint.base) != endpoint.base {
+                message = "请先填写 API Key。"
+                keyFieldFocused = true
+                return
+            }
             if !entered.isEmpty && provider.requiresKey { try AIServiceKeychain.set(entered, for: endpoint, provider: provider.id) }
             else if deleteKey {
                 try AIServiceKeychain.set("", for: endpoint, provider: provider.id)

@@ -15,8 +15,30 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         set { notice = newValue.isEmpty ? nil : Notice(text: newValue, tone: .danger) }
     }
     @Published var section = "待办"
+    // 两个入口属于同一个工作台。切页或收起工作台后仍能继续输入，不把未提交文字写入磁盘。
+    @Published var quickTodo = ""
+    var hasQuickTodo: Bool { !quickTodo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    @discardableResult
+    func addQuickTodo(make: (String) -> DeskItem = { DeskItem(kind: .todo, title: $0) }) -> DeskItem? {
+        let title = quickTodo.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return nil }
+        let item = make(title)
+        guard save(item) else { return nil }
+        quickTodo = ""
+        return item
+    }
+
     @Published var pendingEdit: DeskItem?
-    @Published var editingNote: UUID?
+    // 编辑器保留打开时的版本。其他窗口刷新列表，甚至删除原文，都不应让草稿消失。
+    @Published private(set) var editingRecord: DeskItem?
+    var editingNote: UUID? {
+        get { editingRecord?.id }
+        set {
+            guard let newValue else { editingRecord = nil; return }
+            if let note = items.first(where: { $0.id == newValue && $0.kind == .note }) { beginEditing(note) }
+        }
+    }
     @Published var selection: DeskItem.ID?
     let revealRecord = PassthroughSubject<DeskItem, Never>()
     @Published var undoID: UUID?
@@ -24,13 +46,30 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
     private let database: URL?
     init(database: URL? = nil) { self.database = database; super.init() }
     private var window: NSWindow?
-    private var draftWindow: NSWindow?
-    private var editedDraft: DeskItem?
+    private final class Draft {
+        let window: NSWindow
+        let onClose: () -> Void
+        var edited: DeskItem?
+        init(window: NSWindow, onClose: @escaping () -> Void) {
+            self.window = window
+            self.onClose = onClose
+        }
+    }
+    private var drafts = [Draft]()
     private var editedItem: DeskItem?
     private var editingExisting = false
     func changeEditor(_ item: DeskItem?, existing: Bool = true) {
         editedItem = item
         editingExisting = existing
+    }
+    func beginEditing(_ record: DeskItem) {
+        guard editingRecord == nil, pendingEdit == nil else { return }
+        do {
+            let current = try withPictures(record)
+            selection = current.id
+            if current.kind == .note { editingRecord = current }
+            else { pendingEdit = current }
+        } catch { message = error.localizedDescription }
     }
     private func confirmLeave(_ item: DeskItem?, existing: Bool) -> Bool {
         guard let item else { return true }
@@ -57,9 +96,19 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         default: return false
         }
     }
-    func canQuit() -> Bool { confirmLeave(editedDraft, existing: false) && confirmLeave(editedItem, existing: editingExisting) }
+    func canQuit() -> Bool {
+        for draft in drafts.reversed() where draft.edited != nil {
+            draft.window.makeKeyAndOrderFront(nil)
+            guard confirmLeave(draft.edited, existing: false) else { return false }
+            draft.window.close()
+        }
+        // 后面的传输等检查仍可能否决退出。已保存的编辑器不能继续持有旧版本。
+        return editedItem == nil || canLeaveWorkspace()
+    }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if sender === draftWindow { return confirmLeave(editedDraft, existing: false) }
+        if let draft = drafts.first(where: { $0.window === sender }) {
+            return confirmLeave(draft.edited, existing: false)
+        }
         return canLeaveWorkspace()
     }
     func canLeaveWorkspace() -> Bool {
@@ -82,7 +131,6 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         }
         return true
     }
-    private var draftCallback: (() -> Void)?
     /// 按优先级与手动排序排列的全部未完成待办。
     var pendingTodos: [DeskItem] {
         items.filter { $0.kind == .todo && $0.completed == nil }.sorted(by: DeskItem.compareTodos)
@@ -99,7 +147,17 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
             try reload()
         } catch { message = error.localizedDescription }
     }
-    private func reload() throws { items = try store?.items(includeImages: false) ?? [] }
+    private func reload() throws {
+        let refreshed = try store?.items(includeImages: false) ?? []
+        // 撤销只针对刚完成的那一版。其他窗口更新、恢复或删除后不再保留失效的操作。
+        if let id = undoID {
+            let revision = items.first { $0.id == id }?.updated
+            if !refreshed.contains(where: { $0.id == id && $0.completed != nil && $0.updated == revision }) {
+                undoID = nil
+            }
+        }
+        items = refreshed
+    }
     func withPictures(_ item: DeskItem) throws -> DeskItem {
         var loaded = item
         loaded.images = try store?.pictures(for: item.id)
@@ -113,6 +171,7 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         guard let store else { throw DeskError("本机资料暂时无法打开。") }
         var updated = item
         updated.updated = Date()
+        if existing, updated.images == nil { updated.images = try store.pictures(for: item.id) }
         updated.images = updated.images?.filter { updated.body.contains($0.key) }
         try store.save(updated, replacing: existing ? item.updated : nil)
         try reload()
@@ -132,12 +191,12 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         try reload()
         return note
     }
-    func saveCopy(_ item: DeskItem) throws {
+    @discardableResult func saveCopy(_ item: DeskItem) throws -> UUID {
         var copy = item
         copy.id = UUID()
         copy.created = Date()
         try persist(copy, existing: false)
-        selection = copy.id
+        return copy.id
     }
     @discardableResult func save(_ item: DeskItem) -> Bool {
         openStore()
@@ -171,11 +230,20 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
               let toIndex = visibleList.firstIndex(where: { $0.id == targetID }) else { return false }
         openStore()
         guard let store else { message = "本机资料暂时无法打开。"; return false }
-        var reordered = visibleList
         let targetItem = visibleList[toIndex]
-        var moved = reordered.remove(at: fromIndex)
+        let moved = visibleList[fromIndex]
         let adoptedPriority = targetItem.priority
-        moved.priority = adoptedPriority
+        // 状态栏只展示前十条，搜索也会隐藏一部分任务。按完整目标档位确定落点，
+        // 保留未显示任务的相对次序，防止它们在刷新时挤到刚拖动的任务前面。
+        let pending = pendingTodos
+        var reordered = pending.filter { $0.priority == adoptedPriority && $0.id != draggedID }
+        guard pending.contains(where: { $0.id == draggedID && $0.updated == moved.updated }),
+              let targetIndex = reordered.firstIndex(where: { $0.id == targetID && $0.updated == targetItem.updated })
+        else {
+            message = DeskRevisionConflict().localizedDescription
+            refreshItems()
+            return false
+        }
         let scheduledPatch: Date??
         if syncSchedule {
             let calendar = Calendar.current
@@ -204,10 +272,11 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         } else {
             scheduledPatch = nil
         }
-        reordered.insert(moved, at: toIndex)
+        reordered.insert(moved, at: targetIndex + (fromIndex < toIndex ? 1 : 0))
         let patches = reordered.enumerated().map { index, item in
             TodoReorderPatch(
                 id: item.id,
+                expectedRevision: item.updated,
                 priority: item.id == draggedID ? adoptedPriority : item.priority,
                 sortOrder: Double(index + 1) * 1000,
                 scheduledUpdate: item.id == draggedID ? scheduledPatch : nil
@@ -229,7 +298,7 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "删除")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        do { try store?.remove(item); try reload(); if selection == item.id { selection = nil } }
+        do { try store?.remove(item); try reload() }
         catch { message = error.localizedDescription; refreshItems() }
     }
     func show(_ name: String = "待办") {
@@ -249,7 +318,6 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
     func draft(_ text: String, returnToCaller: @escaping () -> Void) {
-        if let draftWindow { draftWindow.makeKeyAndOrderFront(nil); return }
         openStore()
         let new = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 320),
                            styleMask: [.titled,.closable,.resizable], backing: .buffered, defer: false)
@@ -257,21 +325,25 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         new.contentMinSize = NSSize(width: 340, height: 240)
         new.isReleasedWhenClosed = false
         new.delegate = self
-        draftWindow = new
-        draftCallback = returnToCaller
+        // 连续从剪贴板新建时，每条内容有独立的输入和关闭回调，不会覆盖正在编辑的笔记。
+        let draft = Draft(window: new, onClose: returnToCaller)
         new.contentView = NSHostingView(rootView: DeskEditor(item: splitTodoDraft(text), existing: false, model: self,
-                                                             cancel: { [weak new] in new?.close() }, change: { [weak self] item, _ in self?.editedDraft = item }))
+            cancel: { [weak new] in new?.close() }, change: { [weak draft] item, _ in draft?.edited = item },
+            selectOnSave: false))
         new.center()
+        if let previous = drafts.last?.window, let screen = previous.screen {
+            let offset = previous.frame.offsetBy(dx: 22, dy: -22)
+            if screen.visibleFrame.contains(offset) { new.setFrame(offset, display: false) }
+        }
+        drafts.append(draft)
         NSApp.activate(ignoringOtherApps: true)
         new.makeKeyAndOrderFront(nil)
     }
     func windowWillClose(_ notification: Notification) {
-        guard notification.object as? NSWindow === draftWindow else { return }
-        draftWindow = nil
-        editedDraft = nil
-        let callback = draftCallback
-        draftCallback = nil
-        DispatchQueue.main.async { callback?() }
+        guard let window = notification.object as? NSWindow,
+              let index = drafts.firstIndex(where: { $0.window === window }) else { return }
+        let callback = drafts.remove(at: index).onClose
+        DispatchQueue.main.async { callback() }
     }
     func importFile() {
         let panel = NSOpenPanel()

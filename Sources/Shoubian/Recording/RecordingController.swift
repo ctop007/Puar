@@ -22,7 +22,23 @@ final class RecordingController: NSObject, ObservableObject {
         if stage == .saving, let draft = selectedDraft { return backgroundExports[draft.id] == nil }
         return isRecording
     }
-    @Published var mode = RecordingMode.display
+    var canDisable: Bool { !hasActiveTerminationWork && panel?.attachedSheet == nil }
+    func canLeaveSavePanel() -> Bool {
+        guard let sheet = panel?.attachedSheet else { return true }
+        panel?.makeKeyAndOrderFront(nil)
+        sheet.makeKeyAndOrderFront(nil)
+        return false
+    }
+    @Published var mode = RecordingMode.display {
+        didSet {
+            guard oldValue != mode, oldValue == .window else { return }
+            cancelWindowLookup()
+            windows = []
+            windowID = nil
+            lastWindowFrame = nil
+            if stage == .setup { message = nil; permission = nil }
+        }
+    }
     @Published var systemSound = true
     @Published var microphone = false
     @Published var showClicks = true
@@ -48,6 +64,9 @@ final class RecordingController: NSObject, ObservableObject {
     @Published var region: CGRect?
     @Published var deviceID = ""
     @Published var devices: [AVCaptureDevice] = []
+    var selectedMicrophoneMissing: Bool {
+        microphone && !deviceID.isEmpty && !devices.contains { $0.uniqueID == deviceID && $0.isConnected }
+    }
     @Published var message: String?
     @Published var permission: String?
     @Published var working = false
@@ -77,11 +96,13 @@ final class RecordingController: NSObject, ObservableObject {
     private var input: RecordingInput?
     private var previewInput: RecordingInput?
     private var previewStopping: Task<Void, Never>?
+    private var previewStopID: UUID?
     private var previewTask: Task<Void, Never>?
     private var windowLoadTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
     private var backgroundExports: [UUID: Task<Void, Never>] = [:]
+    private var latestSavedStart: ContinuousClock.Instant?
     private var stopTask: Task<Void, Never>?
     private var pauseTask: Task<Void, Never>?
     private var isTerminating = false
@@ -175,7 +196,7 @@ final class RecordingController: NSObject, ObservableObject {
         region = nil
         message = nil
         permission = nil
-        devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
+        refreshMicrophones()
         presentingSession = true
         controlsHidden = false
         updatePresentation()
@@ -214,23 +235,46 @@ final class RecordingController: NSObject, ObservableObject {
         if mode != .audio { mode = .region }
         region = RecordingScope.localRegion(rect, screen: screen.frame)
         message = nil
-        devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
+        refreshMicrophones()
         presentingSession = true
         controlsHidden = false
     }
+    func refreshMicrophones() {
+        devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
+    }
+
+    func chooseMicrophone(_ id: String?) {
+        guard stage == .setup else { return }
+        cancelPreview()
+        microphone = id != nil
+        if let id { deviceID = id }
+        if permission != "screen" { permission = nil; message = nil }
+    }
+
+    private func cancelWindowLookup() {
+        windowLoadTask?.cancel()
+        windowLoadTask = nil
+        working = false
+    }
+
     func loadWindows() {
         loadWindows(ifPermitted: requestScreen) {
             try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true).windows
         }
     }
     func loadWindows(ifPermitted: () -> Bool, read: @escaping () async throws -> [SCWindow]) {
-        guard !working, !isTerminating else { return }
+        guard mode == .window, stage == .setup, !working, !isTerminating else { return }
         message = nil
         permission = nil
         guard ifPermitted() else { return }
         working = true
         windowLoadTask = Task { [weak self] in
-            defer { if !Task.isCancelled { self?.working = false } }
+            defer {
+                if !Task.isCancelled {
+                    self?.working = false
+                    self?.windowLoadTask = nil
+                }
+            }
             do {
                 try Task.checkCancellation()
                 let candidates = try await read()
@@ -239,7 +283,10 @@ final class RecordingController: NSObject, ObservableObject {
                     .sorted { ($0.owningApplication?.applicationName ?? "") < ($1.owningApplication?.applicationName ?? "") }
                 if !windows.contains(where: { $0.windowID == self.windowID }) { windowID = windows.first?.windowID }
                 if windows.isEmpty { message = "没有可录制的窗口。" }
-            } catch { if !Task.isCancelled { self?.message = error.localizedDescription } }
+            } catch {
+                guard !Task.isCancelled, let self, stage == .setup, mode == .window else { return }
+                message = error.localizedDescription
+            }
         }
     }
     private var target: (screen: NSScreen, rect: CGRect)? {
@@ -258,8 +305,8 @@ final class RecordingController: NSObject, ObservableObject {
     }
 
     func show() {
-        guard stage != .saving, stage != .stopping else { return }
-        if !presentingSession, !isRecording, stage != .draft { configureRecording(audio: false); return }
+        guard stage != .stopping, !isTerminating else { return }
+        if !presentingSession, !isRecording, stage != .draft, stage != .saving { configureRecording(audio: false); return }
         presentingSession = true
         controlsHidden = false
         updatePresentation()
@@ -284,8 +331,8 @@ final class RecordingController: NSObject, ObservableObject {
         case .running, .paused, .pausing:
             if mode == .audio { guide.hide() }
             else { guide.show(stage == .running ? .running : .paused, target: target.rect, screen: target.screen, clicks: showClicks) }
-        case .draft, .saved: guide.hide()
-        case .starting, .stopping, .saving:
+        case .draft, .saving, .saved: guide.hide()
+        case .starting, .stopping:
             guide.hide(); panel?.orderOut(nil); return
         }
         guard !controlsHidden else { return }
@@ -306,10 +353,11 @@ final class RecordingController: NSObject, ObservableObject {
         }
         switch stage {
         case .draft: controls.title = "未保存的录制"
+        case .saving: controls.title = "正在保存录制"
         case .saved: controls.title = "录制已保存"
         default: controls.title = mode == .audio ? "录音" : "录屏"
         }
-        controls.ignoresMouseEvents = stage == .saved
+        controls.ignoresMouseEvents = false
         if let view = controls.contentView { sizeControls(view.intrinsicContentSize) }
         if stage == .setup || stage == .draft { controls.makeKeyAndOrderFront(nil) }
         else if !controls.isVisible { controls.orderFrontRegardless() }
@@ -329,7 +377,7 @@ final class RecordingController: NSObject, ObservableObject {
         pickerID = nil
         cancelRegion?()
         cancelPreview()
-        windowLoadTask?.cancel(); working = false
+        cancelWindowLookup()
         dismissPresentation()
         let restore = onCancelSetup
         onCancelSetup = nil
@@ -361,9 +409,20 @@ final class RecordingController: NSObject, ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + anchor) { NSWorkspace.shared.open(url) }
     }
     func useAlternative() {
-        if permission == "screen" { mode = .audio; systemSound = false; microphone = true }
-        else { microphone = false }
+        guard stage == .setup else { return }
+        if permission == "screen" {
+            mode = .audio
+            region = nil
+            systemSound = false
+            microphone = true
+            refreshMicrophones()
+        } else if permission == "mic" {
+            microphone = false
+            if mode == .audio { systemSound = true }
+            cancelPreview()
+        }
         permission = nil; message = nil
+        updatePresentation()
     }
     func preview() {
         if previewing { cancelPreview(); return }
@@ -396,7 +455,15 @@ final class RecordingController: NSObject, ObservableObject {
         let source = previewInput
         previewInput = nil; previewTask = nil
         task.cancel()
-        let stopping = Task<Void, Never> { await task.value; await source?.stop() }
+        let id = UUID()
+        previewStopID = id
+        let stopping = Task<Void, Never> { [weak self] in
+            await task.value
+            await source?.stop()
+            guard let self, previewStopID == id else { return }
+            previewStopping = nil
+            previewStopID = nil
+        }
         previewStopping = stopping
         return stopping
     }
@@ -411,6 +478,15 @@ final class RecordingController: NSObject, ObservableObject {
         if mode == .region && region == nil { selectRegion(); return }
         if mode == .window && windowID == nil { loadWindows(); return }
         if mode == .audio && !systemSound && !microphone { message = "请至少选择一个音源。"; return }
+        if microphone, !deviceID.isEmpty {
+            do { _ = try RecordingInput.selectedMicrophone(deviceID) }
+            catch {
+                refreshMicrophones()
+                message = error.localizedDescription
+                updatePresentation()
+                return
+            }
+        }
         if spec.needsScreen && !requestScreen() { updatePresentation(); return }
         let finishPreview = takePreview()
         rememberOptions()
@@ -495,7 +571,7 @@ final class RecordingController: NSObject, ObservableObject {
     private func discardEmptySession() {
         guard let draft = selectedDraft, draft.isManifestOnly(in: root) else { return }
         do {
-            try FileManager.default.removeItem(at: draft.directory(in: root))
+            try draft.removeRecordingFiles(in: root, manifestOnly: true)
             selectedDraft = nil
         } catch { message = error.localizedDescription }
     }
@@ -573,8 +649,10 @@ final class RecordingController: NSObject, ObservableObject {
         releaseLiveState()
         if !isTerminating { restore?() }
         stopTask = Task {
+            defer { stopTask = nil }
             await start?.value
             await pause?.value
+            startTask = nil; pauseTask = nil
             await input?.stop()
             input = nil; sink = nil; scope = nil; activeID = nil
             lastWindowFrame = nil
@@ -588,8 +666,10 @@ final class RecordingController: NSObject, ObservableObject {
             // 磁盘空间不足时原地保留片段，待空间足够后再导出。
             if (try? hasSpace()) == false {
                 autoSaveOnStop = false
+                message = "磁盘空间不足，录制片段已保留。请选择其他磁盘保存。"
                 stage = .draft
                 refreshPendingDrafts()
+                if !isTerminating { show() }
                 return
             }
             finishRecording(draft)
@@ -637,6 +717,8 @@ final class RecordingController: NSObject, ObservableObject {
     }
 
     func openDraft(_ draft: RecordingDraft) {
+        guard !isBusy, backgroundExports[draft.id] == nil, !isTerminating else { return }
+        cancelWindowLookup()
         cancelPreview()
         if selectedDraft?.id != draft.id { message = nil; interruptionNotice = nil }
         selectedDraft = draft
@@ -652,8 +734,13 @@ final class RecordingController: NSObject, ObservableObject {
         if let message { chooser.message = message }
         chooser.beginSheetModal(for: panel) { [weak self] response in
             guard let self, response == .OK, let url = chooser.url, self.stage == .draft, self.selectedDraft?.id == draft.id else { return }
-            self.export(draft, to: url)
+            self.saveDraft(to: url)
         }
+    }
+
+    func saveDraft(to url: URL) {
+        guard let draft = selectedDraft, stage == .draft, !isTerminating else { return }
+        export(draft, to: url)
     }
 
     private func exportDestination(_ url: URL, for draft: RecordingDraft, automatically: Bool) throws -> URL {
@@ -678,24 +765,33 @@ final class RecordingController: NSObject, ObservableObject {
 
     private func export(_ draft: RecordingDraft, to url: URL, automatically: Bool = false) {
         let interruption = interruptionNotice
+        let started = ContinuousClock.now
         message = nil
         let task = Task {
             defer {
                 backgroundExports.removeValue(forKey: draft.id)
+                if !automatically { exportTask = nil }
                 refreshPendingDrafts()
             }
             do {
                 let destination = try exportDestination(url, for: draft, automatically: automatically)
                 let saved = try await RecordingExport.save(draft, root: root, to: destination, uniqueName: automatically)
                 var notice = interruption
-                if saved.skipped == 0 && saved.missingAudio.isEmpty { try? FileManager.default.removeItem(at: draft.directory(in: root)) }
+                if saved.skipped == 0 && saved.missingAudio.isEmpty {
+                    do { try draft.removeRecordingFiles(in: root) }
+                    catch { notice = [notice, "成片已保存，临时片段未能完全清理。"].compactMap { $0 }.joined(separator: "\n") }
+                }
                 else {
                     var notices: [String] = []
                     if saved.skipped > 0 { notices.append("\(saved.skipped) 个片段无法读取") }
                     if !saved.missingAudio.isEmpty { notices.append(saved.missingAudio.joined(separator: "、") + "没有可读音轨") }
                     notice = notices.joined(separator: "，") + "。已保存其余内容，原始片段已保留。"
                 }
-                result = saved
+                // 较早的大文件可能更晚导出，不应替换刚刚完成的新录制及访达入口。
+                if latestSavedStart.map({ started > $0 }) ?? true {
+                    latestSavedStart = started
+                    result = saved
+                }
                 // 后台导出也更新最近保存，但只有当前录制可以切换浮窗状态。
                 guard selectedDraft?.id == draft.id, stage == .saving else { return }
                 message = notice
@@ -706,11 +802,16 @@ final class RecordingController: NSObject, ObservableObject {
                 guard selectedDraft?.id == draft.id, stage == .saving else { return }
                 message = "保存失败，录制片段已保留。\n" + error.localizedDescription
                 if automatically { askWhereToSave() }
-                else { stage = .draft }
+                else {
+                    stage = .draft
+                    if !isTerminating { show() }
+                }
             }
         }
         if automatically { backgroundExports[draft.id] = task }
         else { exportTask = task }
+        presentingSession = !isTerminating
+        controlsHidden = false
         stage = .saving
     }
     func discard() {
@@ -718,16 +819,16 @@ final class RecordingController: NSObject, ObservableObject {
         let alert = NSAlert()
         alert.messageText = "丢弃这次临时录制？"
         alert.informativeText = "已导出的文件会保留。"
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "丢弃")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "丢弃").hasDestructiveAction = true
         alert.beginSheetModal(for: panel) { [weak self] response in
             guard let self, response == .alertSecondButtonReturn, self.selectedDraft?.id == draft.id else { return }
-            do { try FileManager.default.removeItem(at: draft.directory(in: self.root)); self.dismissPresentation(); self.newSetup() }
+            do { try draft.removeRecordingFiles(in: self.root); self.dismissPresentation(); self.newSetup() }
             catch { self.message = error.localizedDescription }
         }
     }
     func newSetup() {
-        windowLoadTask?.cancel(); working = false
+        cancelWindowLookup()
         selectedDraft = nil; interruptionNotice = nil; message = nil; permission = nil
         lastWindowFrame = nil
         refreshPendingDrafts()
@@ -737,12 +838,20 @@ final class RecordingController: NSObject, ObservableObject {
     var hasActiveTerminationWork: Bool {
         isRecording || stopTask != nil || exportTask != nil || !backgroundExports.isEmpty
     }
+    var needsAsynchronousShutdown: Bool {
+        hasActiveTerminationWork || previewInput != nil || previewTask != nil || previewStopping != nil
+    }
+
+    /// 录制已安全收尾，但安装器启动失败。继续允许打开已有草稿与开始下一次录制。
+    func resumeAfterCancelledTermination() {
+        guard isTerminating else { return }
+        isTerminating = false
+        refreshPendingDrafts()
+    }
 
     func stopForTermination(_ completion: @escaping () -> Void) {
         isTerminating = true
-        windowLoadTask?.cancel()
-        windowLoadTask = nil
-        working = false
+        cancelWindowLookup()
         onCancelSetup = nil
         pickerID = nil
         cancelRegion?()

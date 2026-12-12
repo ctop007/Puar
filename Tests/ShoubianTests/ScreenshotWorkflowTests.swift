@@ -57,6 +57,68 @@ final class ScreenshotWorkflowTests: XCTestCase {
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent(name))
     }
 
+    func testCaptureSurvivesSpaceSleepAndDisplayRemovalWithoutChangingExportPixels() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let board = NSPasteboard.withUniqueName()
+        let capture = CaptureController(pasteboard: board)
+        defer { capture.shutdown(); board.releaseGlobally() }
+        capture.recordingEnabled = { true }
+        var decisions = 0
+        capture.confirmDiscardCapture = { decisions += 1; return false }
+        let frame = CGRect(origin: screen.visibleFrame.origin, size: size)
+        let panel = capture.showSelector(on: screen, frame: frame, image: try paper(), direct: false)
+        let selector = try XCTUnwrap(panel.contentView as? RegionSelector)
+        try drag(selector, [crop.origin, CGPoint(x: crop.maxX, y: crop.maxY)])
+        try press("标注", in: selector)
+        let canvas = try XCTUnwrap(selector.canvas)
+        try drag(canvas, [CGPoint(x: 81, y: 300), CGPoint(x: 235, y: 400)])
+        let marks = canvas.marks
+        let original = try XCTUnwrap(selector.finalImage())
+        capture.spaceChanged()
+        XCTAssertTrue(panel.contentView === selector)
+        capture.prepareForSleep()
+        XCTAssertFalse(panel.isVisible)
+        capture.restoreAfterWake()
+        XCTAssertTrue(panel.isVisible)
+        let safe = CGRect(origin: screen.visibleFrame.origin, size: CGSize(width: 777, height: 501))
+        capture.handleDisplayChange(originalAvailable: false, visibleFrame: safe)
+        XCTAssertTrue(safe.contains(panel.frame))
+        XCTAssertEqual(selector.bounds.size, size)
+        XCTAssertEqual(canvas.frame, crop)
+        XCTAssertEqual(canvas.marks, marks)
+        XCTAssertFalse(selector.recordingEnabled())
+        XCTAssertTrue(safe.contains(try XCTUnwrap(selector.screenRect(for: crop))))
+        XCTAssertEqual(decisions, 0)
+        XCTAssertFalse(capture.canLeaveEditors())
+        XCTAssertEqual(decisions, 1)
+        canvas.undoMark()
+        XCTAssertTrue(canvas.marks.isEmpty)
+        canvas.redoMark()
+        XCTAssertEqual(canvas.marks, marks)
+        let restored = try XCTUnwrap(selector.finalImage())
+        XCTAssertEqual(original.width, restored.width)
+        XCTAssertEqual(original.height, restored.height)
+        XCTAssertEqual(original.dataProvider?.data as Data?, restored.dataProvider?.data as Data?)
+        selector.onSelect?(crop, .copy)
+        XCTAssertNotNil(board.data(forType: .png))
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    func testUneditedOverlaysCloseOnSpaceOrScreenChange() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let capture = CaptureController()
+        defer { capture.shutdown() }
+        let frame = CGRect(origin: screen.visibleFrame.origin, size: size)
+        let first = capture.showSelector(on: screen, frame: frame, image: try paper(), direct: false)
+        capture.spaceChanged()
+        XCTAssertFalse(first.isVisible)
+        let second = capture.showSelector(on: screen, frame: frame, image: try paper(), direct: false)
+        capture.handleDisplayChange(originalAvailable: false, visibleFrame: nil)
+        XCTAssertFalse(second.isVisible)
+    }
+
     func testVideoButtonHandsTheExactCropToTheRecorder() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let board = NSPasteboard.withUniqueName()

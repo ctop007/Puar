@@ -253,13 +253,15 @@ final class RegionSelector: NSView {
     var onSelect: ((CGRect, RegionAction?) -> Void)?
     var snapshotForSelection: ((CGRect) -> RegionSnapshot?)?
     private(set) var canvas: MarkCanvas?
-    private(set) var saving = false
+    private(set) var saving = false { didSet { canvas?.editingLocked = saving } }
     var translationEnabled: () -> Bool = { true }
     var recordingEnabled: () -> Bool = { true }
     var onCancel: (() -> Void)?
     var onPointerEntered: (() -> Void)?
     var onBeganSelecting: (() -> Void)?
     var onResetSelection: (() -> Void)?
+    var originalDisplay: (id: CGDirectDisplayID?, frame: CGRect)?
+    private(set) var detachedFromDisplay = false
     let backdrop: NSImage?
     let scale: CGFloat
     let direct: Bool
@@ -290,8 +292,20 @@ final class RegionSelector: NSView {
     lazy var colorPasteboard = NSPasteboard.general
     private static weak var colorNotice: NSPanel?
     private var recognition: Task<Void, Never>?
+    private var discardWarning: Task<Void, Never>?
+    private enum DiscardAction: Equatable {
+        case escape, toolbar(RegionAction)
+        var warning: String {
+            switch self {
+            case .escape: return "再按一次 Esc 放弃标注"
+            case .toolbar(.record): return "再点一次“录屏”放弃标注并录制选区"
+            case .toolbar(let action): return "再点一次“\(action.rawValue)”放弃标注"
+            }
+        }
+    }
+    private var pendingDiscard: DiscardAction?
     private var notice: String? { didSet { if notice != oldValue { updateDimensions() } } }
-    var onExtractedText: ((String) -> Void)?
+    var onExtractedText: ((String, Int) -> Void)?
     private var sharing: NSSharingServicePicker?
     private var resizingCrop = false
 
@@ -314,6 +328,39 @@ final class RegionSelector: NSView {
     required init?(coder: NSCoder) { nil }
     override var acceptsFirstResponder: Bool { true }
     private var valid: Bool { selection.width >= 4 && selection.height >= 4 }
+
+    var needsPreservation: Bool {
+        saving || window?.attachedSheet != nil || canvas?.hasPendingChanges == true
+    }
+
+    /// 显示器移除后只缩放预览，裁剪、文字、撤销和导出仍使用截图原有的坐标。
+    func fitExistingCapture(in visible: CGRect) {
+        guard let window, let size = backdrop?.size, size.width > 0, size.height > 0, !visible.isEmpty else { return }
+        detachedFromDisplay = true
+        if resizingCrop, let canvas {
+            selection = canvas.frame
+            canvas.previewCrop = nil
+            resizingCrop = false
+            drag = nil
+        }
+        let ratio = min(1, visible.width / size.width, visible.height / size.height)
+        let width = floor(size.width * ratio), height = floor(size.height * ratio)
+        let frame = CGRect(x: floor(visible.midX - width / 2), y: floor(visible.midY - height / 2),
+                           width: width, height: height)
+        window.setFrame(frame, display: false)
+        bounds = CGRect(origin: .zero, size: size)
+        outline.frame = bounds
+        canvas?.frame = selection
+        removeToolbar()
+        recordingEnabled = { false }
+        if valid { showToolbar() }
+        window.invalidateCursorRects(for: self)
+        needsDisplay = true
+    }
+
+    func screenRect(for local: CGRect) -> CGRect? {
+        window?.convertToScreen(convert(local, to: nil))
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -516,6 +563,7 @@ final class RegionSelector: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard !saving, canvas?.isRedacting != true else { return }
         loupe?.hide()
         let point = convert(event.locationInWindow, from: nil)
         let candidate = selection.isEmpty ? windowFrames.first { $0.contains(point) } : nil
@@ -663,8 +711,13 @@ final class RegionSelector: NSView {
 
     @objc private func choose(_ button: RegionToolButton) {
         guard !saving else { return }
-        cancelRecognition()
         let action = button.item
+        if canvas?.isRedacting == true {
+            if action == .cancel { canvas?.cancelRedaction() }
+            return
+        }
+        if [.cancel, .redraw, .record].contains(action), !allowsDiscard(.toolbar(action)) { return }
+        cancelRecognition()
         if let tool = action.tool {
             if canvas == nil {
                 guard let snapshot = snapshotForSelection?(selection) else { NSSound.beep(); return }
@@ -672,6 +725,7 @@ final class RegionSelector: NSView {
                 view.frame = selection
                 addSubview(view, positioned: .below, relativeTo: outline)
                 canvas = view
+                view.onBeginEdit = { [weak self] in self?.cancelRecognition() }
                 view.onChange = { [weak self] in self?.marksChanged() }
             }
             canvas?.finishText()
@@ -684,7 +738,7 @@ final class RegionSelector: NSView {
         case .undo: canvas?.undoMark()
         case .redo: canvas?.redoMark()
         case .save: saveImage()
-        case .extract: recognizeText(redact: false)
+        case .extract: recognizeText()
         case .share:
             guard let image = finalImage() else { return }
             let picker = NSSharingServicePicker(items: [NSImage(cgImage: image, size: selection.size)])
@@ -698,31 +752,61 @@ final class RegionSelector: NSView {
 
     private func applyStyle(_ choice: RegionStyleChoice) {
         guard let canvas, !saving else { return }
-        choice.apply(to: canvas) { recognizeText(redact: true) }
+        choice.apply(to: canvas) {
+            canvas.toggleRedaction { [weak self] result in
+                switch result {
+                case .success(0): self?.notice = "未识别到手机号、邮箱或证件号码"
+                case .success(let count): self?.notice = "已打码 \(count) 处，请核对"
+                case .failure: self?.notice = "打码失败，请重试或手动遮挡"
+                }
+            }
+            if canvas.isRedacting { notice = "正在打码…" }
+        }
         palette?.update(canvas)
     }
 
-    private func cancelRecognition() { recognition?.cancel(); recognition = nil; notice = nil }
+    private func cancelRecognition() {
+        recognition?.cancel(); recognition = nil
+        discardWarning?.cancel(); discardWarning = nil
+        pendingDiscard = nil
+        notice = nil
+    }
 
-    private func recognizeText(redact: Bool) {
+    // 只有连续执行同一个放弃操作才生效。修改标注或换了操作都需要重新确认。
+    private func allowsDiscard(_ action: DiscardAction) -> Bool {
+        canvas?.finishText()
+        guard canvas?.marks.isEmpty == false, pendingDiscard != action else { return true }
+        cancelRecognition()
+        pendingDiscard = action
+        notice = action.warning
+        NSAccessibility.post(element: self, notification: .announcementRequested,
+                             userInfo: [.announcement: action.warning, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        discardWarning = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.pendingDiscard = nil
+            self?.discardWarning = nil
+            self?.notice = nil
+        }
+        return false
+    }
+
+    private func recognizeText() {
         cancelRecognition()
         guard let image = finalImage() else { return }
         notice = "正在识别文字…"
+        let change = colorPasteboard.changeCount
+        let recognize = canvas?.recognizeLines ?? CaptureOCR.lines
         recognition = Task { [weak self] in
             do {
-                let lines = try await CaptureOCR.lines(image)
+                let lines = try await recognize(image)
                 guard !Task.isCancelled, let self, window != nil else { return }
-                if redact {
-                    let regions = CaptureOCR.sensitiveRegions(in: lines, size: selection.size)
-                    canvas?.redactRegions(regions)
-                    notice = regions.isEmpty ? "未识别到手机号、邮箱或证件号码" : nil
-                } else {
-                    let text = CaptureOCR.paragraphs(lines).map(\.text).joined(separator: "\n")
-                    if text.isEmpty { notice = "未识别到文字" }
-                    else { notice = nil; onExtractedText?(text) }
-                }
+                recognition = nil
+                let text = CaptureOCR.paragraphs(lines).map(\.text).joined(separator: "\n")
+                if text.isEmpty { notice = "未识别到文字" }
+                else { notice = nil; onExtractedText?(text, change) }
             } catch {
                 guard !Task.isCancelled else { return }
+                self?.recognition = nil
                 self?.notice = "文字识别失败，可重试"
             }
         }
@@ -739,12 +823,13 @@ final class RegionSelector: NSView {
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil { cancelRecognition() }
+        if newWindow == nil { cancelRecognition(); canvas?.cancelRedaction() }
         super.viewWillMove(toWindow: newWindow)
     }
 
     private func saveImage() {
         guard !saving, let window, window.attachedSheet == nil else { return }
+        cancelRecognition()
         guard let image = finalImage() else { NSSound.beep(); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
@@ -756,13 +841,13 @@ final class RegionSelector: NSView {
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
             guard response == .OK, let url = panel.url else { self.saving = false; return }
+            self.notice = "正在保存…"
             Task {
+                defer { self.saving = false; self.notice = nil }
                 do {
                     let saved = try await CapturePNG.write(image, to: url, automaticStem: naming.automaticStem(for: url))
-                    self.saving = false
                     if self.window === window, self.canvas?.marks == revision { self.onSaved?(saved) }
                 } catch {
-                    self.saving = false
                     if self.window === window { _ = await NSAlert(error: error).beginSheetModal(for: window) }
                 }
             }
@@ -772,9 +857,10 @@ final class RegionSelector: NSView {
     var onCopiedColor: (() -> Void)?
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if copyPixel(with: event) { return true }
-        guard valid, !direct, !saving, window?.attachedSheet == nil,
+        guard valid, !direct, !saving, drag == nil, window?.attachedSheet == nil,
               !(window?.firstResponder is NSTextView) else { return super.performKeyEquivalent(with: event) }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if canvas?.isRedacting == true, mods.contains(.command), [1, 6, 8].contains(event.keyCode) { return true }
         switch (event.keyCode, mods) {
         case (6, [.command]): canvas?.undoMark()
         case (6, [.command, .shift]): canvas?.redoMark()
@@ -805,13 +891,35 @@ final class RegionSelector: NSView {
         onResetSelection?()
         followPointer()
     }
-    func escape() { guard !saving else { return }; if selection.isEmpty || isRecordingRange { onCancel?() } else { resetSelection() } }
+    func escape() {
+        guard !saving else { return }
+        if canvas?.isRedacting == true { canvas?.cancelRedaction(); return }
+        if selection.isEmpty || isRecordingRange { onCancel?(); return }
+        if let canvas, canvas.isEditingText {
+            canvas.finishText()
+            window?.makeFirstResponder(canvas)
+            return
+        }
+        guard allowsDiscard(.escape) else { return }
+        resetSelection()
+    }
     override func keyDown(with event: NSEvent) {
         guard !saving else { return }
         if copyPixel(with: event) { return }
+        if valid, !direct, drag == nil, canvas == nil, scale > 0,
+           let delta = CaptureGeometry.arrowDelta(event, pixel: CGSize(width: 1 / scale, height: 1 / scale)) {
+            cancelRecognition()
+            crossedScreen = false
+            selection = CaptureGeometry.inside(selection.offsetBy(dx: delta.x, dy: delta.y), bounds)
+            window?.invalidateCursorRects(for: self)
+            showToolbar()
+            needsDisplay = true
+            return
+        }
         switch event.keyCode {
-        case 53: escape()
-        case 36 where valid, 76 where valid: onSelect?(selection, direct ? nil : .copy)
+        case 53: if !event.isARepeat { escape() }
+        case 36 where valid, 76 where valid:
+            if canvas?.isRedacting != true { onSelect?(selection, direct ? nil : .copy) }
         default: super.keyDown(with: event)
         }
     }

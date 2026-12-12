@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 
@@ -81,5 +82,44 @@ package struct FinderStore {
               !request.selection.urls.isEmpty, request.selection.urls.allSatisfy(\.isFileURL),
               request.command.allowed(in: try preferences()) else { throw FinderIntegrationError.expired }
         return request
+    }
+
+    private struct MenuLease: Codable {
+        let pid: Int32
+        let signature: String
+        let timestamp: TimeInterval
+    }
+
+    private var menuLeaseLockURL: URL { directory.appendingPathComponent("MenuLease.lock") }
+    private var menuLeaseURL: URL { directory.appendingPathComponent("MenuLease.json") }
+
+    /// 跨扩展实例短窗口去重：当访达异常同时挂载多个扩展进程时，仅允许首个实例响应本次右键菜单。
+    package func claimMenuPresentation(
+        signature: String,
+        pid: Int32 = ProcessInfo.processInfo.processIdentifier,
+        now: TimeInterval = Date().timeIntervalSince1970,
+        window: TimeInterval = 0.6
+    ) -> Bool {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fd = open(menuLeaseLockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return true }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { return true }
+        defer { flock(fd, LOCK_UN) }
+
+        if let data = try? Data(contentsOf: menuLeaseURL),
+           let previous = try? JSONDecoder().decode(MenuLease.self, from: data),
+           previous.pid != pid,
+           previous.signature == signature,
+           now >= previous.timestamp,
+           (now - previous.timestamp) < window {
+            return false
+        }
+
+        let lease = MenuLease(pid: pid, signature: signature, timestamp: now)
+        if let encoded = try? JSONEncoder().encode(lease) {
+            try? encoded.write(to: menuLeaseURL, options: .atomic)
+        }
+        return true
     }
 }

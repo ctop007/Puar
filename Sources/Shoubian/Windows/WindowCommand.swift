@@ -44,6 +44,7 @@ enum WindowCommand: String, CaseIterable {
 
     // 与辅助功能接口一致，所有矩形都使用以主屏左上角为原点的全局逻辑点坐标。
     func destination(for window: CGRect, screens: [CGRect], original: CGRect?) -> CGRect? {
+        let screens = screens.filter(\.isWindowArea)
         guard let index = Self.screenIndex(for: window, in: screens) else { return nil }
         let area = screens[index]
         func tile(_ col: Int, _ end: Int, _ columns: Int, _ row: Int = 0, _ last: Int = 1, _ rows: Int = 1) -> CGRect {
@@ -70,29 +71,47 @@ enum WindowCommand: String, CaseIterable {
         case .rightThird: return tile(2, 3, 3)
         case .maximize: return area
         case .center:
-            return CGRect(x: (area.midX - window.width / 2).rounded(), y: (area.midY - window.height / 2).rounded(), width: window.width, height: window.height)
+            let size = window.clamped(to: area).size
+            return CGRect(x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded(),
+                          width: size.width, height: size.height).clamped(to: area)
         case .restore:
-            guard let original else { return nil }
-            if screens.contains(where: { $0.intersection(original).height >= 24 && $0.intersection(original).width >= 50 && $0.minY <= original.minY + 10 }) { return original }
-            return original.clamped(to: area)
+            guard let original, let home = Self.screenIndex(for: original, in: screens) else { return nil }
+            if screens[home].contains(original) { return original }
+            // 仍能正常跨屏的窗口按原坐标还原。拔掉屏幕后只剩一条边可见时，整窗移回可用区。
+            let visible = screens.map { $0.intersection(original) }.filter { !$0.isEmpty }
+            if visible.count > 1, visible.contains(where: { $0.minY <= original.minY + 1 && $0.width >= 50 }),
+               visible.reduce(CGRect.null, { $0.union($1) }).contains(original) {
+                return original
+            }
+            return original.clamped(to: visible.isEmpty ? area : screens[home])
         case .nextDisplay, .previousDisplay:
             guard screens.count > 1 else { return nil }
             let next = screens[(index + (self == .nextDisplay ? 1 : screens.count - 1)) % screens.count]
-            return CGRect(x: next.minX + ((window.minX - area.minX) / area.width * next.width).rounded(),
-                          y: next.minY + ((window.minY - area.minY) / area.height * next.height).rounded(),
-                          width: (window.width / area.width * next.width).rounded(),
-                          height: (window.height / area.height * next.height).rounded()).clamped(to: next)
+            // 同一条分割线只舍入一次，避免相邻的两个半屏窗口换屏后重叠或漏出缝隙。
+            func x(_ edge: CGFloat) -> CGFloat { next.minX + ((edge - area.minX) / area.width * next.width).rounded() }
+            func y(_ edge: CGFloat) -> CGFloat { next.minY + ((edge - area.minY) / area.height * next.height).rounded() }
+            let left = x(window.minX), top = y(window.minY)
+            return CGRect(x: left, y: top, width: max(1, x(window.maxX) - left),
+                          height: max(1, y(window.maxY) - top)).clamped(to: next)
         }
     }
 
     static func screenIndex(for frame: CGRect, in screens: [CGRect]) -> Int? {
-        screens.indices.max { lhs, rhs in
-            func area(_ index: Int) -> CGFloat {
-                let overlap = screens[index].intersection(frame)
-                return overlap.isNull ? 0 : overlap.width * overlap.height
+        guard frame.isWindowArea else { return nil }
+        var best: Int?, largest: CGFloat = -1, closest = CGFloat.infinity
+        for (index, screen) in screens.enumerated() where screen.isWindowArea {
+            let overlap = screen.intersection(frame)
+            let area = overlap.isNull ? 0 : overlap.width * overlap.height
+            // 屏幕变化后旧坐标可能完全在屏外。选最近的可见区域，不要总飞到最左侧的屏幕。
+            let distance = hypot(max(screen.minX - frame.midX, frame.midX - screen.maxX, 0),
+                                 max(screen.minY - frame.midY, frame.midY - screen.maxY, 0))
+            if area > largest || (area == largest && distance < closest) {
+                best = index
+                largest = area
+                closest = distance
             }
-            return area(lhs) < area(rhs)
         }
+        return best
     }
 
     static func edge(at point: CGPoint, in bounds: CGRect, retaining previous: Self? = nil) -> Self? {
@@ -122,6 +141,9 @@ enum WindowCommand: String, CaseIterable {
 }
 
 extension CGRect {
+    var isWindowArea: Bool {
+        !isEmpty && !isInfinite && minX.isFinite && minY.isFinite && maxX.isFinite && maxY.isFinite
+    }
     fileprivate func containsScreenBoundary(_ point: CGPoint) -> Bool {
         !isEmpty && point.x >= minX - 1 && point.x <= maxX + 1 &&
             point.y >= minY - 1 && point.y <= maxY + 1

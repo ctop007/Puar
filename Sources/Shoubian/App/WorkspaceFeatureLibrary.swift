@@ -1,11 +1,12 @@
 import SwiftUI
 
-private enum HistoryFilter: String, CaseIterable {
-    case all = "全部", text = "文本", link = "链接", image = "图片"
+enum HistoryFilter: String, CaseIterable {
+    case all = "全部", text = "文本", link = "链接", image = "图片", color = "颜色"
 
     init(item: ClipItem) {
         switch ClipContentKind(item) {
-        case .text, .snippet, .color: self = .text
+        case .text, .snippet: self = .text
+        case .color: self = .color
         case .link: self = .link
         case .image: self = .image
         }
@@ -17,6 +18,7 @@ private enum HistoryFilter: String, CaseIterable {
         case .text: "text.alignleft"
         case .link: "link"
         case .image: "photo"
+        case .color: "eyedropper"
         }
     }
 }
@@ -30,26 +32,35 @@ struct WorkspaceClipboard: View {
     private var snippets: Bool { controller.showingSnippetLibrary }
     @State private var filter = HistoryFilter.all
     @State private var snippetGroup: UUID?
-    @State private var query = ""
+    @State private var historyQuery = ""
+    @State private var snippetQuery = ""
+    private var query: Binding<String> { snippets ? $snippetQuery : $historyQuery }
     @State private var detail: ClipItem?
     @State private var copied: (id: UUID, content: WorkspaceClipCopy)?
     @State private var copyFeedback: Task<Void, Never>?
 
     var body: some View {
-        let matches = controller.rows(snippets: snippets, query: query, group: snippetGroup)
+        let matches = controller.rows(snippets: snippets, query: query.wrappedValue, group: snippetGroup)
+        let groups = snippets ? [:] : Dictionary(grouping: matches, by: HistoryFilter.init(item:))
+        let visible = snippets || filter == .all ? matches : groups[filter, default: []]
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 HandworkSegmentedPicker(options: [
                     .init(value: false, title: "历史记录", count: controller.history.count),
                     .init(value: true, title: "常用片段", count: controller.snippets.count)
                 ], selection: $controller.showingSnippetLibrary, title: "剪贴板内容")
-                .frame(width: snippets ? 192 : 215)
+                .frame(width: 208)
                 Spacer(minLength: 0)
-                WorkspaceSearch(placeholder: "搜索内容", query: $query, findShortcut: true).frame(minWidth: 85, maxWidth: 180)
+                WorkspaceSearch(placeholder: snippets ? "搜索片段" : "搜索历史", query: query, findShortcut: true) {
+                    if let first = visible.first { detail = first }
+                }.frame(minWidth: 102, maxWidth: 204)
                 if snippets {
                     Button(action: newSnippet) { Label("新建片段", systemImage: "plus") }
                         .buttonStyle(HandworkPrimaryButtonStyle()).keyboardShortcut("n").fixedSize()
                     SnippetTransferMenu(controller: controller)
+                        .menuStyle(.button).buttonStyle(HandworkGhostIconButtonStyle())
+                        .menuIndicator(.hidden).labelStyle(.iconOnly)
+                        .help("导入或导出片段").accessibilityLabel("导入或导出片段")
                 }
                 Button(action: controller.showSettings) { Image(systemName: "slider.horizontal.3") }
                     .buttonStyle(HandworkGhostIconButtonStyle()).help("剪贴板设置").accessibilityLabel("剪贴板设置")
@@ -59,13 +70,12 @@ struct WorkspaceClipboard: View {
                 VStack(spacing: 0) {
                     if snippets {
                         snippetResults(matches)
-                    } else if controller.history.isEmpty, query.isEmpty {
+                    } else if controller.history.isEmpty, historyQuery.isEmpty {
                         emptyHistory.frame(maxHeight: .infinity)
                     } else {
-                        let groups = Dictionary(grouping: matches, by: HistoryFilter.init(item:))
                         filterBar(groups, total: matches.count)
                         HandworkDivider()
-                        results(filter == .all ? matches : groups[filter, default: []])
+                        results(visible)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -94,6 +104,8 @@ struct WorkspaceClipboard: View {
                     }
                 }.padding(6)
             }
+            .id(query.wrappedValue)
+            .id(snippets ? snippetGroup?.uuidString : filter.rawValue)
         }
     }
 
@@ -138,15 +150,25 @@ struct WorkspaceClipboard: View {
 
     private func filterBar(_ groups: [HistoryFilter: [ClipItem]], total: Int) -> some View {
         HStack(spacing: 4) {
-            ForEach(HistoryFilter.allCases, id: \.self) { option in
-                filterChip(option.rawValue, symbol: option.symbol, count: option == .all ? total : groups[option]?.count ?? 0,
-                           selected: filter == option) { filter = option }
+            ViewThatFits(in: .horizontal) {
+                filters(groups, total: total, icons: true)
+                filters(groups, total: total, icons: false)
             }
             Spacer(minLength: 2)
             Button("清空历史…") {
                 if let window = NSApp.keyWindow { controller.confirmClear(from: window) }
             }.buttonStyle(HandworkDestructiveButtonStyle()).controlSize(.small).disabled(controller.history.isEmpty)
         }.padding(.horizontal, 12).padding(.vertical, 9)
+    }
+
+    private func filters(_ groups: [HistoryFilter: [ClipItem]], total: Int, icons: Bool) -> some View {
+        HStack(spacing: icons ? 4 : 1) {
+            ForEach(HistoryFilter.allCases, id: \.self) { option in
+                filterChip(option.rawValue, symbol: icons ? option.symbol : nil,
+                           count: option == .all ? total : groups[option]?.count ?? 0,
+                           selected: filter == option) { filter = option }
+            }
+        }.fixedSize()
     }
 
     private func snippetResults(_ matches: [ClipItem]) -> some View {
@@ -162,18 +184,18 @@ struct WorkspaceClipboard: View {
         controller.edit(nil, group: group?.name ?? "常用")
     }
 
-    private func filterChip(_ title: String, symbol: String, count: Int, selected: Bool,
+    private func filterChip(_ title: String, symbol: String?, count: Int, selected: Bool,
                             action: @escaping () -> Void) -> some View {
         let ink = selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary
         return Button(action: action) {
             HStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 11)).accessibilityHidden(true)
+                if let symbol { Image(systemName: symbol).font(.system(size: 11)).accessibilityHidden(true) }
                 Text(verbatim: title).font(.system(size: 12, weight: selected ? .semibold : .regular))
                 Text(String(count)).font(HandworkStyle.micro)
                     .foregroundStyle(count == 0 ? HandworkStyle.textTertiary : ink)
             }
             .foregroundStyle(ink).fixedSize()
-            .padding(.horizontal, 8).frame(height: 25)
+            .padding(.horizontal, symbol == nil ? 5 : 8).frame(height: 25)
             .background(selected ? HandworkStyle.softAccent : .clear, in: Capsule())
             .contentShape(Capsule())
         }
@@ -182,10 +204,10 @@ struct WorkspaceClipboard: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if !query.isEmpty || (!snippets && filter != .all) {
+        if !query.wrappedValue.isEmpty || (!snippets && filter != .all) {
             HandworkEmptyState(symbol: "magnifyingglass", title: "没有匹配的内容",
                                actionTitle: "重置筛选") {
-                query = ""
+                query.wrappedValue = ""
                 if !snippets { filter = .all }
             }
         } else if snippets, snippetGroup != nil {
@@ -248,7 +270,7 @@ private struct WorkspaceClipRow: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
             if !snippet {
-                Button(role: .destructive) { controller.removeHistoryItem(item) } label: {
+                Button(role: .destructive, action: confirmRemoval) {
                     Image(systemName: "trash").foregroundStyle(HandworkStyle.dangerInk)
                 }
                 .buttonStyle(HandworkGhostIconButtonStyle()).help("删除记录").accessibilityLabel("删除记录")
@@ -333,8 +355,12 @@ private struct WorkspaceClipRow: View {
         if snippet {
             Button("删除片段…", role: .destructive) { controller.remove(item, from: NSApp.keyWindow) }
         } else {
-            Button("删除记录", role: .destructive) { controller.removeHistoryItem(item) }
+            Button("删除记录…", role: .destructive, action: confirmRemoval)
         }
+    }
+
+    private func confirmRemoval() {
+        if let window = NSApp.keyWindow { controller.confirmRemoveHistoryItem(item, from: window) }
     }
 }
 

@@ -15,6 +15,7 @@ struct SnippetLibrary {
 
 enum SnippetError: LocalizedError {
     case invalidFile, unsupportedVersion, missingClipy, unreadableClipy, emptyGroup, duplicateGroup, missingItem
+    case changed
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +26,7 @@ enum SnippetError: LocalizedError {
         case .emptyGroup: return "请输入分组名称。"
         case .duplicateGroup: return "已有同名分组。"
         case .missingItem: return "这个分组或片段已经移除，请重新选择。"
+        case .changed: return "片段已在别处更改或删除。"
         }
     }
 }

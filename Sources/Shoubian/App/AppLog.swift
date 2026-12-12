@@ -402,9 +402,11 @@ final class SystemNetworkObserver: @unchecked Sendable {
         let interfaces = path.availableInterfaces.map { "\($0.name)(\(Self.kindName($0.type)))" }.joined(separator: ",")
         let gateways = path.gateways.map(\.debugDescription).joined(separator: ",")
         let signature = "\(statusText)|\(interfaces)|\(path.supportsIPv4)|\(path.supportsIPv6)"
+        let summary = "状态=\(statusText) 接口=[\(interfaces.isEmpty ? "无" : interfaces)]"
+        // 切换 Wi-Fi 后网卡名可能完全一样，仍需让快传核对地址。日志继续按签名去重。
+        onPathChanged?(summary, path.status == .satisfied)
         guard signature != lastSignature else { return }
         lastSignature = signature
-        let summary = "状态=\(statusText) 接口=[\(interfaces.isEmpty ? "无" : interfaces)]"
         AppLog.info("Network", "系统网络路径变更",
                     metadata: ["status": statusText,
                                "interfaces": interfaces.isEmpty ? "无" : interfaces,
@@ -412,7 +414,6 @@ final class SystemNetworkObserver: @unchecked Sendable {
                                "ipv4": String(path.supportsIPv4),
                                "ipv6": String(path.supportsIPv6),
                                "expensive": String(path.isExpensive)])
-        onPathChanged?(summary, path.status == .satisfied)
     }
 
     private static func kindName(_ type: NWInterface.InterfaceType) -> String {

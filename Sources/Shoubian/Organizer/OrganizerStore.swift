@@ -54,6 +54,7 @@ enum TodoPriority: Int, Codable, CaseIterable, Hashable, Identifiable {
 /// 批量重排待办时写入数据库的单项变更。
 struct TodoReorderPatch {
     let id: UUID
+    let expectedRevision: Date
     let priority: TodoPriority
     let sortOrder: Double
     /// 非空时同步更新计划时间；外层为 nil 表示保持原计划时间不变。
@@ -95,8 +96,12 @@ struct DeskItem: Identifiable, Codable, Hashable {
         default:
             break
         }
-        if let lhs = a.scheduled, let rhs = b.scheduled, lhs != rhs {
-            return lhs < rhs
+        // 同档位的未安排项统一排在有计划的任务之后，避免三条任务互相排在对方前面。
+        switch (a.scheduled, b.scheduled) {
+        case let (lhs?, rhs?) where lhs != rhs: return lhs < rhs
+        case (_?, nil): return true
+        case (nil, _?): return false
+        default: break
         }
         return (a.updated, a.id.uuidString) > (b.updated, b.id.uuidString)
     }
@@ -278,9 +283,9 @@ final class OrganizerStore {
             let now = Date()
             let encoder = JSONEncoder()
             for patch in patches {
-                guard var record = try items(includeImages: false, id: patch.id).first, record.kind == .todo else {
-                    continue
-                }
+                guard var record = try items(includeImages: false, id: patch.id).first,
+                      record.kind == .todo, record.completed == nil, record.updated == patch.expectedRevision
+                else { throw DeskRevisionConflict() }
                 var changed = false
                 if record.priority != patch.priority {
                     record.priority = patch.priority

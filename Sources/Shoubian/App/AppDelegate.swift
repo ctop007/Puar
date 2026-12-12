@@ -52,7 +52,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self?.transferActive = active
         }
         transferController = controller
-        transferActive = controller.running
         return controller
     }
     var workspaceRecorder: RecordingController {
@@ -78,8 +77,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self?.relayRates = rates
             self?.refreshItem()
         }.store(in: &relaySubscriptions)
-        relayActive = controller.active
-        relayStarting = controller.starting
         return controller
     }
     private(set) var workspaceWindow: NSWindow?
@@ -105,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @Published private(set) var relayStarting = false
     @Published private(set) var transferActive = false
     @Published var settingsPage = "通用"
+    @Published var requestedShortcut: ToolAction?
     @Published var settingMessage = ""
     @Published var disabled = Set<String>()
     @Published var appearance = "跟随系统"
@@ -170,6 +168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
         center.addObserver(self, selector: #selector(screensDidSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(screensDidWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        networkObserver.onPathChanged = { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.existingTransfer?.networkPathChanged() }
+        }
         networkObserver.start()
         refreshWindowBindings()
         capture.didCopyImage = { [weak self] in self?.clip.poll() }
@@ -218,9 +219,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             awaitingFirstActivation = true
             if NSApp.isActive { presentInitialWindow() }
         }
-        AppUpdater.shared.prepareForTermination = { [weak self] in
-            self?.confirmReadyToTerminate() ?? true
-        }
         AppUpdater.shared.checkSilentlyIfNeeded()
     }
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -253,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let appItem = NSMenuItem(), appMenu = NSMenu()
         appMenu.addItem(withTitle:"打开主界面", action:#selector(openWorkspace), keyEquivalent:"0").target = self
         appMenu.addItem(withTitle:"打开快捷面板", action:#selector(toggleMenu), keyEquivalent:"").target = self
-        appMenu.addItem(withTitle:"权限引导向导…", action:#selector(openPermissionOnboarding), keyEquivalent:"").target = self
+        appMenu.addItem(withTitle:"权限引导…", action:#selector(openPermissionOnboarding), keyEquivalent:"").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle:"设置…",action:#selector(openSettings),keyEquivalent:",").target = self
         appMenu.addItem(withTitle:"检查更新…",action:#selector(checkForUpdates),keyEquivalent:"").target = self
@@ -379,10 +377,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } : nil
     }
     func changeModule(_ name: String, on: Bool) {
+        if !on, name == ToolAction.transfer.module, existingTransfer?.hasTransfersInProgress == true {
+            settingMessage = "有文件正在快传，请等待传完或先停止传输。"
+            return
+        }
         if !on, name == "待办与笔记", !organizer.canLeaveWorkspace() { return }
-        if !on, name == "截图与贴图", !capture.canLeaveEditors() { return }
+        if !on, name == "截图与贴图", !capture.canLeaveEditors(includingPins: true) { return }
         if !on, name == "本机翻译", !capture.requestCloseTranslationTools() { return }
-        if !on, name == "录屏与录音", usedRecorder && recorder.isBusy { settingMessage = "请先停止录制或等待保存完成。"; return }
+        if !on, name == "录屏与录音", usedRecorder && !recorder.canDisable { settingMessage = "请先结束录制或完成保存操作。"; return }
         if !on, name == "网络代理", relay?.active == true || relay?.starting == true { settingMessage = "请先断开代理连接。"; return }
         if on { disabled.remove(name) } else { disabled.insert(name) }
         prefs.set(disabled.sorted(),forKey:"modules.disabled")
@@ -497,7 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let controller = workspaceTransfer
         let added = controller.enqueueOutgoingFiles(urls)
         // 如果当前没有活跃连接的手机，或未能识别可发文件，自动弹出快传连接页面方便用户扫码或点选连接。
-        if !controller.hasActiveConnectedPhone || added == 0 {
+        if !controller.hasActiveConnectedPhone || controller.needsRecipientSelection || added == 0 {
             showWorkspace(.transfer)
         }
     }
@@ -511,19 +513,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func captureFromWorkspace(_ action: ToolAction) {
-        guard enabled(action), action == .capture || action == .regionTranslation else { return }
-        guard let window = workspaceWindow else { return }
+        guard enabled(action), [.capture, .regionTranslation, .regionOCR].contains(action),
+              let window = workspaceWindow, window.attachedSheet == nil else { return }
         window.orderOut(nil)
         // 等待窗口服务器移除工作台后再截取桌面。
         DispatchQueue.main.async { [weak self, weak window] in
-            guard let self, let window else { return }
-            let restore: () -> Void = { [weak window] in
-                if NSApp.isActive { window?.makeKeyAndOrderFront(nil) }
-                else { window?.orderBack(nil) }
+            guard let self, let window, self.workspaceWindow === window else { return }
+            let restore: () -> Void = { [weak self, weak window] in
+                guard let window, self?.workspaceWindow === window else { return }
+                if NSApp.isActive { window.makeKeyAndOrderFront(nil) }
+                else { window.orderBack(nil) }
             }
             guard self.enabled(action) else { restore(); return }
-            if action == .capture { self.capture.startCapture(onCancel: restore) }
-            else { self.capture.startRegionTranslation(onCancel: restore) }
+            switch action {
+            case .capture: self.capture.startCapture(onCancel: restore)
+            case .regionOCR: self.capture.startRegionOCR(onCancel: restore)
+            case .regionTranslation: self.capture.startRegionTranslation(onCancel: restore)
+            default: restore()
+            }
         }
     }
 
@@ -550,13 +557,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func showPermissionOnboarding(openWorkspaceOnFinish: Bool = false) {
         awaitingFirstActivation = false
         menu.close(restore: false)
-        openWorkspaceAfterOnboarding = openWorkspaceOnFinish
         if let existing = onboardingWindow {
+            openWorkspaceAfterOnboarding = openWorkspaceAfterOnboarding || openWorkspaceOnFinish
             present(existing)
             return
         }
+        openWorkspaceAfterOnboarding = openWorkspaceOnFinish
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: NSSize(width: 580, height: 610)),
+            contentRect: NSRect(origin: .zero, size: PermissionOnboardingView.preferredSize),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -590,8 +598,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    func showShortcutSettings(for action: ToolAction) {
+        guard settingsWindow?.attachedSheet == nil else { present(settingsWindow); return }
+        requestedShortcut = action
+        showSettings(page: PreferencePage.shortcuts.rawValue)
+    }
+
     func showSettings(page: String? = nil) {
         awaitingFirstActivation = false
+        guard settingsWindow?.attachedSheet == nil else { present(settingsWindow); return }
         if let page { settingsPage = page; settingMessage = "" }
         if settingsWindow == nil {
             let window = makeWorkspaceWindow(title: PuarBrand.name + " 设置", size: NSSize(width: 840, height: 620),
@@ -641,21 +656,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         prefs.removeObject(forKey:"capture.translation.target"); prefs.removeObject(forKey:"menu.collapsed")
         settingMessage = keysReset ? "已恢复默认偏好。" : "有默认组合键已被占用，快捷键保留原设置。"
     }
+    private func canLeaveQuickTodos() -> Bool {
+        let hasMenuDraft = !menu.quick.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard organizer.hasQuickTodo || hasMenuDraft else { return true }
+        let alert = NSAlert()
+        alert.messageText = "还有未添加的待办"
+        alert.informativeText = "退出会丢失输入框里尚未添加的内容。"
+        alert.addButton(withTitle: "继续编辑").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "仍要退出").hasDestructiveAction = true
+        if alert.runModal() == .alertSecondButtonReturn { return true }
+        if !enabled(.todo) {
+            showWorkspace(.organizer)
+        } else if organizer.hasQuickTodo {
+            if workspacePage == .home { showWorkspace(.home) }
+            else { openOrganizer("待办") }
+        } else {
+            menu.close(restore: false)
+            menu.toggle(status?.button)
+            menu.begin("待办")
+        }
+        return false
+    }
+
     private func confirmReadyToTerminate() -> Bool {
-        capture.canLeaveEditors() && capture.canLeaveTranslationDrafts() && organizer.canQuit() && relay?.prepareForExit() != false
+        if usedRecorder, !recorder.canLeaveSavePanel() { return false }
+        guard AIServiceStore.shared.canLeaveEditors() else {
+            present(settingsWindow?.attachedSheet ?? settingsWindow)
+            return false
+        }
+        guard canLeaveQuickTodos(), capture.canLeaveEditors(includingPins: true),
+              capture.canLeaveTranslationDrafts(), clip.canQuit(), organizer.canQuit() else { return false }
+        if let transfer = existingTransfer, transfer.hasPendingTransfers {
+            let alert = NSAlert()
+            alert.messageText = "快传还有未完成的文件"
+            alert.informativeText = "退出将停止传输并清空待发队列，原文件会保留。"
+            alert.addButton(withTitle: "继续传输")
+            alert.addButton(withTitle: "仍要退出")
+            guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        }
+        return relay?.prepareForExit() != false
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if quitPending { return .terminateLater }
-        guard confirmReadyToTerminate() else { return .terminateCancel }
-        if usedRecorder {
-            if recorder.hasActiveTerminationWork {
-                quitPending = true
-                recorder.stopForTermination { sender.reply(toApplicationShouldTerminate: true) }
-                return .terminateLater
-            }
-            recorder.shutdown()
+        let updater = AppUpdater.shared
+        guard confirmReadyToTerminate() else {
+            updater.cancelPendingInstallation()
+            return .terminateCancel
         }
+        if usedRecorder, recorder.needsAsynchronousShutdown {
+            quitPending = true
+            recorder.stopForTermination { [weak self] in
+                // 即使录制在检查后恰好结束，也要等系统收到延迟退出答复再回调。
+                DispatchQueue.main.async {
+                    let ready = updater.commitPendingInstallation()
+                    if !ready {
+                        self?.quitPending = false
+                        self?.recorder.resumeAfterCancelledTermination()
+                        self?.showSettings(page: PreferencePage.about.rawValue)
+                    }
+                    sender.reply(toApplicationShouldTerminate: ready)
+                }
+            }
+            return .terminateLater
+        }
+        guard updater.commitPendingInstallation() else {
+            showSettings(page: PreferencePage.about.rawValue)
+            return .terminateCancel
+        }
+        if usedRecorder { recorder.shutdown() }
         return .terminateNow
     }
     func applicationWillTerminate(_ notification: Notification) {

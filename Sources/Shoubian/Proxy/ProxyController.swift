@@ -119,8 +119,12 @@ private final class RelayConnection {
 
 @MainActor
 final class ProxyController: ObservableObject {
+    // 流量、延迟、悬停频繁刷新时复用同一份节点索引，只在订阅库改变时重建。
+    private(set) var nodesByID = [String: RelayNode]()
     @Published private(set) var library = RelayLibrary() {
         didSet {
+            nodesByID = Dictionary(library.sources.lazy.flatMap(\.nodes).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            if oldValue.selectedGroupID != library.selectedGroupID { organizingQueue = draftQueue != nil }
             if oldValue.networkSettings != library.networkSettings {
                 health = RelayHealth()
                 frozenUntil = [:]
@@ -135,15 +139,31 @@ final class ProxyController: ObservableObject {
                 health.retain(retained)
                 frozenUntil = health.frozenUntil
             }
-            guard var draft = draftQueue else { return }
-            let valid = library.selectedGroup?.matchPattern == nil ? Set(library.nodes.map(\.id)) : Set(library.queue)
-            draft.removeAll { !valid.contains($0) }
-            let known = Set(oldValue.queue).union(draft)
-            draft.append(contentsOf: library.queue.filter { !known.contains($0) })
-            draftQueue = draft == library.queue ? nil : draft
+            guard !queueDrafts.isEmpty else { return }
+            // 切组不丢失正在整理的顺序。刷新订阅时，所有组的草稿都需要剔除失效节点。
+            let available = Set(nodesByID.keys)
+            var updated = [UUID: [String]]()
+            for group in library.groups {
+                guard var draft = queueDrafts[group.id] else { continue }
+                let valid = group.matchPattern == nil ? available : Set(group.nodeIDs)
+                draft.removeAll { !valid.contains($0) }
+                let previous = oldValue.groups.first { $0.id == group.id }?.nodeIDs ?? []
+                let known = Set(previous).union(draft)
+                draft.append(contentsOf: group.nodeIDs.filter { !known.contains($0) })
+                if draft != group.nodeIDs { updated[group.id] = draft }
+            }
+            if updated != queueDrafts { queueDrafts = updated }
         }
     }
-    @Published var draftQueue: [String]?
+    @Published private var queueDrafts = [UUID: [String]]()
+    // 整理开始到首次改动之间可能刚好完成测速，自动排序也只能写入草稿。
+    @Published var organizingQueue = false
+    var draftQueue: [String]? {
+        get { queueDrafts[library.selectedGroupID] }
+        set { queueDrafts[library.selectedGroupID] = newValue == library.queue ? nil : newValue }
+    }
+
+    func queueDraft(for group: RelayNodeGroup) -> [String]? { queueDrafts[group.id] }
     @Published private(set) var active = false
     @Published private(set) var starting = false
     @Published private(set) var syncing = false
@@ -548,38 +568,59 @@ final class ProxyController: ObservableObject {
                             metadata: ["kind": file != nil ? "file" : "remote",
                                        "host": remote?.host ?? "local",
                                        "replace": String(source != nil)])
-                let data: Data
-                if let file {
-                    let values = try file.resourceValues(forKeys: [.fileSizeKey])
-                    guard let length = values.fileSize, length <= RelayImport.limit else { throw RelayError("配置超过 2 MiB。") }
-                    data = try Data(contentsOf: file)
-                } else if let remote {
-                    var request = URLRequest(url: remote)
-                    request.setValue("clash-verge/Puar", forHTTPHeaderField: "User-Agent")
-                    let (bytes, response) = try await subscriptionSession().bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else { throw RelayError("服务方未返回有效订阅。") }
-                    guard (200..<300).contains(http.statusCode) else { throw RelayError("订阅服务返回 HTTP \(http.statusCode)，请检查订阅链接。") }
-                    var result = Data()
-                    for try await byte in bytes {
-                        guard result.count < RelayImport.limit else { throw RelayError("订阅超过 2 MiB。") }
-                        result.append(byte)
-                    }
-                    data = result
-                } else { return }
-                try Task.checkCancellation()
-                let next = try await Task.detached {
-                    try RelayImport.parse(data, source: id, address: remote ?? source?.address, name: source?.address?.host ?? name)
-                }.value
-                guard ticket == subscriptionVersion else { return }
+                let next = try await Self.readSubscription(file: file, remote: remote, session: remote == nil ? nil : subscriptionSession(),
+                                                           id: id, address: remote ?? source?.address, name: source?.address?.host ?? name)
+                guard ticket == subscriptionVersion, !Task.isCancelled else { return }
                 if source != nil && !previewChanges { await accept(next) }
                 else { preview = next; status = "核对节点后确认导入。" }
             } catch {
+                guard ticket == subscriptionVersion, !Task.isCancelled else { return }
+                // 系统错误的描述可能包含整个订阅地址，只记录错误码。
                 AppLog.warn("Proxy", "订阅读取失败",
-                            metadata: ["host": remote?.host ?? "local", "error": error.localizedDescription])
-                if ticket == subscriptionVersion { event((error as? RelayError)?.message ?? "同步失败，请核对订阅地址或网络。上次有效配置已保留。") }
+                            metadata: ["host": remote?.host ?? "local", "code": String((error as NSError).code)])
+                let fallback = file == nil ? "同步失败，请核对订阅地址或网络。上次有效配置已保留。" : "无法读取配置文件，请检查文件内容和读取权限。"
+                event((error as? RelayError)?.message ?? fallback, level: .warning)
             }
         }
     }
+
+    /// 在非主线程读取、解析文件和订阅，仍逐字节限制下载量，取消时沿用发起请求的任务。
+    private nonisolated static func readSubscription(file: URL?, remote: URL?, session: URLSession?,
+                                                     id: UUID, address: URL?, name: String) async throws -> RelaySource {
+        let data: Data
+        if let file {
+            let values = try file.resourceValues(forKeys: [.fileSizeKey])
+            guard let length = values.fileSize, length <= RelayImport.limit else { throw RelayError("配置超过 2 MiB。") }
+            data = try Data(contentsOf: file)
+        } else if let remote, let session {
+            var request = URLRequest(url: remote)
+            request.setValue("clash-verge/Puar", forHTTPHeaderField: "User-Agent")
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else { throw RelayError("服务方未返回有效订阅。") }
+            guard (200..<300).contains(http.statusCode) else { throw RelayError("订阅服务返回 HTTP \(http.statusCode)，请检查订阅链接。") }
+            var result = Data()
+            for try await byte in bytes {
+                guard result.count < RelayImport.limit else { throw RelayError("订阅超过 2 MiB。") }
+                if result.count.isMultiple(of: 4096) { try Task.checkCancellation() }
+                result.append(byte)
+            }
+            data = result
+        } else {
+            throw RelayError("请选择配置文件或填写订阅地址。")
+        }
+        try Task.checkCancellation()
+        return try RelayImport.parse(data, source: id, address: address, name: name)
+    }
+
+    func cancelSubscription() {
+        subscriptionVersion = UUID()
+        subscriptionTask?.cancel()
+        subscriptionTask = nil
+        transfers?.invalidateAndCancel()
+        transfers = nil
+        syncing = false
+    }
+
     func cancelPreview() {
         preview = nil
         status = active ? "已连接" : "未连接"
@@ -607,9 +648,7 @@ final class ProxyController: ObservableObject {
     /// 一键选择/切换当前节点：未连接时立即保存为首选节点，已连接时立即热切换核心出口。
     func selectNode(_ id: String) {
         guard !applying, !starting, !readError else { return }
-        if let draft = draftQueue, draft.contains(id) {
-            guard applyQueueOrder(draft, message: nil) else { return }
-        }
+        // 菜单栏也能选节点，独立于工作台中尚未保存的队列草稿。
         guard library.queue.contains(id) else { return }
         let nodeName = library.nodes.first(where: { $0.id == id })?.name ?? id
         var next = library
@@ -671,13 +710,18 @@ final class ProxyController: ObservableObject {
         _ = applyQueueOrder(queue, message: "节点顺序已保存")
     }
 
+    func saveQueueDraft() -> Bool {
+        guard let draftQueue else { return false }
+        return applyQueueOrder(draftQueue, message: "节点顺序已保存")
+    }
+
     @discardableResult
     private func applyQueueOrder(_ queue: [String], message: String?) -> Bool {
         guard !applying, !starting, !readError, Set(queue).count == queue.count,
               Set(queue).isSubset(of: library.nodes.map(\.id)) else { return false }
         var next = library; next.queue = queue
         guard next.queue == queue else { event("动态组的成员由正则表达式决定，请编辑匹配规则。"); return false }
-        return persistGroups(next, message: message)
+        return persistGroups(next, message: message, savedGroup: next.selectedGroupID)
     }
 
     @discardableResult func saveGroup(_ group: RelayNodeGroup, activate: Bool = false) -> Bool {
@@ -690,6 +734,7 @@ final class ProxyController: ObservableObject {
         saved.followedSource = nil
         do { saved.nodeIDs = try group.matchedNodeIDs(in: library.nodes) }
         catch { event(error.localizedDescription); return false }
+        if let preferred = saved.preferredNodeID, !saved.nodeIDs.contains(preferred) { saved.preferredNodeID = nil }
         var next = library
         if let index = next.groups.firstIndex(where: { $0.id == group.id }) {
             if saved.matchPattern == nil, next.groups[index].nodeIDs == saved.nodeIDs {
@@ -703,7 +748,7 @@ final class ProxyController: ObservableObject {
             next.selectedGroupID = saved.id
         }
         let message = activate ? "已保存并启用「\(saved.name)」" : "节点组已保存"
-        return persistGroups(next, message: message)
+        return persistGroups(next, message: message, savedGroup: saved.id)
     }
 
     @discardableResult func duplicateGroup(_ id: UUID) -> RelayNodeGroup? {
@@ -741,14 +786,17 @@ final class ProxyController: ObservableObject {
         persistGroups(next, message: "节点组已删除")
     }
 
-    @discardableResult private func persistGroups(_ next: RelayLibrary, message: String?) -> Bool {
+    @discardableResult private func persistGroups(_ next: RelayLibrary, message: String?, savedGroup: UUID? = nil) -> Bool {
         guard !applying, !starting, !readError else { return false }
         let groupChanged = next.selectedGroupID != library.selectedGroupID
         let changed = next.queue != library.queue || groupChanged
         let needsNetworkReload = next.networkSettings != library.networkSettings
         do { try saveLibrary(next) }
         catch { event("节点组保存失败，原设置已保留。"); return false }
-        draftQueue = nil
+        if let savedGroup {
+            if queueDrafts[savedGroup] != nil { queueDrafts[savedGroup] = nil }
+            if savedGroup == library.selectedGroupID { organizingQueue = false }
+        }
         library = next
         config?.library = next
         if let message { event(message) }
@@ -804,6 +852,30 @@ final class ProxyController: ObservableObject {
         guard await replace(next) else { return false }
         event("规则已保存，将用于后续规则模式连接")
         return true
+    }
+
+    enum RuleEdit {
+        case move(Int), changeAction(RelayRuleAction), remove
+    }
+
+    func editRule(_ id: UUID, appended: Bool = false, edit: RuleEdit) async {
+        var rules = appended ? library.appendedRules : library.rules
+        guard let index = rules.firstIndex(where: { $0.id == id }) else { return }
+        switch edit {
+        case .move(let delta):
+            guard delta == 1 || delta == -1, rules.indices.contains(index + delta) else { return }
+            rules.swapAt(index, index + delta)
+        case .remove:
+            rules.remove(at: index)
+        case .changeAction(let action):
+            let rule = rules[index]
+            guard action != rule.action else { return }
+            do {
+                rules[index] = try RelayRule(kind: rule.kind, value: rule.value, action: action,
+                                             noResolve: rule.noResolve, id: rule.id)
+            } catch { event(error.localizedDescription); return }
+        }
+        await updateRules(rules, appended: appended)
     }
 
     func updateRules(_ rules: [RelayRule], appended: Bool = false) async {
@@ -1340,8 +1412,9 @@ final class ProxyController: ObservableObject {
             guard let currentPreferred = library.selectedGroup?.preferredNodeID else { return false }
             return nodeLatencies[currentPreferred]?.milliseconds == nil
         }()
-        guard sorted != current || preferredNeedsUpdate else { return false }
-        if persist && draftQueue == nil && !applying && !starting && !readError {
+        let canPersist = persist && !organizingQueue && draftQueue == nil && !applying && !starting && !readError
+        guard sorted != current || (canPersist && preferredNeedsUpdate) else { return false }
+        if canPersist {
             var next = library
             next.queue = sorted
             guard next.queue == sorted else {
@@ -1353,8 +1426,8 @@ final class ProxyController: ObservableObject {
             }
             return persistGroups(next, message: silent ? nil : "已按延迟从低到高排序")
         }
-        draftQueue = sorted == library.queue ? nil : sorted
-        if !silent { status = "已按延迟排序，请点击「保存」生效。" }
+        draftQueue = sorted
+        if !silent { status = draftQueue == nil ? "已恢复保存的顺序。" : "已按延迟排序，请点击「保存」生效。" }
         return true
     }
 
@@ -1809,9 +1882,18 @@ final class ProxyController: ObservableObject {
         catch { status = error.localizedDescription }
     }
     func prepareForExit() -> Bool {
+        // 退出尚在等录制收尾时，不能让未完成的启动或模式切换重新接管网络。
+        if starting || (active && applying && access == .local) {
+            return disconnect(reason: "已取消连接", changingAccess: false)
+        }
         guard active, systemSettings.pending() else { return true }
         do { try systemSettings.checkOwnership() } catch { return true }
-        do { try systemSettings.restore(false); needsRecovery = false; return true }
+        do {
+            try systemSettings.restore(false)
+            needsRecovery = false
+            // 恢复成功后立即同步状态。即使安装程序启动失败，也不会继续显示系统代理已连接。
+            return disconnect(reason: "系统代理已恢复，连接已断开", changingAccess: false)
+        }
         catch {
             let alert = NSAlert()
             alert.messageText = "暂时无法恢复系统代理"
@@ -1823,10 +1905,7 @@ final class ProxyController: ObservableObject {
     func closeWindow() {
         window?.orderOut(nil)
         scheduled?.cancel(); scheduled = nil
-        subscriptionVersion = UUID()
-        subscriptionTask?.cancel(); subscriptionTask = nil
-        transfers?.invalidateAndCancel(); transfers = nil
-        syncing = false
+        cancelSubscription()
     }
     func shutdown() {
         cancelManualProbe()

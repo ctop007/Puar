@@ -42,7 +42,9 @@ final class AIServiceTests: XCTestCase {
                     XCTAssertEqual(request.value(forHTTPHeaderField: "x-goog-api-key"), "fixture")
                     let parts = ((body["contents"] as? [[String: Any]])?.first?["parts"] as? [[String: String]])
                     XCTAssertEqual(parts?.first?["text"], "source")
-                    response = ["candidates": [["content": ["parts": [["text": "OK"]]]]]]
+                    response = ["candidates": [["content": ["parts": [
+                        ["text": "private", "thought": true], ["text": "OK"]
+                    ]]]]]
                 }
                 return try Self.response(request, response)
             }
@@ -113,6 +115,57 @@ final class AIServiceTests: XCTestCase {
             }
             XCTFail("The cancelled operation completed")
         } catch is CancellationError { XCTAssertEqual(attempts, ["A"]) }
+    }
+
+    @MainActor func testDisabledTopRowCanBeReenabledAsPrimary() throws {
+        let domain = "test.ai.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let store = AIServiceStore(defaults: defaults)
+        let providers = [provider("A"), provider("B"), provider("C")]
+        store.configuration = AIConfiguration(providers: providers, translationServices: [providers[1].id])
+        store.setPrimary(providers[0])
+        XCTAssertEqual(store.configuration.translationQueue, Array(providers.prefix(2)))
+        store.setPrimary(providers[2])
+        XCTAssertEqual(AIServiceStore(defaults: defaults).configuration.translationQueue,
+                       [providers[2], providers[0], providers[1]])
+    }
+
+    func testCatalogSearchAndOfficialEndpointChanges() throws {
+        XCTAssertTrue(AIProviderCatalog.search("  GPT-4o  ", category: .international).contains { $0.id == "openai" })
+        XCTAssertTrue(AIProviderCatalog.search("gpt-4o", category: .local).isEmpty)
+        let anthropic = try XCTUnwrap(AIProviderCatalog.preset(id: "anthropic"))
+        let gemini = try XCTUnwrap(AIProviderCatalog.preset(id: "gemini"))
+        XCTAssertEqual(AIProtocol.gemini.suggestedBaseURL(replacing: .anthropic, current: anthropic.baseURL), gemini.baseURL)
+        XCTAssertEqual(AIProtocol.anthropic.suggestedBaseURL(replacing: .gemini, current: gemini.baseURL), anthropic.baseURL)
+        var relay = provider("Relay")
+        relay.baseURL = "https://api.openai.com.example.invalid/api.deepseek.com"
+        XCTAssertNil(relay.matchedPreset)
+        XCTAssertEqual(AIProtocol.gemini.suggestedBaseURL(replacing: .chat, current: relay.baseURL), relay.baseURL)
+        relay.baseURL = "http://127.0.0.1:11434/v1"
+        XCTAssertEqual(relay.matchedPreset?.id, "ollama")
+    }
+
+    @MainActor func testCancelledComparisonKeepsCompletedResults() async throws {
+        let nodes = [provider("slow"), provider("quick")]
+        let config = AIConfiguration(providers: nodes, translationServices: Set(nodes.map(\.id)), translationRouting: .compare)
+        let model = TranslationModel(configuration: { config }, makeService: { provider in
+            AIServiceClient(endpoint: try provider.endpoint, format: .chat, key: "") { request in
+                if provider.id == nodes[0].id { try await Task.sleep(for: .seconds(10)) }
+                let text = #"{"segments":[{"id":0,"text":"done"}]}"#
+                return try Self.response(request, ["choices": [["message": ["content": text]]]])
+            }
+        })
+        defer { model.stop() }
+        model.run([OCRBlock(text: "完成", rect: .zero)], source: .chinese, target: .english)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while model.output.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(model.phase, .working)
+        model.cancelPending()
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(model.results.first?.error, "已取消")
+        XCTAssertEqual(model.results.last?.text, "done")
+        XCTAssertEqual(model.translatedText, "done")
     }
 
     @MainActor func testComparisonKeepsOrderAndPartialFailures() async throws {
@@ -200,6 +253,65 @@ final class AIServiceTests: XCTestCase {
         let legacyDeepSeek = AIProvider(name: "DeepSeek", format: .chat, baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat")
         XCTAssertEqual(legacyDeepSeek.matchedPreset?.id, "deepseek")
         XCTAssertTrue(legacyDeepSeek.usesOfficialEndpoint)
+    }
+
+    @MainActor
+    func testTranslationPanelManualProviderOverrideAndAutoGrowingLimits() async throws {
+        // 验证原文框 1~20 行自动展开不显示滚动条，超过 20 行锁定高度并显示滚动条。
+        let shortResult = AutoGrowingTranslationTextView.clampedHeight(for: 20)
+        XCTAssertEqual(shortResult.height, AutoGrowingTranslationTextView.minEditorHeight)
+        XCTAssertFalse(shortResult.showsScroller)
+
+        let midHeight = AutoGrowingTranslationTextView.lineHeight * 10 + AutoGrowingTranslationTextView.verticalInset * 2
+        let midResult = AutoGrowingTranslationTextView.clampedHeight(for: midHeight)
+        XCTAssertEqual(midResult.height, midHeight, accuracy: 0.5)
+        XCTAssertFalse(midResult.showsScroller)
+
+        let twentyHeight = AutoGrowingTranslationTextView.maxEditorHeight
+        let twentyResult = AutoGrowingTranslationTextView.clampedHeight(for: twentyHeight)
+        XCTAssertEqual(twentyResult.height, twentyHeight, accuracy: 0.5)
+        XCTAssertFalse(twentyResult.showsScroller)
+
+        let overflowResult = AutoGrowingTranslationTextView.clampedHeight(for: twentyHeight + 40)
+        XCTAssertEqual(overflowResult.height, twentyHeight, accuracy: 0.5)
+        XCTAssertTrue(overflowResult.showsScroller)
+
+        // 验证翻译面板手动选择某个后端模型时，优先使用该模型而非默认队列中的首个服务。
+        let primary = AIProvider(name: "主服务", format: .chat, baseURL: "https://a.example.invalid/v1", model: "model-a", requiresKey: false)
+        let manual = AIProvider(name: "手动模型", format: .chat, baseURL: "https://b.example.invalid/v1", model: "model-b", requiresKey: false)
+        let config = AIConfiguration(providers: [primary, manual], translationServices: [primary.id])
+        var usedModels = [String]()
+        let model = TranslationModel(
+            configuration: { config },
+            makeService: { provider in
+                usedModels.append(provider.model)
+                return AIServiceClient(endpoint: try provider.endpoint, format: provider.format, key: "") { request in
+                    let payload = #"{"segments":[{"id":0,"text":"手动模型译文"}]}"#
+                    return try Self.response(request, ["choices": [["message": ["content": payload]]]])
+                }
+            }
+        )
+        model.run([OCRBlock(text: "Hello", rect: .zero)], source: .english, target: .chinese, preferredProviderID: manual.id)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while model.phase == .working && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertEqual(usedModels, ["model-b"])
+        XCTAssertEqual(model.results.first?.id, manual.id)
+        XCTAssertEqual(model.translatedText, "手动模型译文")
+
+        // 验证面板选中的翻译后端可持久化保存与恢复。
+        let domain = "shoubian.translation.backend.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let editor = TextTranslator(text: "", notice: "", defaults: defaults)
+        XCTAssertNil(editor.selectedProviderID)
+        editor.selectProvider(manual.id)
+        let restored = TextTranslator(text: "", notice: "", defaults: defaults)
+        XCTAssertEqual(restored.selectedProviderID, manual.id)
+        restored.selectProvider(nil)
+        XCTAssertNil(TextTranslator(text: "", notice: "", defaults: defaults).selectedProviderID)
     }
 
     private static func response(_ request: URLRequest, _ body: [String: Any]) throws -> (Data, URLResponse) {

@@ -66,6 +66,107 @@ final class WindowManagementTests: XCTestCase {
         XCTAssertNil(WindowCommand.edge(at: CGPoint(x: a.midX, y: a.midY), in: a))
     }
 
+    func testTransferRetainsSharedTileEdgesOnOddDisplays() throws {
+        let source = CGRect(x: -1500, y: -300, width: 1500, height: 900)
+        let destination = CGRect(x: 0, y: 37, width: 1777, height: 913)
+        let screens = [source, CGRect.zero, destination]
+        func move(_ command: WindowCommand) throws -> CGRect {
+            let tile = try XCTUnwrap(command.destination(for: source, screens: screens, original: nil))
+            return try XCTUnwrap(WindowCommand.nextDisplay.destination(for: tile, screens: screens, original: nil))
+        }
+        let left = try move(.left), right = try move(.right)
+        XCTAssertEqual(left.maxX, right.minX)
+        XCTAssertEqual(left.union(right), destination)
+        XCTAssertEqual(try move(.top).maxY, try move(.bottom).minY)
+        XCTAssertEqual(try move(.leftThird).maxX, try move(.middleThird).minX)
+        XCTAssertEqual(try move(.middleThird).maxX, try move(.rightThird).minX)
+        XCTAssertNil(WindowCommand.nextDisplay.destination(for: source, screens: [source, .zero, .infinite], original: nil))
+        XCTAssertNil(WindowCommand.center.destination(for: .null, screens: screens, original: nil))
+    }
+
+    func testRestoringWithMissingScreenKeepsWindowReachable() throws {
+        let left = CGRect(x: -1600, y: 20, width: 1600, height: 900)
+        let main = CGRect(x: 0, y: 20, width: 1440, height: 800)
+        let current = main.insetBy(dx: 75, dy: 25)
+        let original = CGRect(x: -940, y: 68, width: 1000, height: 700)
+        XCTAssertEqual(WindowCommand.restore.destination(for: current, screens: [left, main], original: original), original)
+        let recovered = try XCTUnwrap(WindowCommand.restore.destination(for: current, screens: [main], original: original))
+        XCTAssertTrue(main.contains(recovered))
+        XCTAssertEqual(recovered.size, original.size)
+        XCTAssertEqual(recovered.minY, original.minY)
+        let oversized = CGRect(x: 1550, y: 0, width: 2000, height: 1100)
+        XCTAssertEqual(WindowCommand.center.destination(for: oversized, screens: [left, main], original: nil), main)
+        XCTAssertEqual(WindowCommand.screenIndex(for: oversized, in: [left, main]), 1)
+        XCTAssertEqual(WindowCommand.restore.destination(for: current, screens: [left, main], original: oversized), main)
+        XCTAssertNil(WindowCommand.restore.destination(for: current, screens: [main], original: .null))
+    }
+
+    @MainActor func testLocalTilingRespectsContentLimitsAndDoesNotRetainClosedWindows() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = WindowManager(defaults: defaults)
+        let area = CGRect(x: 0, y: 32, width: 1440, height: 860)
+        let initial = CGRect(x: 120, y: 90, width: 960, height: 630)
+        let owner = NSWindow(contentRect: WindowCoordinates.flip(initial), styleMask: [.titled, .resizable, .fullSizeContentView],
+                             backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        owner.contentMinSize = CGSize(width: 760, height: 500)
+        let window = ManagedWindow.local(owner)
+        XCTAssertFalse(ManagedWindow.eligible(owner))
+        XCTAssertEqual(manager.execute(.restore, on: window, screens: [area]), .noOriginal)
+        XCTAssertEqual(manager.execute(.nextDisplay, on: window, screens: [area]), .oneScreen)
+        XCTAssertNil(manager.execute(.bottomRight, on: window, screens: [area]))
+        let placed = try XCTUnwrap(window.frame)
+        XCTAssertEqual(placed.maxX, area.maxX)
+        XCTAssertEqual(placed.maxY, area.maxY)
+        XCTAssertEqual(placed.size, owner.contentMinSize)
+        XCTAssertTrue(manager.hasHistory(in: .current))
+        XCTAssertNil(manager.execute(.middleThird, on: window, screens: [area]))
+        XCTAssertEqual(window.frame?.midX, area.midX)
+        XCTAssertEqual(window.frame?.width, 760)
+        XCTAssertEqual(manager.originals[window], initial)
+        XCTAssertNil(manager.execute(.restore, on: window, screens: [area]))
+        XCTAssertEqual(window.frame, initial)
+        XCTAssertTrue(manager.originals.isEmpty)
+        XCTAssertNil(manager.execute(.left, on: window, screens: [area]))
+        XCTAssertFalse(manager.originals.isEmpty)
+        XCTAssertFalse(owner.isVisible)
+        owner.close()
+        XCTAssertTrue(manager.originals.isEmpty)
+        XCTAssertFalse(manager.hasHistory(in: .current))
+    }
+
+    @MainActor func testFixedSizeWindowCanMoveButRejectedResizeDoesNotCreateRestorePoint() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = WindowManager(defaults: defaults)
+        let area = CGRect(x: 0, y: 24, width: 1500, height: 900)
+        let box = CGRect(x: 90, y: 70, width: 480, height: 320)
+        let owner = NSWindow(contentRect: WindowCoordinates.flip(box), styleMask: [.titled, .fullSizeContentView],
+                             backing: .buffered, defer: false)
+        owner.isReleasedWhenClosed = false
+        defer { owner.close() }
+        let window = ManagedWindow.local(owner)
+        XCTAssertEqual(manager.execute(.left, on: window, screens: [area]), .notResizable)
+        XCTAssertTrue(manager.originals.isEmpty)
+        XCTAssertEqual(window.frame, box)
+        XCTAssertNil(manager.execute(.center, on: window, screens: [area]))
+        XCTAssertEqual(window.frame?.size, box.size)
+        XCTAssertEqual(window.frame?.midX, area.midX)
+        XCTAssertNil(manager.execute(.restore, on: window, screens: [area]))
+        XCTAssertEqual(window.frame, box)
+        let next = CGRect(x: area.maxX, y: -200, width: 1024, height: 768)
+        XCTAssertNil(manager.execute(.nextDisplay, on: window, screens: [area, next]))
+        let transferred = try XCTUnwrap(window.frame)
+        XCTAssertTrue(next.contains(transferred))
+        XCTAssertEqual(transferred.size, box.size)
+        XCTAssertNil(manager.execute(.restore, on: window, screens: [area, next]))
+        XCTAssertEqual(window.frame, box)
+        XCTAssertFalse(owner.isVisible)
+    }
+
     func testOuterEdgesAndSharedDisplaySeams() {
         let bounds = CGRect(x: -1600, y: -120, width: 1600, height: 900)
         let left = WindowDisplay(bounds: bounds, visibleArea: bounds.insetBy(dx: 20, dy: 30))

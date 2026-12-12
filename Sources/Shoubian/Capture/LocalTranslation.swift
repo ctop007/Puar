@@ -36,7 +36,8 @@ final class TranslationModel: ObservableObject {
     private let recognitionTimeout: Duration
     private let translationTimeout: Duration
 
-    init(recognitionTimeout: Duration = .seconds(30), translationTimeout: Duration = .seconds(120),
+    // 系统首次准备多语言识别模型可能超过 30 秒，用户仍可随时关闭选区。
+    init(recognitionTimeout: Duration = .seconds(60), translationTimeout: Duration = .seconds(120),
          configuration: @escaping @MainActor () -> AIConfiguration = { AIServiceStore.shared.configuration },
          makeService: @escaping (AIProvider) throws -> AIServiceClient = { try AIServiceClient(provider: $0) },
          client: DeepSeekClient.Factory? = nil) {
@@ -53,6 +54,18 @@ final class TranslationModel: ObservableObject {
         phase = .idle; output = []; results = []
     }
 
+    /// 只取消尚未返回的服务，已经可用的译文仍可复制或回填。
+    func cancelPending(message: String = "已取消") {
+        guard phase == .working || phase == .recognizing else { return }
+        guard !output.isEmpty else { stop(); return }
+        deadline?.cancel(); deadline = nil
+        task?.cancel(); task = nil
+        for index in results.indices where results[index].blocks.isEmpty && results[index].error == nil {
+            results[index].error = message
+        }
+        phase = .ready
+    }
+
     private func start(_ stage: Phase, timeout: Duration, timeoutMessage: String,
                        finishPartial: (() -> Void)? = nil, operation: @escaping @MainActor () async throws -> Void) {
         stop()
@@ -60,13 +73,7 @@ final class TranslationModel: ObservableObject {
         deadline = Task {
             do { try await Task.sleep(for: timeout) } catch { return }
             if !output.isEmpty {
-                task?.cancel()
-                task = nil
-                deadline = nil
-                for index in results.indices where results[index].blocks.isEmpty && results[index].error == nil {
-                    results[index].error = timeoutMessage
-                }
-                phase = .ready
+                cancelPending(message: timeoutMessage)
                 finishPartial?()
             } else {
                 stop()
@@ -109,7 +116,8 @@ final class TranslationModel: ObservableObject {
         phase = .ready
     }
 
-    func run(_ input: [OCRBlock], source: CaptureLanguage, target: CaptureLanguage, completion: (() -> Void)? = nil) {
+    func run(_ input: [OCRBlock], source: CaptureLanguage, target: CaptureLanguage,
+             preferredProviderID: UUID? = nil, completion: (() -> Void)? = nil) {
         guard !input.isEmpty else { stop(); return }
         if source == target {
             stop()
@@ -118,8 +126,10 @@ final class TranslationModel: ObservableObject {
             return
         }
         let config = client == nil ? configuration() : nil
-        let queue = config?.translationQueue ?? []
-        let attempts = config?.translationRouting == .fallback ? max(1, queue.count) : 1
+        let manualProvider = preferredProviderID.flatMap { id in config?.providers.first(where: { $0.id == id }) }
+        let queue = manualProvider.map { [$0] } ?? (config?.translationQueue ?? [])
+        let compareMode = manualProvider == nil && config?.translationRouting == .compare && queue.count > 1
+        let attempts = manualProvider == nil && config?.translationRouting == .fallback ? max(1, queue.count) : 1
         start(.working, timeout: translationTimeout * attempts, timeoutMessage: "翻译服务响应超时，请重试。", finishPartial: completion) { [self] in
             if let client {
                 let service = try await client()
@@ -128,8 +138,8 @@ final class TranslationModel: ObservableObject {
                 showResult(blocks)
             } else {
                 let makeService = self.makeService
-                guard !queue.isEmpty else { throw TranslationError.routeFailure("请先在翻译设置中勾选 AI 服务。") }
-                if config?.translationRouting == .compare && queue.count > 1 {
+                guard !queue.isEmpty else { throw TranslationError.routeFailure("请先在翻译设置中勾选 AI 服务，或在下方选择翻译模型。") }
+                if compareMode {
                     results = queue.map { ServiceResult(id: $0.id, name: $0.name) }
                     await withTaskGroup(of: ServiceResult.self) { group in
                         for provider in queue {
@@ -263,6 +273,8 @@ struct TranslationHistoryItem: Identifiable, Equatable {
 @MainActor
 final class TextTranslator: ObservableObject {
     static let limit = 10_000
+    static let selectedProviderKey = "translation.panel.selectedProviderID"
+    private let defaults: UserDefaults
     private var detectedLanguage: CaptureLanguage
     @Published var input: String {
         didSet {
@@ -273,16 +285,39 @@ final class TextTranslator: ObservableObject {
             notice = ""
         }
     }
-    @Published var source: CaptureLanguage { didSet { model.stop(); notice = "" } }
-    @Published var target: CaptureLanguage { didSet { model.stop(); notice = "" } }
+    @Published var source: CaptureLanguage { didSet { if source != oldValue { model.stop(); notice = "" } } }
+    @Published var target: CaptureLanguage { didSet { if target != oldValue { model.stop(); notice = "" } } }
+    @Published var selectedProviderID: UUID? {
+        didSet {
+            guard selectedProviderID != oldValue else { return }
+            if let selectedProviderID {
+                defaults.set(selectedProviderID.uuidString, forKey: Self.selectedProviderKey)
+            } else {
+                defaults.removeObject(forKey: Self.selectedProviderKey)
+            }
+        }
+    }
     @Published var notice: String
     @Published private(set) var history: [TranslationHistoryItem] = []
     let model: TranslationModel
-    init(text: String, notice: String, client: DeepSeekClient.Factory? = nil) {
+    init(text: String, notice: String, client: DeepSeekClient.Factory? = nil, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         model = TranslationModel(client: client)
         detectedLanguage = CaptureLanguage.detect(String(text.prefix(512)))
         input = text; self.notice = notice
         source = .automatic; target = .automatic
+        selectedProviderID = defaults.string(forKey: Self.selectedProviderKey).flatMap(UUID.init(uuidString:))
+    }
+
+    /// 在翻译面板手动切换后端模型：若当前已有译文或失败态且原文有效，立即使用新模型重译。
+    func selectProvider(_ id: UUID?) {
+        guard id != selectedProviderID else { return }
+        let shouldRetranslate = valid && (!model.output.isEmpty || !model.results.isEmpty || model.phase != .idle)
+        selectedProviderID = id
+        if shouldRetranslate {
+            model.stop()
+            run()
+        }
     }
     var effectiveSource: CaptureLanguage { source == .automatic ? detectedLanguage : source }
     var effectiveTarget: CaptureLanguage { target == .automatic ? Self.preferredTarget(for: effectiveSource) : target }
@@ -296,38 +331,66 @@ final class TextTranslator: ObservableObject {
     }
     private var recognizedBlocks: [OCRBlock]?
     func loadOriginal(from desktop: DesktopTranslation) {
+        model.stop()
+        notice = ""
         input = desktop.original.map(\.text).joined(separator: "\n")
         source = desktop.sourceLanguage
         target = desktop.targetLanguage
         recognizedBlocks = desktop.original
+        let translated = desktop.translatedBlocks
+        if !translated.isEmpty {
+            model.showResult(translated)
+            recordTranslation()
+        }
     }
 
     var exceedsLimit: Bool { recognizedBlocks == nil && input.count > Self.limit }
     var valid: Bool { !exceedsLimit && !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    func pasteAndTranslate(from board: NSPasteboard = .general) {
+    static func clipboardText(from board: NSPasteboard) -> (text: String, notice: String) {
         let change = board.changeCount
-        let protected = (board.types ?? []).contains { type in
-            let name = type.rawValue.lowercased()
-            return ["concealed", "transient", "password", "autogenerated"].contains(where: { name.contains($0) })
+        let types = board.types ?? []
+        let marked = types.contains { type in
+            ["concealed", "transient", "password", "autogenerated"].contains { type.rawValue.localizedCaseInsensitiveContains($0) }
         }
-        guard !IsSecureEventInputEnabled(), !protected else {
-            notice = "已跳过受保护的剪贴板内容。"
-            return
+        guard !marked, ClipCapturePolicy.permits(types: types.map(\.rawValue),
+            reportedSource: board.string(forType: ImagePasteboard.sourceType), frontApp: nil,
+            exclusions: [], secureInput: IsSecureEventInputEnabled()) else {
+            return ("", "已跳过受保护的剪贴板内容。")
         }
-        guard let text = board.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            notice = "剪贴板中没有可翻译的文字。"
-            return
+        guard !types.contains(.fileURL), let text = board.string(forType: .string),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return ("", "剪贴板中没有可翻译的文字。")
         }
-        guard board.changeCount == change else { notice = "剪贴板内容已变化，请重试。"; return }
-        input = text
+        guard board.changeCount == change else { return ("", "剪贴板内容已变化，请重试。") }
+        return (text, "")
+    }
+
+    func pasteAndTranslate(from board: NSPasteboard = .general) {
+        let result = Self.clipboardText(from: board)
+        notice = result.notice
+        guard !result.text.isEmpty else { return }
+        input = result.text
         run()
     }
 
-    func run() {
-        guard valid else { return }
+    func clear() {
+        input = ""
+        recognizedBlocks = nil
         notice = ""
-        model.run(recognizedBlocks ?? [OCRBlock(text: input, rect: .zero)], source: effectiveSource, target: effectiveTarget) { [weak self] in
+        model.stop()
+    }
+
+    func cancel() {
+        model.cancelPending()
+        if !model.output.isEmpty { recordTranslation() }
+    }
+
+    func run() {
+        guard valid, model.phase != .working, model.phase != .recognizing else { return }
+        notice = ""
+        model.run(recognizedBlocks ?? [OCRBlock(text: input, rect: .zero)], source: effectiveSource, target: effectiveTarget,
+                  preferredProviderID: selectedProviderID) { [weak self] in
             self?.recordTranslation()
         }
     }
@@ -343,6 +406,9 @@ final class TextTranslator: ObservableObject {
     }
 
     func restore(_ item: TranslationHistoryItem) {
+        model.stop()
+        notice = ""
+        recognizedBlocks = nil
         input = item.input
         source = item.source
         target = item.target
@@ -370,10 +436,12 @@ final class TextTranslator: ObservableObject {
 struct TextTranslationView: View {
     @ObservedObject var editor: TextTranslator
     @ObservedObject var model: TranslationModel
+    @ObservedObject var aiStore = AIServiceStore.shared
     let settings: () -> Void
     let closeTitle: String?
     let close: () -> Void
-    @FocusState private var focusInput: Bool
+    @State private var focusInput = false
+    @State private var sourceTextHeight: CGFloat = AutoGrowingTranslationTextView.minEditorHeight
     @State private var copyFeedback: String?
     @State private var swapHovered = false
     @State private var showsHistory = false
@@ -381,12 +449,33 @@ struct TextTranslationView: View {
 
     private var translating: Bool { model.phase == .working || model.phase == .recognizing }
 
+    private var selectedProvider: AIProvider? {
+        guard let id = editor.selectedProviderID else { return nil }
+        return aiStore.configuration.providers.first { $0.id == id }
+    }
+
+    private var backendButtonLabel: String {
+        if let selectedProvider {
+            let modelName = selectedProvider.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return modelName.isEmpty ? selectedProvider.name : "\(selectedProvider.name) · \(modelName)"
+        }
+        let queue = aiStore.configuration.translationQueue
+        if queue.count == 1, let first = queue.first {
+            let modelName = first.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return modelName.isEmpty ? "自动 · \(first.name)" : "自动 · \(first.name) (\(modelName))"
+        }
+        if queue.count > 1 {
+            return "自动 · \(aiStore.configuration.translationRouting.rawValue) (\(queue.count))"
+        }
+        return "选择翻译模型"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sourceCard.frame(minHeight: 78, idealHeight: 105, maxHeight: 145)
-            languageBar
             ScrollView {
-                VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
+                    sourceCard
+                    languageBar
                     if model.results.isEmpty {
                         resultCard(id: "result", title: "译文", blocks: model.output, error: nil)
                     } else {
@@ -395,7 +484,9 @@ struct TextTranslationView: View {
                         }
                     }
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.bottom, 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             if editor.exceedsLimit {
                 HandworkStatusBanner(tone: .danger, message: "请将原文分段至每段 \(TextTranslator.limit) 字以内。")
             }
@@ -418,6 +509,7 @@ struct TextTranslationView: View {
         HandworkCard(padding: 8) {
             HStack(spacing: 7) {
                 TranslationLanguageMenu(title: "原文", selection: $editor.source, choices: CaptureLanguage.allCases)
+                    .layoutPriority(1)
                 Button {
                     let original = editor.effectiveSource
                     editor.source = editor.effectiveTarget
@@ -436,14 +528,18 @@ struct TextTranslationView: View {
                 .opacity(editor.effectiveSource == .automatic ? 0.5 : 1)
                 .help(editor.effectiveSource == .automatic ? "请选择原文语言后交换" : "交换语言").disabled(editor.effectiveSource == .automatic)
                 TranslationLanguageMenu(title: "译文", selection: $editor.target, choices: CaptureLanguage.allCases, automatic: "自动选择")
+                    .layoutPriority(1)
                 Spacer(minLength: 2)
                 Button { showsHistory.toggle() } label: {
-                    HStack(spacing: 4) {
-                        Text("历史")
-                        if !editor.history.isEmpty { HandworkBadge(text: String(editor.history.count), tone: .accent) }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            Text("历史")
+                            if !editor.history.isEmpty { HandworkBadge(text: String(editor.history.count), tone: .accent) }
+                        }.fixedSize()
+                        Image(systemName: "clock.arrow.circlepath")
                     }
                 }
-                .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small).fixedSize()
+                .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small).help("翻译历史")
                 .accessibilityLabel("历史").accessibilityValue("\(editor.history.count) 条")
                 .popover(isPresented: $showsHistory, arrowEdge: .bottom) { TranslationHistoryPopover(editor: editor) }
                 Button { editor.pasteAndTranslate() } label: {
@@ -453,9 +549,8 @@ struct TextTranslationView: View {
                     }
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
-                .layoutPriority(1)
                 .accessibilityLabel("粘贴并翻译").help("粘贴并翻译")
-                Button { editor.input = ""; focusInput = true } label: { Image(systemName: "eraser") }
+                Button { editor.clear(); focusInput = true } label: { Image(systemName: "eraser") }
                     .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                     .accessibilityLabel("清空").help("清空").disabled(editor.input.isEmpty && editor.notice.isEmpty && model.phase == .idle)
             }
@@ -465,15 +560,15 @@ struct TextTranslationView: View {
     private var sourceCard: some View {
         HandworkCard(padding: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                TextEditor(text: $editor.input).font(.system(size: 15)).focused($focusInput)
-                    .accessibilityLabel("翻译原文").scrollContentBackground(.hidden)
-                    .overlay(alignment: .topLeading) {
-                        if editor.input.isEmpty && model.phase != .recognizing {
-                            Text("输入或粘贴原文").font(.system(size: 15)).foregroundStyle(HandworkStyle.textTertiary)
-                                .padding(.leading, 5).allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                AutoGrowingTranslationTextView(
+                    text: $editor.input,
+                    isFocused: $focusInput,
+                    measuredHeight: $sourceTextHeight,
+                    placeholder: model.phase == .recognizing ? "" : "输入或粘贴原文",
+                    onSubmit: { editor.run() }
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: sourceTextHeight)
                 HStack {
                     if editor.source == .automatic, editor.effectiveSource != .automatic {
                         Text("识别为 " + editor.effectiveSource.name)
@@ -526,12 +621,20 @@ struct TextTranslationView: View {
             HStack(spacing: 8) {
                 if let closeTitle {
                     Button(closeTitle, action: close).buttonStyle(HandworkSecondaryButtonStyle()).keyboardShortcut(.escape)
+                        .fixedSize()
                 }
-                Button(action: settings) { Label("翻译设置…", systemImage: "slider.horizontal.3") }
-                    .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                backendMenu
+                Button(action: settings) {
+                    ViewThatFits(in: .horizontal) {
+                        Label("翻译设置", systemImage: "slider.horizontal.3").fixedSize()
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                }
+                .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                .accessibilityLabel("翻译设置").help("翻译设置")
                 Spacer(minLength: 2)
                 if translating {
-                    Button("取消", action: model.stop).buttonStyle(HandworkSecondaryButtonStyle())
+                    Button("取消", action: editor.cancel).buttonStyle(HandworkSecondaryButtonStyle())
                 } else {
                     Button(action: editor.run) {
                         HStack(spacing: 8) {
@@ -539,12 +642,70 @@ struct TextTranslationView: View {
                             translateKeycap
                         }
                     }
-                    .buttonStyle(HandworkPrimaryButtonStyle()).disabled(!editor.valid)
+                    .buttonStyle(HandworkPrimaryButtonStyle()).fixedSize().disabled(!editor.valid)
                     .accessibilityLabel("翻译").keyboardShortcut(.return, modifiers: .command).help("翻译（⌘↩）")
                 }
             }
             .padding(.horizontal, 4)
         }
+    }
+
+    private var backendMenu: some View {
+        Menu {
+            Button {
+                editor.selectProvider(nil)
+            } label: {
+                let isAuto = selectedProvider == nil
+                let routing = aiStore.configuration.translationRouting.rawValue
+                Label("自动（按翻译设置 · \(routing)）", systemImage: isAuto ? "checkmark" : "sparkles")
+            }
+            if !aiStore.configuration.providers.isEmpty {
+                Divider()
+                ForEach(aiStore.configuration.providers) { provider in
+                    let isSelected = selectedProvider?.id == provider.id
+                    let modelName = provider.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = modelName.isEmpty ? provider.name : "\(provider.name) · \(modelName)"
+                    Button {
+                        editor.selectProvider(provider.id)
+                    } label: {
+                        if isSelected {
+                            Label(title, systemImage: "checkmark")
+                        } else {
+                            Text(title)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("管理 AI 服务与模型…", action: settings)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(selectedProvider == nil ? HandworkStyle.textSecondary : HandworkStyle.inkAccent)
+                Text(backendButtonLabel)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 190, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(HandworkStyle.textSecondary)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(HandworkStyle.surfaceElevated, in: HandworkStyle.shape(HandworkStyle.Radius.button))
+            .overlay {
+                HandworkStyle.shape(HandworkStyle.Radius.button)
+                    .strokeBorder(HandworkStyle.strokeStrong, lineWidth: HandworkStyle.hairline(scale))
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(minWidth: 76, maxWidth: 245, alignment: .leading)
+        .accessibilityLabel("翻译后端模型")
+        .accessibilityValue(backendButtonLabel)
+        .help(backendButtonLabel)
     }
 
     private var translateKeycap: some View {
@@ -657,6 +818,7 @@ struct TranslationLanguageMenu: View {
         }
         .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
         .accessibilityLabel(title).accessibilityValue(selection == .automatic ? automatic : selection.name)
+        .help(title + " · " + (selection == .automatic ? automatic : selection.name))
         .popover(isPresented: $open) {
             TranslationLanguageList(selection: selection, choices: choices, automatic: automatic) {
                 selection = $0
@@ -673,35 +835,302 @@ struct TranslationLanguageList: View {
     let choose: (CaptureLanguage) -> Void
     @State private var query = ""
 
-    private var matches: [CaptureLanguage] {
-        choices.filter {
-            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
-                $0.englishName.localizedCaseInsensitiveContains(query) || $0.rawValue.localizedCaseInsensitiveContains(query)
-        }
-    }
+    @State private var highlighted: CaptureLanguage?
+    @FocusState private var searching: Bool
+
     var body: some View {
-        VStack(spacing: 6) {
-            TextField("搜索中文、英文或语言代码", text: $query).textFieldStyle(.roundedBorder)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    ForEach(matches) { language in
-                        Button {
-                            choose(language)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "checkmark").opacity(language == selection ? 1 : 0)
-                                    .foregroundStyle(HandworkStyle.inkAccent)
-                                Text(language == .automatic ? automatic : language.name)
-                                Spacer()
-                                if language != .automatic {
-                                    Text(language.englishName).lineLimit(1).foregroundStyle(.secondary)
-                                }
-                            }.padding(.horizontal, 4).padding(.vertical, 5).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityAddTraits(language == selection ? .isSelected : [])
-                    }
-                    if matches.isEmpty { Text("没有匹配的语言").foregroundStyle(.secondary).padding(8) }
+        let matches = CaptureLanguage.matching(query, in: choices, automatic: automatic)
+        let current = highlighted.flatMap { matches.contains($0) ? $0 : nil } ?? matches.first
+        return VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(HandworkStyle.textSecondary)
+                TextField("中文、英文或语言代码", text: $query)
+                    .textFieldStyle(.plain).focused($searching)
+                    .onSubmit { if let current { choose(current) } }
+                    .onKeyPress(.upArrow) { move(-1, in: matches, from: current) }
+                    .onKeyPress(.downArrow) { move(1, in: matches, from: current) }
+                if !query.isEmpty {
+                    Button { query = ""; searching = true } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(HandworkStyle.textSecondary)
+                    }.buttonStyle(.plain).accessibilityLabel("清空搜索")
                 }
             }
-        }.padding(10).frame(width: 285, height: 345)
+            .padding(.horizontal, 8).frame(height: 30)
+            .background(HandworkStyle.surfaceElevated, in: HandworkStyle.shape(HandworkStyle.Radius.button))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(matches) { language in
+                            Button { choose(language) } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checkmark").opacity(language == selection ? 1 : 0)
+                                        .foregroundStyle(HandworkStyle.inkAccent)
+                                    Text(language == .automatic ? automatic : language.name).layoutPriority(1)
+                                    Spacer()
+                                    if language != .automatic {
+                                        Text(language.englishName).lineLimit(1).foregroundStyle(HandworkStyle.textSecondary)
+                                    }
+                                }.padding(.horizontal, 6).padding(.vertical, 5).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).accessibilityAddTraits(language == selection ? .isSelected : [])
+                            .background(language == current ? HandworkStyle.softAccent : Color.clear,
+                                        in: HandworkStyle.shape(HandworkStyle.Radius.button))
+                            .id(language.id)
+                        }
+                        if matches.isEmpty {
+                            Text("没有匹配的语言").foregroundStyle(HandworkStyle.textSecondary).padding(8)
+                        }
+                    }
+                }
+                .onAppear {
+                    searching = true
+                    highlighted = selection
+                    proxy.scrollTo(selection.id, anchor: .center)
+                }
+                .onChange(of: query) {
+                    highlighted = query.isEmpty ? selection : matches.first
+                    if let highlighted { proxy.scrollTo(highlighted.id, anchor: query.isEmpty ? .center : .top) }
+                }
+                .onChange(of: highlighted) {
+                    if let highlighted { proxy.scrollTo(highlighted.id) }
+                }
+            }
+        }
+        .padding(10).frame(width: 285, height: 345)
+        .foregroundStyle(HandworkStyle.textPrimary).background(HandworkStyle.surface)
+    }
+
+    private func move(_ delta: Int, in matches: [CaptureLanguage], from current: CaptureLanguage?) -> KeyPress.Result {
+        guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+              let current, let index = matches.firstIndex(of: current) else { return .ignored }
+        highlighted = matches[min(matches.count - 1, max(0, index + delta))]
+        return .handled
+    }
+}
+
+/// 翻译原文自适应输入框：随内容向下自动展开，最多显示 20 行，超过 20 行才显示纤细滚动条。
+struct AutoGrowingTranslationTextView: NSViewRepresentable {
+    static let editorFont = NSFont.systemFont(ofSize: 15)
+    static let verticalInset: CGFloat = 4
+    static let minVisibleLines = 3
+    static let maxVisibleLines = 20
+
+    static var lineHeight: CGFloat {
+        let manager = NSLayoutManager()
+        return max(18, ceil(manager.defaultLineHeight(for: editorFont)))
+    }
+
+    static var minEditorHeight: CGFloat {
+        ceil(lineHeight * CGFloat(minVisibleLines)) + verticalInset * 2
+    }
+
+    static var maxEditorHeight: CGFloat {
+        ceil(lineHeight * CGFloat(maxVisibleLines)) + verticalInset * 2
+    }
+
+    /// 根据内容实际渲染高度返回输入框目标高度及是否需要显示垂直滚动条。
+    static func clampedHeight(for contentHeight: CGFloat) -> (height: CGFloat, showsScroller: Bool) {
+        let showsScroller = contentHeight > maxEditorHeight + 0.5
+        let clamped = min(max(contentHeight, minEditorHeight), maxEditorHeight)
+        return (clamped, showsScroller)
+    }
+
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    @Binding var measuredHeight: CGFloat
+    var placeholder: String
+    var onSubmit: () -> Void
+
+    final class GrowingTextView: NSTextView {
+        var onSubmit: (() -> Void)?
+        var onFocusChange: ((Bool) -> Void)?
+
+        override func becomeFirstResponder() -> Bool {
+            let ok = super.becomeFirstResponder()
+            if ok { onFocusChange?(true) }
+            return ok
+        }
+
+        override func resignFirstResponder() -> Bool {
+            let ok = super.resignFirstResponder()
+            if ok { onFocusChange?(false) }
+            return ok
+        }
+
+        override func keyDown(with event: NSEvent) {
+            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if mods == .command, (event.keyCode == 36 || event.keyCode == 76) {
+                onSubmit?()
+                return
+            }
+            super.keyDown(with: event)
+        }
+    }
+
+    final class PlaceholderField: NSTextField {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    final class ContainerView: NSView {
+        let scrollView = NSScrollView()
+        let textView = GrowingTextView()
+        let placeholderField = PlaceholderField(labelWithString: "")
+        var onWidthChange: (() -> Void)?
+        private var lastWidth: CGFloat = 0
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            scrollView.translatesAutoresizingMaskIntoConstraints = false
+            scrollView.drawsBackground = false
+            scrollView.borderType = .noBorder
+            scrollView.hasHorizontalScroller = false
+            scrollView.hasVerticalScroller = false
+            scrollView.autohidesScrollers = true
+            HandworkSlimScrollInstaller.apply(to: scrollView)
+
+            textView.isEditable = true
+            textView.isSelectable = true
+            textView.isRichText = false
+            textView.importsGraphics = false
+            textView.allowsUndo = true
+            textView.drawsBackground = false
+            textView.font = AutoGrowingTranslationTextView.editorFont
+            textView.textColor = HandworkStyle.nsTextPrimary
+            textView.insertionPointColor = HandworkStyle.nsAccent
+            textView.textContainerInset = NSSize(width: 0, height: AutoGrowingTranslationTextView.verticalInset)
+            textView.isHorizontallyResizable = false
+            textView.isVerticallyResizable = true
+            textView.autoresizingMask = [.width]
+            textView.textContainer?.widthTracksTextView = true
+            textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+            textView.setAccessibilityLabel("翻译原文")
+            scrollView.documentView = textView
+
+            placeholderField.font = AutoGrowingTranslationTextView.editorFont
+            placeholderField.textColor = HandworkStyle.nsTextTertiary
+            placeholderField.isEditable = false
+            placeholderField.isSelectable = false
+            placeholderField.drawsBackground = false
+            placeholderField.isBezeled = false
+            placeholderField.translatesAutoresizingMaskIntoConstraints = false
+            placeholderField.setAccessibilityElement(false)
+
+            addSubview(scrollView)
+            addSubview(placeholderField)
+            NSLayoutConstraint.activate([
+                scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+                scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+                scrollView.topAnchor.constraint(equalTo: topAnchor),
+                scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                placeholderField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+                placeholderField.topAnchor.constraint(equalTo: topAnchor, constant: AutoGrowingTranslationTextView.verticalInset)
+            ])
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layout() {
+            super.layout()
+            if abs(bounds.width - lastWidth) > 0.5 {
+                lastWidth = bounds.width
+                onWidthChange?()
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: AutoGrowingTranslationTextView
+        weak var container: ContainerView?
+        private var updatingFromSwiftUI = false
+        private var pendingHeight: CGFloat?
+
+        init(parent: AutoGrowingTranslationTextView) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard !updatingFromSwiftUI, let textView = container?.textView else { return }
+            let nextText = textView.string
+            if parent.text != nextText {
+                parent.text = nextText
+            }
+            updatePlaceholderAndHeight()
+        }
+
+        func syncFromParent(_ container: ContainerView) {
+            self.container = container
+            container.textView.onSubmit = parent.onSubmit
+            container.textView.onFocusChange = { [weak self, weak container] focused in
+                DispatchQueue.main.async {
+                    guard let self, let container, self.container === container,
+                          (container.window?.firstResponder === container.textView) == focused,
+                          self.parent.isFocused != focused else { return }
+                    self.parent.isFocused = focused
+                }
+            }
+            container.onWidthChange = { [weak self] in
+                self?.updatePlaceholderAndHeight()
+            }
+            container.placeholderField.stringValue = parent.placeholder
+
+            if container.textView.string != parent.text, container.textView.markedRange().length == 0 {
+                updatingFromSwiftUI = true
+                container.textView.string = parent.text
+                updatingFromSwiftUI = false
+            }
+            if parent.isFocused, let window = container.window, window.firstResponder !== container.textView {
+                window.makeFirstResponder(container.textView)
+            }
+            updatePlaceholderAndHeight()
+        }
+
+        func updatePlaceholderAndHeight() {
+            guard let container else { return }
+            let textView = container.textView
+            container.placeholderField.isHidden = !textView.string.isEmpty || parent.placeholder.isEmpty
+            guard let layoutManager = textView.layoutManager, let textContainer = textView.textContainer else { return }
+            let availableWidth = max(40, container.scrollView.contentSize.width)
+            if abs(textContainer.containerSize.width - availableWidth) > 0.5 {
+                textContainer.containerSize = NSSize(width: availableWidth, height: .greatestFiniteMagnitude)
+            }
+            layoutManager.ensureLayout(for: textContainer)
+            var usedHeight = layoutManager.usedRect(for: textContainer).height
+            // 末尾存在单独换行符时，usedRect 可能少算最后一行空行，补足一行高度保证输入体验自然。
+            if textView.string.hasSuffix("\n") {
+                usedHeight += AutoGrowingTranslationTextView.lineHeight
+            }
+            let totalHeight = ceil(usedHeight) + AutoGrowingTranslationTextView.verticalInset * 2
+            let result = AutoGrowingTranslationTextView.clampedHeight(for: totalHeight)
+            if container.scrollView.hasVerticalScroller != result.showsScroller {
+                container.scrollView.hasVerticalScroller = result.showsScroller
+                if result.showsScroller {
+                    HandworkSlimScrollInstaller.apply(to: container.scrollView)
+                }
+            }
+            if pendingHeight != nil { pendingHeight = result.height; return }
+            guard abs(parent.measuredHeight - result.height) > 0.5 else { return }
+            pendingHeight = result.height
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let height = self.pendingHeight else { return }
+                self.pendingHeight = nil
+                guard self.container != nil, abs(self.parent.measuredHeight - height) > 0.5 else { return }
+                self.parent.measuredHeight = height
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> ContainerView {
+        let container = ContainerView()
+        container.textView.delegate = context.coordinator
+        context.coordinator.syncFromParent(container)
+        return container
+    }
+
+    func updateNSView(_ nsView: ContainerView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.syncFromParent(nsView)
     }
 }

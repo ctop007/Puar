@@ -3,6 +3,40 @@ import XCTest
 @testable import Shoubian
 
 final class MenuInteractionTests: XCTestCase {
+    func testMenuShowsCurrentNodeBeyondFirstPageWithoutReorderingTheQueue() {
+        var library = RelayLibrary()
+        let nodes = (1...10).map { RelayNode(id: String($0), name: "Studio 东京 \($0)", kind: "http", config: Data()) }
+        library.sources = [RelaySource(id: UUID(), name: "测试", nodes: nodes, rules: [], updated: Date())]
+        library.queue = ["1", "2", "3", "4", "5", "6", "7", "7", "8", "9", "missing"]
+        let queue = MenuNodeList(library)
+        XCTAssertEqual(queue.entries.map(\.id), (1...9).map(String.init))
+        XCTAssertEqual(queue.preview(current: "7").map(\.id), ["1", "2", "7"])
+        XCTAssertEqual(queue.preview(current: "10").map(\.id), ["1", "2", "3"])
+        XCTAssertEqual(queue.preview(current: nil).map(\.id), ["1", "2", "3"])
+        XCTAssertEqual(queue.matching("  东京   studio   7  ").map(\.id), ["7"])
+        XCTAssertTrue(queue.matching("上海").isEmpty)
+        XCTAssertEqual(queue.matching(" "), queue.entries)
+        XCTAssertEqual(library.queue[2], "3")
+    }
+
+    @MainActor func testEscClearsNodeFilterBeforeReturningToCommandResults() {
+        let menu = MenuPanel()
+        menu.begin("搜索")
+        menu.query = "代理"
+        menu.begin("网络代理")
+        menu.nodeQuery = "东京"
+        menu.handleEscapeKey()
+        XCTAssertTrue(menu.nodeQuery.isEmpty)
+        XCTAssertEqual(menu.editing, "网络代理")
+        menu.handleEscapeKey()
+        XCTAssertEqual(menu.editing, "搜索")
+        XCTAssertEqual(menu.query, "代理")
+        menu.begin("网络代理")
+        menu.nodeQuery = "未完成的过滤"
+        menu.close(restore: false)
+        XCTAssertTrue(menu.nodeQuery.isEmpty)
+    }
+
     @MainActor func testStatusItemKeepsTheTimerWidthAndExposesItsState() throws {
         _ = NSApplication.shared
         let item = NSStatusBar.system.statusItem(withLength: 0)

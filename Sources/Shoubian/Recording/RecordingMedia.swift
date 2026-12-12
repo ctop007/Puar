@@ -12,6 +12,28 @@ enum RecordingFeed: String, CaseIterable {
     var mediaType: AVMediaType { self == .video ? .video : .audio }
 }
 
+private struct RecordingPiece {
+    static let fileKeys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+    let feed: RecordingFeed
+    let offset: Int64
+    let url: URL
+
+    init?(_ url: URL) {
+        guard url.pathExtension == "mov" else { return nil }
+        let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, let feed = RecordingFeed(rawValue: String(parts[0])),
+              let offset = Int64(parts[1]), offset >= 0 else { return nil }
+        self.feed = feed
+        self.offset = offset
+        self.url = url
+    }
+
+    var hasContent: Bool {
+        guard let values = try? url.resourceValues(forKeys: Self.fileKeys) else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink != true && (values.fileSize ?? 0) > 0
+    }
+}
+
 struct RecordingProblem: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
@@ -46,12 +68,52 @@ struct RecordingDraft: Codable, Identifiable {
         (try? FileManager.default.contentsOfDirectory(atPath: directory(in: root).path)) == ["session.json"]
     }
 
+    /// 仅用于判断能否恢复。没有媒体时也不擅自清理目录中的其他文件。
+    func hasMedia(in root: URL) -> Bool {
+        let files = try? FileManager.default.contentsOfDirectory(at: directory(in: root),
+            includingPropertiesForKeys: Array(RecordingPiece.fileKeys))
+        return files?.contains { RecordingPiece($0)?.hasContent == true } == true
+    }
+
+    private static func readManifest(in folder: URL) throws -> Self {
+        let directory = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let url = folder.appendingPathComponent("session.json")
+        guard directory.isDirectory == true, directory.isSymbolicLink != true else {
+            throw RecordingProblem("录制文件夹已变化，请重新打开。")
+        }
+        let manifest = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard manifest.isRegularFile == true, manifest.isSymbolicLink != true else {
+            throw RecordingProblem("无法确认录制清单，请先检查原始片段。")
+        }
+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+
+    /// 导出成功、手动丢弃与空会话清理都只移除本次录制的片段和清单。
+    func removeRecordingFiles(in root: URL, manifestOnly: Bool = false) throws {
+        let folder = directory(in: root)
+        let manifest = try Self.readManifest(in: folder)
+        guard manifest.id == id, manifest.created == created else {
+            throw RecordingProblem("录制清单已变化，请重新打开。")
+        }
+        let manager = FileManager.default
+        if !manifestOnly {
+            let files = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(RecordingPiece.fileKeys))
+            for url in files where RecordingPiece(url) != nil {
+                let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                guard info.isRegularFile == true, info.isSymbolicLink != true else { continue }
+                try manager.removeItem(at: url)
+            }
+        }
+        try manager.removeItem(at: folder.appendingPathComponent("session.json"))
+        _ = rmdir(folder.path)
+    }
+
     static func recover(in root: URL) -> [Self] {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return dirs.compactMap { dir -> Self? in
-            guard let data = try? Data(contentsOf: dir.appendingPathComponent("session.json")),
-                  let draft = try? JSONDecoder().decode(Self.self, from: data),
-                  draft.id.uuidString == dir.lastPathComponent, !draft.isManifestOnly(in: root) else { return nil }
+            guard UUID(uuidString: dir.lastPathComponent) != nil,
+                  let draft = try? Self.readManifest(in: dir),
+                  draft.id.uuidString == dir.lastPathComponent, draft.hasMedia(in: root) else { return nil }
             return draft
         }.sorted { $0.created > $1.created }
     }
@@ -194,23 +256,12 @@ struct RecordingResult {
 }
 
 enum RecordingExport {
-    private struct Piece {
-        let feed: RecordingFeed
-        let offset: Int64
-        let url: URL
-    }
-
     /// 先在目标文件旁写入临时文件，待成片能打开且通过校验后再移至目标路径。
     /// 导出失败时保留用户原有的文件。
     static func save(_ draft: RecordingDraft, root: URL, to destination: URL, uniqueName: Bool = false) async throws -> RecordingResult {
         let fm = FileManager.default
         let files = try fm.contentsOfDirectory(at: draft.directory(in: root), includingPropertiesForKeys: nil)
-        let pieces = files.compactMap { url -> Piece? in
-            guard url.pathExtension == "mov" else { return nil }
-            let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-")
-            guard parts.count == 2, let feed = RecordingFeed(rawValue: String(parts[0])), let offset = Int64(parts[1]), offset >= 0 else { return nil }
-            return Piece(feed: feed, offset: offset, url: url)
-        }.sorted { $0.offset < $1.offset }
+        let pieces = files.compactMap(RecordingPiece.init).sorted { $0.offset < $1.offset }
         let composition = AVMutableComposition()
         var skipped = 0
         var recorded = Set<RecordingFeed>()
@@ -222,6 +273,7 @@ enum RecordingExport {
             guard !series.isEmpty, let output = composition.addMutableTrack(withMediaType: feed.mediaType, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
             var inserted = false
             for (index, piece) in series.enumerated() {
+                guard piece.hasContent else { skipped += 1; continue }
                 do {
                     let asset = AVURLAsset(url: piece.url)
                     guard let track = try await asset.loadTracks(withMediaType: feed.mediaType).first else { throw RecordingProblem("片段没有可读音轨或画面。") }

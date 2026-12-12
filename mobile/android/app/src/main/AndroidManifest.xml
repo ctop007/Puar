@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 无后置相机的平板也能通过附近设备或手动地址配对。 -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <!-- 后台保活前台服务、通知与防休眠锁权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -48,7 +51,7 @@
             </intent-filter>
         </activity>
 
-        <!-- 局域网快传前台保活服务，切后台时保持 Wi-Fi 与传输连接不中断 -->
+        <!-- 仅在收发文件期间运行。 -->
         <service
             android:name=".TransferForegroundService"
             android:enabled="true"

@@ -310,7 +310,7 @@ struct HandworkSidebarRowStyle: ButtonStyle {
                 .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
                 .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
                 .padding(.leading, 13).padding(.trailing, 9)
-                .frame(maxWidth: .infinity, minHeight: compact ? 25 : 31, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: compact ? 24 : 31, alignment: .leading)
                 .background {
                     if selected {
                         shape.fill(HandworkStyle.softAccent)

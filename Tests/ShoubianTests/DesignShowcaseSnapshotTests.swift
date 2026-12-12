@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Combine
+import FinderMenuKit
 import QuartzCore
 import SwiftUI
 import XCTest
@@ -9,14 +10,16 @@ import XCTest
 final class DesignShowcaseSnapshotTests: XCTestCase {
     private static let outputKey = "SHOUBIAN_DESIGN_AUDIT_DIR"
     private static let rendererKey = "SHOUBIAN_DESIGN_RENDER_ROOT"
-    private static let workspaceSize = CGSize(width: 980, height: 660)
-    private static let settingsSize = CGSize(width: 840, height: 620)
-    private static let proxyTabs = [("connect", "连接"), ("queue", "节点队列"), ("rules", "规则")]
+    private static let compactKey = "SHOUBIAN_DESIGN_COMPACT"
+    private static let compact = ProcessInfo.processInfo.environment[compactKey] == "1"
+    private static let workspaceSize = compact ? CGSize(width: 760, height: 500) : CGSize(width: 980, height: 660)
+    private static let settingsSize = compact ? CGSize(width: 610, height: 390) : CGSize(width: 840, height: 620)
+    private static let proxyTabs = [("connect", "连接"), ("queue", "节点队列"), ("rules", "规则"), ("logs", "日志")]
     private static let organizerTabs = [("todos", "待办"), ("history", "完成历史")]
     private static let settings = [
         ("general", "通用"), ("shortcuts", "快捷键"), ("modules", "模块"),
         ("permissions", "权限"), ("clipboard", "剪贴板"), ("translation", "翻译"),
-        ("routing", "智能路由"), ("ai", "AI 服务"),
+        ("routing", "智能路由"), ("ai", "AI 服务"), ("finder", "右键助手"),
         ("windows", "窗口管理"), ("data", "数据"), ("about", "关于")
     ]
 
@@ -61,6 +64,7 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
         settings["CFFIXED_USER_HOME"] = home.path
         settings[Self.rendererKey] = root.path
         settings[Self.outputKey] = staging.path
+        settings[Self.compactKey] = Self.compact ? "1" : "0"
         child.environment = settings
         try await Task.detached {
             try child.run()
@@ -74,10 +78,12 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
             + Self.proxyTabs.map { "workspace-proxy-" + $0.0 }
             + Self.organizerTabs.map { "workspace-organizer-" + $0.0 }
             + ["workspace-command-palette", "menu-tools", "menu-tasks", "menu-proxy", "settings-custom-accent"]
+            + ["workspace-snippets", "onboarding-permissions", "onboarding-ready", "menu-search"]
+            + ["workspace-transfer-queue", "workspace-clipboard-empty", "settings-shortcut-search", "settings-service-editor"]
             + Self.settings.map { "settings-" + $0.0 }
         let expected = Set(Theme.allCases.flatMap { theme in pages.map { "\($0)-\(theme.rawValue).png" } })
-        XCTAssertEqual(pages.count, 30)
-        XCTAssertEqual(expected.count, 60, "应导出 30 组浅色与深色截图")
+        XCTAssertEqual(Set(Self.settings.map(\.1)), Set(PreferencePage.allCases.map(\.rawValue)), "所有设置页面都需要明暗色快照")
+        XCTAssertEqual(expected.count, pages.count * Theme.allCases.count, "截图命名不能重复")
         let actual = try Set(files.contentsOfDirectory(atPath: staging.path))
         guard expected == actual else {
             throw AuditFailure("截图清单有差异：\(expected.symmetricDifference(actual).sorted().joined(separator: "、"))")
@@ -103,6 +109,9 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
         }
 
         _ = NSApplication.shared
+        let icon = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/AppIcon.icns")
+        NSApp.applicationIconImage = try XCTUnwrap(NSImage(contentsOf: icon))
         let suite = "Shoubian.DesignAudit." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.set(true, forKey: ClipPref.history)
@@ -159,6 +168,11 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
                 XCTAssertNil(app.existingRelay, "浏览工作台的其他页面时应保持代理未初始化。")
                 try seedProxy(app.workspaceRelay, now: now)
             }
+            if page == .transfer {
+                // 快照只展示固定的演示信息，避免把当前电脑名称和临时连接密码放进验收材料。
+                app.workspaceTransfer.deviceName = "工作室 Mac"
+                app.workspaceTransfer.passcode = "246810"
+            }
             XCTAssertTrue(app.navigate(to: page))
             if page == .organizer { XCTAssertTrue(desk.selectWorkspaceSection("笔记")) }
             try await captureWorkspace(String(describing: page)) { _ in
@@ -169,6 +183,32 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
                 }
             }
         }
+        WorkspaceDestination.snippets.open(in: app)
+        XCTAssertTrue(app.clip.showingSnippetLibrary)
+        try await captureWorkspace("snippets")
+        XCTAssertTrue(app.navigate(to: .transfer))
+        let transfer = app.workspaceTransfer
+        let first = TransferTrustedDevice(clientId: "one", name: "工作室手机", token: "fixture")
+        let second = TransferTrustedDevice(clientId: "two", name: "平板电脑", token: "fixture-two")
+        publish([first, second], to: transfer.$trustedDevices)
+        publish([
+            OutgoingTransferItem(fileName: "冬日装订课・封面打样与印厂交接清单.pdf", filePath: "/fixture/cover.pdf", size: 1950324),
+            OutgoingTransferItem(fileName: "材料明细.xlsx", filePath: "/fixture/list.xlsx", size: 45260),
+            OutgoingTransferItem(fileName: "线装本封面.png", filePath: "/fixture/cover.png", size: 987403,
+                                 recipientID: first.id, deliveredTo: first.name)
+        ], to: transfer.$outgoingTransfers)
+        try await captureWorkspace("transfer-queue")
+        publish([], to: transfer.$outgoingTransfers)
+        publish([], to: transfer.$trustedDevices)
+        WorkspaceDestination.clipboardHistory.open(in: app)
+        let clips = app.clip.history
+        try await captureWorkspace("clipboard-empty") { _ in
+            // 视图出现时会重新读库，等首次刷新完成再提供独立的空态数据。
+            self.publish([], to: app.clip.$history)
+            try await Task.sleep(for: .milliseconds(35))
+            XCTAssertTrue(app.clip.history.isEmpty)
+        }
+        publish(clips, to: app.clip.$history)
         XCTAssertTrue(app.navigate(to: .proxy))
         let relay = try XCTUnwrap(app.existingRelay)
         for (name, tab) in Self.proxyTabs {
@@ -228,14 +268,45 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
                               file: output.appendingPathComponent("menu-proxy-\(theme.rawValue).png"))
         }
         menu.escape()
+        menu.begin("搜索")
+        menu.query = "代理"
+        for theme in Theme.allCases {
+            try await capture(menuView, width: MenuPanel.preferredWidth, theme: theme, defaults: defaults,
+                              file: output.appendingPathComponent("menu-search-\(theme.rawValue).png"))
+            for ready in [false, true] {
+                let guide = PermissionOnboardingView(window: { nil }, read: {
+                    PermissionState(screen: ready, microphone: ready ? .authorized : .notDetermined, accessibility: ready)
+                }, defaults: defaults, onFinish: {})
+                let state = ready ? "ready" : "permissions"
+                let size = PermissionOnboardingView.preferredSize
+                try await capture(guide, width: size.width, height: size.height, theme: theme, defaults: defaults,
+                                  file: output.appendingPathComponent("onboarding-\(state)-\(theme.rawValue).png"))
+            }
+        }
+        menu.escape()
         publish(false, to: relay.$active)
         try await waitUntil("代理断开后仍有活跃标记。") { ProxyActivity(app) == nil }
+        let finderStore = FinderStore(directory: root)
+        try finderStore.save(FinderPreferences(applications: []))
+        let finderSource = FinderSettingsSource(store: { finderStore }, isEnabled: { true })
         for (name, title) in Self.settings {
             app.settingsPage = title
             for theme in Theme.allCases {
-                try await capture(SettingsView(app: app, keys: app.shortcuts), width: Self.settingsSize.width, height: Self.settingsSize.height,
+                try await capture(SettingsView(app: app, keys: app.shortcuts).environment(\.finderSettingsSource, finderSource),
+                                  width: Self.settingsSize.width, height: Self.settingsSize.height,
                                   theme: theme, defaults: defaults, file: output.appendingPathComponent("settings-\(name)-\(theme.rawValue).png"))
             }
+        }
+        app.settingsPage = PreferencePage.shortcuts.rawValue
+        for theme in Theme.allCases {
+            app.requestedShortcut = .window(.topLeft)
+            try await capture(SettingsView(app: app, keys: app.shortcuts), width: Self.settingsSize.width,
+                              height: Self.settingsSize.height, theme: theme, defaults: defaults,
+                              file: output.appendingPathComponent("settings-shortcut-search-\(theme.rawValue).png"))
+            let provider = AIProvider(name: "", format: .chat, baseURL: "", model: "")
+            let service = AIProviderEditor(provider: provider, preset: nil, startInCustomMode: true, store: AIServiceStore(defaults: defaults))
+            try await capture(service, width: 490, theme: theme, defaults: defaults,
+                              file: output.appendingPathComponent("settings-service-editor-\(theme.rawValue).png"))
         }
         app.settingsPage = "通用"
         for theme in Theme.allCases {
@@ -328,7 +399,7 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
         surface.displayIfNeeded()
         CATransaction.flush()
         XCTAssertFalse(window.isVisible)
-        XCTAssertEqual(surface.bounds.size, logicalSize)
+        XCTAssertEqual(surface.bounds.size, logicalSize, file.lastPathComponent)
         let rep = try XCTUnwrap(surface.bitmapImageRepForCachingDisplay(in: surface.bounds))
         let pixelsWide = Int(logicalSize.width * 2), pixelsHigh = Int(logicalSize.height * 2)
         let bitmap: NSBitmapImageRep
@@ -490,7 +561,6 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
 
     @MainActor
     private func seedProxy(_ relay: ProxyController, now: Date) throws {
-        relay.load()
         let samples = [("工作室专线", ["澄江 · 主线", "白鹭 · 备用"]), ("巡展协作", ["东岸 · 中转", "南山 · 备用"])]
         var library = RelayLibrary()
         for (index, sample) in samples.enumerated() {
@@ -507,9 +577,11 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
         library.rules = [try RelayRule(kind: .suffix, value: "studio.example", action: .direct)]
         library.presetActions["apple-update"] = .direct
         library.presetActions["github-copilot"] = .proxy
-        publish(library, to: relay.$library)
+        // 走与正常启动一致的加载路径，同时建立订阅和节点索引。
+        relay.load { library }
         XCTAssertEqual(relay.library.sources.count, 2)
         XCTAssertEqual(relay.library.queue, library.queue)
+        XCTAssertEqual(relay.nodesByID.count, 4)
         relay.page = "订阅"
     }
 

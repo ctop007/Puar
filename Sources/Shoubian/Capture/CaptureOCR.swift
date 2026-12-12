@@ -9,6 +9,24 @@ struct OCRBlock: Equatable {
 }
 
 enum CaptureOCR {
+    /// 纯色小选区不必等待系统首次准备识别模型。只比较完整的原始像素，不抽样或设置灰度阈值。
+    static func isSolidBitmap(_ image: CGImage) -> Bool {
+        let stride = image.bytesPerRow
+        guard image.bitsPerComponent == 8, image.bitsPerPixel == 32,
+              image.width > 0, image.height > 0, stride > 0, image.width <= stride / 4,
+              image.height <= (16 * 1024 * 1024) / stride,
+              let data = image.dataProvider?.data, CFDataGetLength(data) == stride * image.height,
+              let pixels = CFDataGetBytePtr(data) else { return false }
+        return withExtendedLifetime(data) {
+            let row = image.width * 4
+            if row > 4 && memcmp(pixels, pixels + 4, row - 4) != 0 { return false }
+            for index in 1..<image.height {
+                if memcmp(pixels, pixels + index * stride, row) != 0 { return false }
+            }
+            return true
+        }
+    }
+
     static func recognize(_ image: CGImage) async throws -> [OCRBlock] {
         paragraphs(try await lines(image))
     }
@@ -20,6 +38,8 @@ enum CaptureOCR {
         request.recognitionLanguages = ["en-US", "zh-Hans", "zh-Hant", "ja-JP"]
         request.automaticallyDetectsLanguage = true
         let work = Task.detached(priority: .userInitiated) { () throws -> [OCRBlock] in
+            try Task.checkCancellation()
+            if isSolidBitmap(image) { return [] }
             try Task.checkCancellation()
             try VNImageRequestHandler(cgImage: image).perform([request])
             try Task.checkCancellation()

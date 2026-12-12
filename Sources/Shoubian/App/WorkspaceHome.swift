@@ -4,17 +4,16 @@ struct WorkspaceHome: View {
     @ObservedObject var app: AppDelegate
     @ObservedObject var keys: Shortcuts
     let desk: OrganizerController
-    @Binding var todoDraft: String
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
-                    featuredTools(width: geometry.size.width)
+                    featuredTools(width: geometry.size.width, compact: geometry.size.height < 445)
                     HomeQuickTools(app: app, pins: app.capture.pins)
                     if app.enabled(.todo) {
-                        HomeOrganizerCards(desk: desk, app: app, sideBySide: geometry.size.width >= 630, draft: $todoDraft)
+                        HomeOrganizerCards(desk: desk, app: app, sideBySide: geometry.size.width >= 630)
                     }
                     if app.modules.allSatisfy(app.disabled.contains) {
                         HandworkEmptyState(symbol: "switch.2", title: "尚未启用工具", actionTitle: "选择模块") {
@@ -28,17 +27,17 @@ struct WorkspaceHome: View {
         }
     }
 
-    @ViewBuilder private func featuredTools(width: CGFloat) -> some View {
+    @ViewBuilder private func featuredTools(width: CGFloat, compact: Bool) -> some View {
         let shortcuts = [ToolAction.regionTranslation, .clipboard].filter(app.enabled)
         if app.enabled(.capture) {
             HStack(spacing: 12) {
-                captureCard
+                captureCard(compact: compact)
                 if !shortcuts.isEmpty {
                     VStack(spacing: 10) {
                         ForEach(shortcuts) { shortcut($0) }
                     }.frame(width: min(238, max(158, width * 0.31)))
                 }
-            }.frame(height: 170)
+            }.frame(height: compact ? 135 : 170)
         } else if !shortcuts.isEmpty {
             HStack(spacing: 12) {
                 ForEach(shortcuts) { shortcut($0) }
@@ -46,7 +45,7 @@ struct WorkspaceHome: View {
         }
     }
 
-    private var captureCard: some View {
+    private func captureCard(compact: Bool) -> some View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.card)
         let startCapture = { app.captureFromWorkspace(.capture) }
         let dark = scheme == .dark
@@ -54,8 +53,9 @@ struct WorkspaceHome: View {
         let end = dark ? Color(red: 0.10, green: 0.28, blue: 0.23) : Color(red: 0.81, green: 0.90, blue: 0.83)
         return HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("区域截图").font(.system(size: 25, weight: .semibold)).foregroundStyle(HandworkStyle.textPrimary)
+                let titleLayout = compact ? AnyLayout(HStackLayout(spacing: 9)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                titleLayout {
+                    Text("区域截图").font(.system(size: compact ? 22 : 25, weight: .semibold)).foregroundStyle(HandworkStyle.textPrimary)
                     if let chord = binding(.capture) { HandworkKeycap(text: chord) }
                 }
                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -67,7 +67,7 @@ struct WorkspaceHome: View {
                     .buttonStyle(HandworkPrimaryButtonStyle())
                     .accessibilityLabel("区域截图").accessibilityHint(binding(.capture) ?? "")
                     .accessibilityIdentifier("workspace.home.capture")
-                    Button { app.captureTextFromWorkspace() } label: {
+                    Button { app.captureFromWorkspace(.regionOCR) } label: {
                         Label("取字", systemImage: ToolAction.regionOCR.symbol)
                     }
                     .buttonStyle(HandworkSecondaryButtonStyle())
@@ -79,7 +79,7 @@ struct WorkspaceHome: View {
             .fixedSize(horizontal: true, vertical: false)
             CaptureLandscape(dark: dark, backing: end).allowsHitTesting(false)
         }
-        .padding(20)
+        .padding(compact ? 16 : 20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             shape.fill(LinearGradient(colors: [start, end], startPoint: .topLeading, endPoint: UnitPoint(x: 1, y: 0.7)))
@@ -241,8 +241,7 @@ private struct HomeOrganizerCards: View {
     @ObservedObject var desk: OrganizerController
     let app: AppDelegate
     let sideBySide: Bool
-    private let footerHeight: CGFloat = 32
-    @Binding var draft: String
+    private let inputHeight: CGFloat = 32
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var todoDrag = TodoDragReorderState()
     @State private var showPriorityColors = false
@@ -294,49 +293,43 @@ private struct HomeOrganizerCards: View {
         let maxVisibleRows = 10
         let orderedIDs = pending.map(\.id)
         let spaceName = "workspaceHomeTodoList"
-        let rowsContent = VStack(spacing: 3) {
-            ForEach(pending) { item in
-                HomeTodoRow(
-                    item: item,
-                    spaceName: spaceName,
-                    orderedIDs: orderedIDs,
-                    dragState: todoDrag,
-                    dueLabel: dueLabel,
-                    onComplete: { complete(item.id) },
-                    onOpen: { app.openOrganizer("待办", selection: item.id) },
-                    onSetPriority: { priority in
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                            _ = desk.setPriority(item, to: priority)
-                        }
-                    },
-                    onCustomizeColors: { showPriorityColors = true },
-                    onReorder: { sourceID, targetID in
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                            _ = desk.moveTodo(id: sourceID, to: targetID, in: pending)
-                        }
+        let rowsContent = ForEach(pending) { item in
+            HomeTodoRow(
+                item: item,
+                spaceName: spaceName,
+                orderedIDs: orderedIDs,
+                dragState: todoDrag,
+                dueLabel: dueLabel,
+                onComplete: { complete(item.id) },
+                onOpen: { app.openOrganizer("待办", selection: item.id) },
+                onSetPriority: { priority in
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                        _ = desk.setPriority(item, to: priority)
                     }
-                )
-                .transition(.opacity)
-            }
+                },
+                onCustomizeColors: { showPriorityColors = true },
+                onReorder: { sourceID, targetID in
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                        _ = desk.moveTodo(id: sourceID, to: targetID, in: pending)
+                    }
+                }
+            )
+            .transition(.opacity)
         }
-        .coordinateSpace(name: spaceName)
 
         return HandworkCard(padding: 14) {
             VStack(alignment: .leading, spacing: 0) {
                 header("待办", count: pending.count, showsColorButton: true).padding(.bottom, 7)
-                if pending.isEmpty {
-                    emptyRow("暂无待办", symbol: "checkmark.circle")
-                } else if pending.count > maxVisibleRows {
-                    ScrollView(.vertical) {
-                        rowsContent
-                            .padding(.vertical, 1)
+                HStack(spacing: 7) {
+                    Image(systemName: "plus.circle").foregroundStyle(HandworkStyle.inkAccent).accessibilityHidden(true)
+                    TextField("记一条待办", text: $desk.quickTodo).textFieldStyle(.plain).font(HandworkStyle.bodyFont)
+                        .foregroundStyle(HandworkStyle.textPrimary).accessibilityLabel("记一条待办").onSubmit(saveTodo)
+                        .accessibilityIdentifier("workspace.home.todoDraft")
+                    if desk.hasQuickTodo {
+                        Button("添加", action: saveTodo).buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.mini)
                     }
-                    .scrollIndicators(.automatic)
-                    .frame(height: CGFloat(maxVisibleRows) * 37)
-                } else {
-                    rowsContent
-                }
-                Spacer(minLength: 5)
+                }.padding(.horizontal, 3).frame(height: inputHeight)
+                HandworkDivider().padding(.bottom, 5)
                 if let id = desk.undoID, let finished = desk.items.first(where: { $0.id == id && $0.completed != nil }) {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(HandworkStyle.inkAccent)
@@ -349,16 +342,18 @@ private struct HomeOrganizerCards: View {
                     .background(HandworkStyle.softAccent, in: HandworkStyle.shape(HandworkStyle.Radius.button))
                     .padding(.bottom, 5).transition(.opacity)
                 }
-                HandworkDivider()
-                HStack(spacing: 7) {
-                    Image(systemName: "plus.circle").foregroundStyle(HandworkStyle.inkAccent).accessibilityHidden(true)
-                    TextField("记一条待办", text: $draft).textFieldStyle(.plain).font(HandworkStyle.bodyFont)
-                        .foregroundStyle(HandworkStyle.textPrimary).accessibilityLabel("记一条待办").onSubmit(saveTodo)
-                        .accessibilityIdentifier("workspace.home.todoDraft")
-                    if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button("添加", action: saveTodo).buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.mini)
+                if pending.isEmpty {
+                    emptyRow("暂无待办", symbol: "checkmark.circle")
+                } else if pending.count > maxVisibleRows {
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 3) { rowsContent }
+                            .coordinateSpace(name: spaceName).padding(.vertical, 1)
                     }
-                }.padding(.horizontal, 3).frame(height: footerHeight)
+                    .scrollIndicators(.automatic)
+                    .frame(height: CGFloat(maxVisibleRows) * 37)
+                } else {
+                    VStack(spacing: 3) { rowsContent }.coordinateSpace(name: spaceName)
+                }
             }.frame(maxWidth: .infinity, minHeight: 136, maxHeight: .infinity, alignment: .topLeading)
         }
         .onChange(of: orderedIDs) { _, ids in
@@ -376,9 +371,7 @@ private struct HomeOrganizerCards: View {
     }
 
     private func saveTodo() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        if desk.save(DeskItem(kind: .todo, title: text)) { draft = "" }
+        desk.addQuickTodo()
     }
 
     private var notesCard: some View {
@@ -389,6 +382,13 @@ private struct HomeOrganizerCards: View {
         return HandworkCard(padding: 14) {
             VStack(alignment: .leading, spacing: 0) {
                 header("笔记", count: notes.count).padding(.bottom, 7)
+                Button { app.openOrganizer("笔记", newNote: true) } label: {
+                    Label("写笔记", systemImage: "square.and.pencil")
+                        .font(HandworkStyle.bodyFont).foregroundStyle(HandworkStyle.inkAccent)
+                        .padding(.horizontal, 3).frame(maxWidth: .infinity, alignment: .leading).frame(height: inputHeight)
+                        .contentShape(Rectangle())
+                }.buttonStyle(HomeRowButtonStyle()).accessibilityLabel("写笔记")
+                HandworkDivider().padding(.bottom, 5)
                 if shown.isEmpty { emptyRow("暂无笔记", symbol: "note.text") }
                 ForEach(shown) { item in
                     Button { app.openOrganizer("笔记", selection: item.id) } label: {
@@ -415,14 +415,6 @@ private struct HomeOrganizerCards: View {
                                          item.updated.formatted(date: .abbreviated, time: .omitted)]
                         .filter { !$0.isEmpty }.joined(separator: "，"))
                 }
-                Spacer(minLength: 0)
-                HandworkDivider()
-                Button { app.openOrganizer("笔记", newNote: true) } label: {
-                    Label("写笔记", systemImage: "square.and.pencil")
-                        .font(HandworkStyle.bodyFont).foregroundStyle(HandworkStyle.inkAccent)
-                        .padding(.horizontal, 3).frame(maxWidth: .infinity, alignment: .leading).frame(height: footerHeight)
-                        .contentShape(Rectangle())
-                }.buttonStyle(HomeRowButtonStyle()).accessibilityLabel("写笔记")
             }.frame(maxWidth: .infinity, minHeight: 136, maxHeight: .infinity, alignment: .topLeading)
         }
     }
@@ -527,6 +519,7 @@ private struct HomeTodoRow: View {
             .gesture(reorderGesture)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onOpen() }
             .accessibilityLabel("查看" + item.title)
             .accessibilityIdentifier("workspace.home.todo." + item.id.uuidString)
             .accessibilityValue(([item.priority == .none ? nil : item.priority.title, item.scheduled.map(dueLabel)]

@@ -17,7 +17,8 @@ enum TransferWebApp {
     <html lang="zh-CN">
     <head>
       <meta charset="UTF-8">
-      <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+      <meta name="referrer" content="no-referrer">
       <meta name="apple-mobile-web-app-capable" content="yes">
       <meta name="apple-mobile-web-app-status-bar-style" content="default">
       <meta name="apple-mobile-web-app-title" content="Puar 快传">
@@ -130,12 +131,13 @@ enum TransferWebApp {
           border-radius: 999px;
           flex-shrink: 0;
         }
+        .status-pill.offline { color: var(--danger); background: var(--danger-soft); }
         .status-pill::before {
           content: "";
           width: 6px;
           height: 6px;
           border-radius: 50%;
-          background: var(--accent);
+          background: currentColor;
         }
         .topbar-sub {
           font-size: 12px;
@@ -146,7 +148,7 @@ enum TransferWebApp {
           text-overflow: ellipsis;
         }
         .icon-btn {
-          height: 34px;
+          min-height: 40px;
           padding: 0 10px;
           border-radius: 10px;
           border: 1px solid var(--stroke);
@@ -195,6 +197,7 @@ enum TransferWebApp {
           display: flex;
           align-items: center;
           justify-content: space-between;
+          flex-wrap: wrap;
           margin: 2px 2px 8px;
         }
         .section-title {
@@ -209,6 +212,7 @@ enum TransferWebApp {
           font-size: 13px;
           font-weight: 600;
           padding: 4px 6px;
+          min-height: 40px;
           cursor: pointer;
         }
         .pair-wrap {
@@ -228,6 +232,7 @@ enum TransferWebApp {
         .pair-title {
           text-align: center;
           font-size: 19px;
+          overflow-wrap: anywhere;
           font-weight: 700;
           margin: 0 0 6px;
         }
@@ -246,15 +251,15 @@ enum TransferWebApp {
           background: var(--bg);
           color: var(--text);
           padding: 0 14px;
-          font-size: 15px;
+          font-size: 16px;
           outline: none;
           margin-bottom: 12px;
         }
         .field:focus { border-color: var(--accent); }
         .field.code {
           text-align: center;
-          letter-spacing: 5px;
-          font-size: 20px;
+          letter-spacing: 2px;
+          font-size: 18px;
           font-weight: 700;
           font-variant-numeric: tabular-nums;
         }
@@ -291,7 +296,8 @@ enum TransferWebApp {
           border: 1px solid var(--stroke-strong);
         }
         .btn-sm {
-          height: 34px;
+          height: 40px;
+          flex-shrink: 0;
           padding: 0 12px;
           font-size: 13px;
           width: auto;
@@ -354,7 +360,36 @@ enum TransferWebApp {
           text-overflow: ellipsis;
         }
         .file-meta.ok { color: var(--accent); }
-        .file-meta.err { color: var(--danger); }
+        .file-meta.err { color: var(--danger); white-space: normal; overflow-wrap: anywhere; }
+        .row-actions {
+          display: flex;
+          align-items: center;
+          justify-content: flex-end;
+          gap: 8px;
+          margin-top: 6px;
+        }
+        .file-name, .file-meta { font-variant-numeric: tabular-nums; }
+        .file-name { cursor: default; }
+        .file-name:focus { white-space: normal; overflow-wrap: anywhere; }
+        .row-main { overflow: hidden; }
+        .row-top .text-btn, .row-top .btn { flex-shrink: 0; }
+        .row-top .text-btn { color: var(--text-sub); }
+        .outbox-card .item-row { border: 0; border-radius: 12px; }
+        .outbox-card .file-meta { white-space: normal; }
+        .btn:focus-visible, .icon-btn:focus-visible, .text-btn:focus-visible {
+          outline: 2px solid var(--accent); outline-offset: 2px;
+        }
+        @media (max-width: 380px) {
+          .topbar { gap: 6px; }
+          .topbar .brand-dot { display: none; }
+          .item-row, .outbox-card { padding: 10px; }
+          .row-top { gap: 7px; }
+          .btn-sm { padding: 0 9px; }
+          .file-badge { width: 30px; height: 30px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          * { transition: none !important; }
+        }
         .progress-track {
           height: 4px;
           border-radius: 999px;
@@ -462,6 +497,9 @@ enum TransferWebApp {
           border: 1px solid var(--stroke);
           border-radius: 20px;
           padding: 18px;
+          max-height: calc(100dvh - 32px - env(safe-area-inset-bottom));
+          margin-bottom: env(safe-area-inset-bottom);
+          overflow-y: auto;
           box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
         }
         .modal-title {
@@ -490,6 +528,7 @@ enum TransferWebApp {
           transition: opacity 0.2s ease, transform 0.2s ease;
           z-index: 60;
           max-width: calc(100vw - 32px);
+          overflow-wrap: anywhere;
           text-align: center;
         }
         .toast.show {
@@ -512,7 +551,7 @@ enum TransferWebApp {
               <div id="computerName" class="topbar-title">Puar 快传</div>
               <span id="onlineBadge" class="status-pill hidden">已连接</span>
             </div>
-            <div id="computerSub" class="topbar-sub">局域网网页快传 · 零安装直连</div>
+            <div id="computerSub" class="topbar-sub">正在连接…</div>
           </div>
           <button id="btnText" class="icon-btn hidden" type="button" title="发送文字到电脑剪贴板">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -529,9 +568,13 @@ enum TransferWebApp {
 
         <main class="main-content">
           <div id="wechatTip" class="banner hidden">
-            <span>微信内置浏览器可能限制大文件下载，建议点击右上角「在默认浏览器打开」获得最佳体验。</span>
+            <span>大文件下载受限时，请用系统浏览器打开。</span>
           </div>
-          <div id="errorBanner" class="banner error hidden"></div>
+          <div id="errorBanner" class="banner error hidden" role="alert"></div>
+          <div id="connectionBanner" class="banner error hidden" role="status">
+            <span>电脑连接已中断，正在重连…</span>
+            <button id="btnReconnect" type="button" class="text-btn">重试</button>
+          </div>
 
           <section id="pairView" class="pair-wrap hidden">
             <div class="card">
@@ -543,7 +586,7 @@ enum TransferWebApp {
               <h1 id="pairTitle" class="pair-title">连接 Mac 电脑</h1>
               <p id="pairDesc" class="pair-desc">正在检查局域网连接状态…</p>
               <input id="deviceNameInput" class="field" type="text" maxlength="40" placeholder="本机名称（如：我的 iPhone）">
-              <input id="passcodeInput" class="field code hidden" type="text" inputmode="numeric" maxlength="16" placeholder="输入电脑端连接密码" autocomplete="one-time-code">
+              <input id="passcodeInput" class="field code hidden" type="password" aria-label="连接密码" maxlength="16" placeholder="输入电脑端连接密码" autocomplete="one-time-code">
               <button id="btnPair" class="btn btn-primary" type="button">立即连接</button>
             </div>
           </section>
@@ -552,7 +595,8 @@ enum TransferWebApp {
             <div id="outboxSection" class="outbox-card hidden">
               <div class="section-head" style="margin-top:0;">
                 <span id="outboxTitle" class="section-title" style="color:var(--accent);">来自电脑的文件</span>
-                <button id="btnDownloadAll" class="text-btn" type="button">全部保存</button>
+                <button id="btnDownloadAll" class="text-btn" type="button">全部下载</button>
+                <button id="btnAckAll" class="text-btn hidden" type="button">全部已收到</button>
               </div>
               <div id="outboxList" class="outbox-list"></div>
             </div>
@@ -568,8 +612,8 @@ enum TransferWebApp {
                   <path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
                 </svg>
               </div>
-              <div class="empty-title">随时开始双向快传</div>
-              <div class="empty-sub">点击下方按钮发送相册原图、视频或任意文件到电脑；电脑右键「快传到手机」的文件也会自动出现在这里。</div>
+              <div class="empty-title">选择文件发到电脑</div>
+              <div class="empty-sub">电脑发来的文件也会显示在这里</div>
             </div>
 
             <div id="taskList" class="task-list"></div>
@@ -600,7 +644,7 @@ enum TransferWebApp {
         <div class="drop-box">松手立即发送到电脑</div>
       </div>
 
-      <div id="textModal" class="modal-mask">
+      <div id="textModal" class="modal-mask" role="dialog" aria-modal="true" aria-label="发送文字">
         <div class="modal-card">
           <h2 class="modal-title">发送文字到电脑剪贴板</h2>
           <textarea id="sharedTextInput" class="field" placeholder="粘贴网址、验证码或任意文字片段…"></textarea>
@@ -611,7 +655,7 @@ enum TransferWebApp {
         </div>
       </div>
 
-      <div id="renameModal" class="modal-mask">
+      <div id="renameModal" class="modal-mask" role="dialog" aria-modal="true" aria-label="修改本机显示名称">
         <div class="modal-card">
           <h2 class="modal-title">修改本机显示名称</h2>
           <input id="renameInput" class="field" type="text" maxlength="40" placeholder="例如：我的 iPhone">
@@ -623,7 +667,7 @@ enum TransferWebApp {
         </div>
       </div>
 
-      <div id="toast" class="toast"></div>
+      <div id="toast" class="toast" role="status"></div>
 
       <script>
         (() => {
@@ -631,6 +675,13 @@ enum TransferWebApp {
           const STORAGE_CLIENT_ID = "puar_web_client_id";
           const STORAGE_CLIENT_NAME = "puar_web_client_name";
           const STORAGE_TOKEN_PREFIX = "puar_web_token_";
+
+          // 隐私浏览器可能禁用存储，仍允许本次扫码和传输。
+          const storage = {
+            getItem(key) { try { return localStorage.getItem(key); } catch (_) { return null; } },
+            setItem(key, value) { try { localStorage.setItem(key, value); } catch (_) {} },
+            removeItem(key) { try { localStorage.removeItem(key); } catch (_) {} }
+          };
 
           const state = {
             deviceId: "",
@@ -644,8 +695,47 @@ enum TransferWebApp {
             outbox: [],
             uploading: false,
             pollTimer: null,
+            polling: null,
+            receiptVersion: 0,
+            session: 0,
+            offline: false,
+            activeRequest: null,
+            opening: new Map(),
+            confirming: new Set(),
             idSeed: 0
           };
+
+          function uploadID() {
+            const bytes = crypto.getRandomValues(new Uint8Array(16));
+            bytes[6] = (bytes[6] & 15) | 64;
+            bytes[8] = (bytes[8] & 63) | 128;
+            const hex = Array.from(bytes, n => n.toString(16).padStart(2, "0")).join("");
+            return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+          }
+
+          function verifyComputer(info) {
+            if (!info.deviceId || (state.deviceId && info.deviceId !== state.deviceId)) {
+              throw new Error("电脑地址已变化，请重新扫描原电脑的二维码");
+            }
+          }
+
+          function acceptPair(res) {
+            verifyComputer(res);
+            if (!res.token) throw new Error("连接信息不完整，请重新配对");
+            state.token = res.token;
+            state.deviceId = res.deviceId;
+            state.deviceName = res.deviceName || state.deviceName;
+            state.saveDirName = res.saveDirName || "下载";
+            updateClientName(res.clientName || state.clientName);
+            storage.setItem(tokenKey(state.deviceId), state.token);
+          }
+
+          function updateClientName(name) {
+            state.clientName = name;
+            $("deviceNameInput").value = name;
+            storage.setItem(STORAGE_CLIENT_NAME, name);
+            $("computerSub").textContent = "保存至电脑「" + state.saveDirName + "」 · 本机：" + name;
+          }
 
           function defaultDeviceName() {
             const ua = navigator.userAgent || "";
@@ -658,16 +748,16 @@ enum TransferWebApp {
           }
 
           function loadIdentity() {
-            let cid = localStorage.getItem(STORAGE_CLIENT_ID);
+            let cid = storage.getItem(STORAGE_CLIENT_ID);
             if (!cid) {
               cid = "web-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
-              localStorage.setItem(STORAGE_CLIENT_ID, cid);
+              storage.setItem(STORAGE_CLIENT_ID, cid);
             }
             state.clientId = cid;
-            let cname = localStorage.getItem(STORAGE_CLIENT_NAME);
+            let cname = storage.getItem(STORAGE_CLIENT_NAME);
             if (!cname) {
               cname = defaultDeviceName();
-              localStorage.setItem(STORAGE_CLIENT_NAME, cname);
+              storage.setItem(STORAGE_CLIENT_NAME, cname);
             }
             state.clientName = cname;
             $("deviceNameInput").value = cname;
@@ -720,18 +810,48 @@ enum TransferWebApp {
           }
 
           async function apiJson(path, options = {}) {
-            const resp = await fetch(path, options);
-            const data = await resp.json().catch(() => ({}));
-            if (!resp.ok || data.ok === false) {
-              const err = new Error(data.error || ("请求失败 (" + resp.status + ")"));
-              err.status = resp.status;
-              throw err;
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 6000);
+            try {
+              const resp = await fetch(path, { ...options, redirect: "error", signal: controller.signal });
+              const data = await resp.json().catch(() => ({}));
+              if (!resp.ok || data.ok !== true) {
+                const err = new Error(data.error || ("请求失败 (" + resp.status + ")"));
+                err.status = resp.status;
+                throw err;
+              }
+              return data;
+            } catch (e) {
+              if (e.status) throw e;
+              throw new Error("无法连接电脑，请检查 Wi-Fi 并重试");
+            } finally {
+              clearTimeout(timeout);
             }
-            return data;
+          }
+
+          function setOffline(offline) {
+            state.offline = offline;
+            $("onlineBadge").textContent = offline ? "重连中" : "已连接";
+            $("onlineBadge").classList.toggle("offline", offline);
+            $("connectionBanner").classList.toggle("hidden", !offline);
           }
 
           function enterPairView(reason) {
             stopPolling();
+            state.session += 1;
+            if (state.token) storage.removeItem(tokenKey(state.deviceId));
+            state.token = "";
+            state.activeRequest?.abort();
+            state.outbox = [];
+            state.opening.forEach((timer) => clearTimeout(timer));
+            state.opening.clear();
+            state.confirming.clear();
+            setOffline(false);
+            $("textModal").classList.remove("show");
+            $("renameModal").classList.remove("show");
+            $("passcodeInput").value = "";
+            $("computerSub").textContent = "等待配对";
+            renderOutbox();
             $("transferView").classList.add("hidden");
             $("bottomBar").classList.add("hidden");
             $("onlineBadge").classList.add("hidden");
@@ -740,13 +860,16 @@ enum TransferWebApp {
             $("pairView").classList.remove("hidden");
             $("pairTitle").textContent = "连接到「" + state.deviceName + "」";
             $("pairDesc").textContent = state.requiresPasscode
-              ? "输入电脑端 Puar「局域网快传」显示的连接密码，验证一次后自动记住本机。"
-              : "当前电脑已开启免密直连，点击下方按钮立即开始快传。";
+              ? "密码在电脑的「局域网快传」页面"
+              : "这台电脑允许免密连接";
             $("passcodeInput").classList.toggle("hidden", !state.requiresPasscode);
-            if (reason) showError(reason);
+            showError(reason || "");
           }
 
           function enterTransferView() {
+            state.session += 1;
+            $("passcodeInput").value = "";
+            setOffline(false);
             showError("");
             $("pairView").classList.add("hidden");
             $("transferView").classList.remove("hidden");
@@ -758,6 +881,7 @@ enum TransferWebApp {
             $("computerSub").textContent = "保存至电脑「" + state.saveDirName + "」 · 本机：" + state.clientName;
             renderTasks();
             startPolling();
+            processUploadQueue();
           }
 
           async function pairWithCode(qrCode) {
@@ -771,24 +895,18 @@ enum TransferWebApp {
                 clientName: state.clientName
               })
             });
-            state.token = res.token;
-            state.deviceId = res.deviceId || state.deviceId;
-            state.deviceName = res.deviceName || state.deviceName;
-            state.saveDirName = res.saveDirName || "下载";
-            localStorage.setItem(tokenKey(state.deviceId), state.token);
-            try {
-              window.history.replaceState({}, document.title, window.location.pathname);
-            } catch (_) {}
+            acceptPair(res);
             showToast("扫码配对成功");
             enterTransferView();
           }
 
           async function pairManually() {
             const btn = $("btnPair");
+            if (btn.disabled) return;
             const inputName = $("deviceNameInput").value.trim();
             if (inputName) {
               state.clientName = inputName.slice(0, 40);
-              localStorage.setItem(STORAGE_CLIENT_NAME, state.clientName);
+              storage.setItem(STORAGE_CLIENT_NAME, state.clientName);
             }
             const passcode = $("passcodeInput").value.trim();
             if (state.requiresPasscode && !passcode) {
@@ -800,6 +918,15 @@ enum TransferWebApp {
             btn.textContent = "正在连接…";
             showError("");
             try {
+              const info = await apiJson("/api/info");
+              verifyComputer(info);
+              state.deviceId = info.deviceId;
+              if ((info.requiresPasscode !== false) !== state.requiresPasscode) {
+                state.requiresPasscode = info.requiresPasscode !== false;
+                state.deviceName = info.deviceName || state.deviceName;
+                enterPairView("连接方式已变更，请确认后重试");
+                return;
+              }
               const res = await apiJson("/api/pair", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -810,15 +937,13 @@ enum TransferWebApp {
                   clientName: state.clientName
                 })
               });
-              state.token = res.token;
-              state.deviceId = res.deviceId || state.deviceId;
-              state.deviceName = res.deviceName || state.deviceName;
-              state.saveDirName = res.saveDirName || "下载";
-              localStorage.setItem(tokenKey(state.deviceId), state.token);
+              acceptPair(res);
               showToast("已连接 " + state.deviceName);
               enterTransferView();
             } catch (e) {
-              showError(e.message || "配对失败，请重试");
+              if (e.status === 401) state.requiresPasscode = true;
+              enterPairView(e.message || "配对失败，请重试");
+              if (state.requiresPasscode) $("passcodeInput").focus();
             } finally {
               btn.disabled = false;
               btn.textContent = "立即连接";
@@ -827,46 +952,52 @@ enum TransferWebApp {
 
           async function bootstrap() {
             loadIdentity();
+            const query = new URLSearchParams(window.location.search);
+            const qrCode = (query.get("code") || "").trim();
+            if (qrCode) state.deviceId = (query.get("id") || "").trim();
+            if (qrCode) {
+              try { window.history.replaceState({}, document.title, window.location.pathname); } catch (_) {}
+            }
             if (/MicroMessenger/i.test(navigator.userAgent || "")) {
               $("wechatTip").classList.remove("hidden");
             }
             try {
               const info = await apiJson("/api/info");
-              state.deviceId = info.deviceId || "";
+              verifyComputer(info);
+              state.deviceId = info.deviceId;
               state.deviceName = info.deviceName || "Mac 电脑";
               state.requiresPasscode = info.requiresPasscode !== false;
               $("computerName").textContent = state.deviceName;
             } catch (e) {
-              enterPairView("无法连接电脑快传服务，请确认与电脑在同一 Wi-Fi 下。");
+              enterPairView(e.message || "请确认与电脑在同一 Wi-Fi 下");
               return;
             }
 
-            const params = new URLSearchParams(window.location.search);
-            const qrCode = (params.get("code") || "").trim();
             if (qrCode) {
               try {
                 await pairWithCode(qrCode);
                 return;
               } catch (e) {
-                try { window.history.replaceState({}, document.title, window.location.pathname); } catch (_) {}
                 enterPairView(e.message || "二维码已失效，请输入连接密码或重新扫码");
                 return;
               }
             }
 
-            const savedToken = localStorage.getItem(tokenKey(state.deviceId));
+            const savedToken = storage.getItem(tokenKey(state.deviceId));
             if (savedToken) {
               try {
                 const ping = await apiJson("/api/ping", {
                   headers: { "Authorization": "Bearer " + savedToken }
                 });
+                verifyComputer(ping);
                 state.token = savedToken;
                 state.deviceName = ping.deviceName || state.deviceName;
                 state.saveDirName = ping.saveDirName || "下载";
+                if (ping.canRename && ping.clientName) updateClientName(ping.clientName);
                 enterTransferView();
                 return;
-              } catch (_) {
-                localStorage.removeItem(tokenKey(state.deviceId));
+              } catch (e) {
+                if (e.status === 401) storage.removeItem(tokenKey(state.deviceId));
               }
             }
 
@@ -878,11 +1009,15 @@ enum TransferWebApp {
           }
 
           function enqueueFiles(fileList) {
-            if (!fileList || !fileList.length) return;
+            if (!state.token || !fileList || !fileList.length) return;
             for (const file of Array.from(fileList)) {
               state.idSeed += 1;
               state.tasks.unshift({
                 id: "t_" + state.idSeed,
+                uploadId: uploadID(),
+                deviceId: state.deviceId,
+                attempts: 0,
+                cancelled: false,
                 file,
                 name: file.name || ("未命名_" + state.idSeed),
                 size: file.size || 0,
@@ -897,20 +1032,58 @@ enum TransferWebApp {
             processUploadQueue();
           }
 
-          function uploadSingleFile(task) {
+          async function uploadSingleFile(task) {
+            const session = state.session;
+            verifyComputer(task);
+            // 电脑可能已经保存文件，但在回执送达前断线。优先补查回执，兼容尚未提供此接口的旧版本。
+            if (task.attempts++ > 0) {
+              try {
+                const receipt = await apiJson("/api/upload/receipt", {
+                  headers: {
+                    "Authorization": "Bearer " + state.token,
+                    "X-Upload-ID": task.uploadId,
+                    "X-File-Name": encodeURIComponent(task.name),
+                    "X-File-Size": String(task.size)
+                  }
+                });
+                if (receipt.received && receipt.bytes === task.size) return receipt.savedName || task.name;
+              } catch (e) {
+                if (e.status !== 404) {
+                  if (state.session === session) {
+                    if (e.status === 401) enterPairView("配对已失效，请重新连接");
+                    else if (!e.status) setOffline(true);
+                  }
+                  throw e;
+                }
+              }
+            }
+            if (session !== state.session || task.cancelled) throw new Error("已取消");
+            if (state.offline) throw new Error("连接中断，请重试");
             return new Promise((resolve, reject) => {
               const xhr = new XMLHttpRequest();
+              state.activeRequest = xhr;
+              let timer, timedOut = false;
+              function resetTimeout() {
+                clearTimeout(timer);
+                timer = setTimeout(() => { timedOut = true; xhr.abort(); }, 60000);
+              }
+              xhr.onloadend = () => {
+                clearTimeout(timer);
+                if (state.activeRequest === xhr) state.activeRequest = null;
+              };
               const startedAt = Date.now();
               let lastPaint = 0;
 
               xhr.open("POST", "/api/upload", true);
               xhr.setRequestHeader("Authorization", "Bearer " + state.token);
               xhr.setRequestHeader("Content-Type", "application/octet-stream");
+              xhr.setRequestHeader("X-Upload-ID", task.uploadId);
               xhr.setRequestHeader("X-File-Name", encodeURIComponent(task.name));
               xhr.setRequestHeader("X-File-Size", String(task.size));
               xhr.setRequestHeader("X-Device-Name", encodeURIComponent(state.clientName));
 
               xhr.upload.onprogress = (ev) => {
+                resetTimeout();
                 if (!ev.lengthComputable) return;
                 task.sent = ev.loaded;
                 const now = Date.now();
@@ -925,20 +1098,28 @@ enum TransferWebApp {
               xhr.onload = () => {
                 let parsed = {};
                 try { parsed = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
-                if (xhr.status === 200 && parsed.ok) {
+                if (session !== state.session) { reject(new Error("已断开连接")); return; }
+                if (xhr.status === 200 && parsed.ok && (parsed.bytes == null || parsed.bytes === task.size)) {
                   resolve(parsed.savedName || task.name);
                 } else if (xhr.status === 401) {
-                  localStorage.removeItem(tokenKey(state.deviceId));
-                  enterPairView("电脑端已移除此设备信任，请重新验证");
+                  enterPairView("配对已失效，请重新连接");
                   reject(new Error("凭证已失效"));
                 } else {
                   reject(new Error(parsed.error || ("上传失败 (" + xhr.status + ")")));
                 }
               };
 
-              xhr.onerror = () => reject(new Error("网络连接中断，请检查局域网"));
-              xhr.onabort = () => reject(new Error("上传已取消"));
+              xhr.onerror = () => {
+                setOffline(true);
+                renderOutbox();
+                reject(new Error("连接中断，请重试"));
+              };
+              xhr.onabort = () => {
+                if (timedOut && state.session === session) { setOffline(true); renderOutbox(); }
+                reject(new Error(timedOut ? "传输超时，请重试" : "已取消"));
+              };
               xhr.send(task.file);
+              resetTimeout();
             });
           }
 
@@ -946,7 +1127,7 @@ enum TransferWebApp {
             if (state.uploading) return;
             state.uploading = true;
             try {
-              while (true) {
+              while (state.token && !state.offline) {
                 let next = null;
                 for (let i = state.tasks.length - 1; i >= 0; i -= 1) {
                   if (state.tasks[i].status === "queued") {
@@ -965,6 +1146,7 @@ enum TransferWebApp {
                   next.status = "done";
                   next.sent = next.size;
                   next.savedName = savedName;
+                  next.file = null;
                 } catch (e) {
                   next.status = "failed";
                   next.error = e.message || "发送失败";
@@ -986,34 +1168,55 @@ enum TransferWebApp {
             }
           }
 
+          function hasUnsentWork() {
+            return state.tasks.some(t => !t.cancelled && t.status !== "done") ||
+              $("btnSendText").disabled || !!$("sharedTextInput").value.trim();
+          }
+
+          function warnBeforeLeaving(event) {
+            if (!hasUnsentWork()) return;
+            event.preventDefault();
+            event.returnValue = true;
+          }
+
+          function updateLeaveWarning() {
+            if (hasUnsentWork()) window.addEventListener("beforeunload", warnBeforeLeaving);
+            else window.removeEventListener("beforeunload", warnBeforeLeaving);
+          }
+
           function renderTasks() {
+            updateLeaveWarning();
             const hasTasks = state.tasks.length > 0;
             const hasOutbox = state.outbox.length > 0;
             $("emptyState").classList.toggle("hidden", hasTasks || hasOutbox);
             $("queueHeader").classList.toggle("hidden", !hasTasks);
             const hasDone = state.tasks.some((t) => t.status === "done");
             $("btnClearDone").classList.toggle("hidden", !hasDone);
-            $("queueTitle").textContent = "发送到电脑 (" + state.tasks.length + ")";
+            const completed = state.tasks.filter((t) => t.status === "done").length;
+            $("queueTitle").textContent = "已发送 " + completed + " / " + state.tasks.length;
 
             const list = $("taskList");
-            list.innerHTML = state.tasks.map((task) => {
+            const order = { uploading: 0, queued: 1, failed: 2, done: 3 };
+            const sorted = state.tasks.slice().sort((a, b) => order[a.status] - order[b.status]);
+            list.innerHTML = sorted.map((task) => {
               const pct = task.status === "done" ? 100 : (task.size > 0 ? Math.min(100, Math.round((task.sent / task.size) * 100)) : 0);
               let metaText = "";
               let metaClass = "file-meta";
-              let rightHtml = "";
+              let rightHtml = '<button class="text-btn" data-cancel="' + task.id + '" type="button">取消</button>';
               if (task.status === "queued") {
                 metaText = "等待发送 · " + formatBytes(task.size);
               } else if (task.status === "uploading") {
                 metaText = "发送中 · " + formatBytes(task.sent) + " / " + formatBytes(task.size) + " · " + formatSpeed(task.speed);
                 metaClass = "file-meta ok";
               } else if (task.status === "done") {
-                metaText = "已保存到电脑 · " + formatBytes(task.size);
+                metaText = (task.savedName !== task.name ? "已另存为 " + task.savedName : "已保存到电脑") + " · " + formatBytes(task.size);
                 metaClass = "file-meta ok";
                 rightHtml = '<span style="color:var(--accent);font-weight:700;font-size:15px;">✓</span>';
               } else {
                 metaText = task.error || "发送失败";
                 metaClass = "file-meta err";
-                rightHtml = '<button class="btn btn-outline btn-sm" data-retry="' + task.id + '" type="button">重试</button>';
+                rightHtml = '<button class="text-btn" data-cancel="' + task.id + '" type="button">移除</button>' +
+                  '<button class="btn btn-outline btn-sm" data-retry="' + task.id + '" type="button">重试</button>';
               }
               const progressHtml = (task.status === "uploading" || task.status === "queued")
                 ? '<div class="progress-track"><div id="bar_' + task.id + '" class="progress-fill" style="width:' + pct + '%;"></div></div>'
@@ -1027,7 +1230,7 @@ enum TransferWebApp {
                       '</svg>' +
                     '</div>' +
                     '<div class="row-main">' +
-                      '<div class="file-name">' + escapeHtml(task.name) + '</div>' +
+                      '<div class="file-name" tabindex="0">' + escapeHtml(task.name) + '</div>' +
                       '<div id="meta_' + task.id + '" class="' + metaClass + '">' + escapeHtml(metaText) + '</div>' +
                     '</div>' +
                     rightHtml +
@@ -1038,77 +1241,160 @@ enum TransferWebApp {
             }).join("");
           }
 
-          function renderOutbox() {
-            const hasOutbox = state.outbox.length > 0;
-            $("outboxSection").classList.toggle("hidden", !hasOutbox);
-            $("emptyState").classList.toggle("hidden", hasOutbox || state.tasks.length > 0);
-            if (!hasOutbox) return;
-
-            $("outboxTitle").textContent = "来自电脑的文件 (" + state.outbox.length + ")";
-            $("outboxList").innerHTML = state.outbox.map((item) => (
-              '<div class="item-row">' +
-                '<div class="row-top">' +
-                  '<div class="file-badge" aria-hidden="true">' +
-                    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
-                      '<path d="M12 4v12m0 0-4-4m4 4 4-4"/><path d="M4 20h16"/>' +
-                    '</svg>' +
-                  '</div>' +
-                  '<div class="row-main">' +
-                    '<div class="file-name">' + escapeHtml(item.fileName) + '</div>' +
-                    '<div class="file-meta">等待保存 · ' + escapeHtml(formatBytes(item.size)) + '</div>' +
-                  '</div>' +
-                  '<button class="btn btn-primary btn-sm" data-download="' + escapeHtml(item.id) + '" type="button">下载保存</button>' +
-                '</div>' +
-              '</div>'
-            )).join("");
+          function readyForDownload(item) {
+            return item.status !== "sending" && item.status !== "awaitingReceipt" && !state.opening.has(item.id);
           }
 
-          async function downloadOutboxItem(itemId) {
+          function readyForReceipt(item) {
+            return item.status === "awaitingReceipt" && !state.opening.has(item.id) && !state.confirming.has(item.id);
+          }
+
+          function renderOutbox() {
+            const items = state.outbox;
+            $("outboxSection").classList.toggle("hidden", !items.length);
+            $("emptyState").classList.toggle("hidden", items.length > 0 || state.tasks.length > 0);
+            $("outboxTitle").textContent = "来自电脑 (" + items.length + ")";
+            $("btnDownloadAll").classList.toggle("hidden", items.filter(readyForDownload).length < 2);
+            $("btnAckAll").classList.toggle("hidden", items.filter(readyForReceipt).length < 2);
+            $("btnDownloadAll").disabled = $("btnAckAll").disabled = state.offline;
+            $("outboxList").innerHTML = items.map((item) => {
+              const id = escapeHtml(item.id);
+              const sending = item.status === "sending";
+              const opening = state.opening.has(item.id);
+              const waiting = item.status === "awaitingReceipt" && !opening;
+              const disabled = state.offline || state.confirming.has(item.id) ? " disabled" : "";
+              const ratio = item.size > 0 ? Math.min(100, Math.round(100 * item.sentBytes / item.size)) : 0;
+              const metaText = sending ? "下载中 · " + formatBytes(item.sentBytes) + " / " + formatBytes(item.size)
+                : (opening ? "正在打开下载 · " : waiting ? "请检查是否已保存 · " : "") + formatBytes(item.size);
+              let actions = "";
+              if (waiting) {
+                actions = '<div class="row-actions">' +
+                  '<button class="text-btn" data-download="' + id + '" type="button"' + disabled + '>重新下载</button>' +
+                  '<button class="btn btn-primary btn-sm" data-ack="' + id + '" type="button"' + disabled + '>' +
+                  (state.confirming.has(item.id) ? "确认中…" : "已收到") + '</button></div>';
+              } else if (sending || opening) {
+                actions = '<div class="progress-track"><div class="progress-fill" style="width:' + ratio + '%;"></div></div>';
+              }
+              return (
+                '<div class="item-row">' +
+                  '<div class="row-top">' +
+                    '<div class="file-badge" aria-hidden="true">' +
+                      '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+                        '<path d="M12 4v12m0 0-4-4m4 4 4-4"/><path d="M4 20h16"/>' +
+                      '</svg>' +
+                    '</div>' +
+                    '<div class="row-main">' +
+                      '<div class="file-name" tabindex="0">' + escapeHtml(item.fileName) + '</div>' +
+                      '<div class="file-meta">' + escapeHtml(metaText) + '</div>' +
+                    '</div>' +
+                    (readyForDownload(item) ? '<button class="btn btn-primary btn-sm" data-download="' + id + '" type="button"' + disabled + '>下载保存</button>' : '') +
+                  '</div>' +
+                  actions +
+                '</div>'
+              );
+            }).join("");
+          }
+
+          // 浏览器不能可靠通知网页文件是否保存成功。继续由系统流式下载，只在用户确认后签收。
+          function downloadOutboxItem(itemId) {
             const item = state.outbox.find((x) => x.id === itemId);
-            if (!item) return;
-            const url = "/api/outbox/download?id=" + encodeURIComponent(item.id) + "&token=" + encodeURIComponent(state.token);
+            if (!state.token || state.offline || !item || item.status === "sending" ||
+                state.opening.has(itemId) || state.confirming.has(itemId)) return;
+            const timer = setTimeout(() => {
+              if (state.opening.get(itemId) !== timer) return;
+              state.opening.delete(itemId);
+              renderOutbox();
+            }, 3500);
+            state.opening.set(itemId, timer);
+            renderOutbox();
             const anchor = document.createElement("a");
-            anchor.href = url;
+            anchor.href = "/api/outbox/download?id=" + encodeURIComponent(item.id) + "&token=" + encodeURIComponent(state.token);
             anchor.download = item.fileName;
             document.body.appendChild(anchor);
             anchor.click();
             anchor.remove();
-            showToast("正在下载「" + item.fileName + "」");
-            setTimeout(async () => {
-              try {
-                await apiJson("/api/outbox/ack", {
-                  method: "POST",
-                  headers: {
-                    "Authorization": "Bearer " + state.token,
-                    "Content-Type": "application/json"
-                  },
-                  body: JSON.stringify({ id: item.id })
-                });
-                state.outbox = state.outbox.filter((x) => x.id !== item.id);
+          }
+
+          async function acknowledge(itemId) {
+            const item = state.outbox.find((x) => x.id === itemId);
+            if (!state.token || state.offline || !item || !readyForReceipt(item)) return;
+            const session = state.session;
+            state.confirming.add(itemId);
+            renderOutbox();
+            try {
+              await apiJson("/api/outbox/ack", {
+                method: "POST",
+                headers: {
+                  "Authorization": "Bearer " + state.token,
+                  "Content-Type": "application/json"
+                },
+                body: JSON.stringify({ id: itemId })
+              });
+              if (state.session !== session) return;
+              state.receiptVersion++;
+              state.outbox = state.outbox.filter((x) => x.id !== itemId);
+            } catch (e) {
+              if (state.session !== session) return;
+              if (e.status === 401) enterPairView("配对已失效，请重新连接");
+              else showToast("确认失败，请重试");
+            } finally {
+              if (state.session === session) {
+                state.confirming.delete(itemId);
                 renderOutbox();
-              } catch (_) {}
-            }, 900);
+              }
+            }
           }
 
           async function pollOutboxOnce() {
-            if (!state.token) return;
+            const session = state.session;
+            if (!state.token || state.polling === session) return;
+            state.polling = session;
+            const version = state.receiptVersion;
             try {
+              if (state.offline) {
+                const info = await apiJson("/api/info");
+                if (session !== state.session) return;
+                if (info.deviceId !== state.deviceId) {
+                  enterPairView("电脑地址已变化，请重新扫描原电脑的二维码");
+                  return;
+                }
+              }
               const res = await apiJson("/api/outbox", {
                 headers: { "Authorization": "Bearer " + state.token }
               });
+              if (session !== state.session || state.receiptVersion !== version) return;
+              if (res.deviceId && res.deviceId !== state.deviceId) {
+                enterPairView("电脑地址已变化，请重新扫描原电脑的二维码");
+                return;
+              }
               const items = Array.isArray(res.items) ? res.items : [];
-              const prevKey = state.outbox.map((i) => i.id).join(",");
-              const nextKey = items.map((i) => i.id).join(",");
-              if (prevKey !== nextKey) {
-                state.outbox = items;
-                renderOutbox();
-                if (items.length > 0) showToast("收到电脑发来的 " + items.length + " 个文件");
+              const previous = new Map(state.outbox.map((i) => [i.id, i]));
+              let added = 0;
+              let changed = state.offline || state.outbox.length !== items.length;
+              for (const item of items) {
+                const old = previous.get(item.id);
+                if (!old) added++;
+                if (!old || item.status !== old.status || item.sentBytes !== old.sentBytes) {
+                  changed = true;
+                  clearTimeout(state.opening.get(item.id));
+                  state.opening.delete(item.id);
+                }
               }
+              setOffline(false);
+              state.outbox = items;
+              if (changed) renderOutbox();
+              if (added) showToast("电脑发来 " + added + " 个文件");
+              processUploadQueue();
             } catch (e) {
+              if (session !== state.session) return;
               if (e.status === 401) {
-                localStorage.removeItem(tokenKey(state.deviceId));
                 enterPairView("电脑端已移除此设备信任，请重新连接");
+              } else if (!state.offline) {
+                setOffline(true);
+                renderOutbox();
               }
+            } finally {
+              if (state.polling === session) state.polling = null;
             }
           }
 
@@ -1132,7 +1418,16 @@ enum TransferWebApp {
               return;
             }
             const btn = $("btnSendText");
+            if (btn.disabled || !state.token) return;
+            const body = JSON.stringify({ text });
+            if (new TextEncoder().encode(body).byteLength > 64 * 1024) {
+              showToast("文字过长，请分段发送");
+              return;
+            }
+            const session = state.session;
             btn.disabled = true;
+            btn.textContent = "发送中…";
+            updateLeaveWarning();
             try {
               await apiJson("/api/text", {
                 method: "POST",
@@ -1140,25 +1435,62 @@ enum TransferWebApp {
                   "Authorization": "Bearer " + state.token,
                   "Content-Type": "application/json"
                 },
-                body: JSON.stringify({
-                  text,
-                  clientName: state.clientName
-                })
+                body
               });
-              $("sharedTextInput").value = "";
-              $("textModal").classList.remove("show");
+              if (state.session !== session) return;
+              if ($("sharedTextInput").value === text) {
+                $("sharedTextInput").value = "";
+                closeDialog("textModal", "btnText");
+              }
               showToast("已发送到电脑剪贴板");
             } catch (e) {
-              showToast(e.message || "发送失败");
+              if (state.session !== session) return;
+              if (e.status === 401) enterPairView("配对已失效，请重新连接");
+              else showToast(e.message || "发送失败");
             } finally {
               btn.disabled = false;
+              btn.textContent = "发送并复制";
+              updateLeaveWarning();
             }
+          }
+
+          function closeDialog(id, trigger) {
+            if (!$(id).classList.contains("show")) return;
+            if (id === "renameModal" && $("btnSaveRename").disabled) return;
+            $(id).classList.remove("show");
+            $(trigger).focus();
           }
 
           // 绑定所有交互事件。
           $("btnPair").addEventListener("click", pairManually);
+          $("btnReconnect").addEventListener("click", pollOutboxOnce);
+          window.addEventListener("online", pollOutboxOnce);
+          window.addEventListener("offline", () => {
+            if (state.token) {
+              setOffline(true);
+              renderOutbox();
+            }
+          });
+          document.addEventListener("visibilitychange", () => {
+            if (!document.hidden) pollOutboxOnce();
+          });
+          document.addEventListener("keydown", (e) => {
+            if (e.isComposing || e.key !== "Escape") return;
+            closeDialog("textModal", "btnText");
+            closeDialog("renameModal", "btnRename");
+          });
+          $("sharedTextInput").addEventListener("input", updateLeaveWarning);
+          $("sharedTextInput").addEventListener("keydown", (e) => {
+            if (!e.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              e.preventDefault();
+              sendSharedText();
+            }
+          });
+          $("renameInput").addEventListener("keydown", (e) => {
+            if (!e.isComposing && e.key === "Enter") $("btnSaveRename").click();
+          });
           $("passcodeInput").addEventListener("keydown", (e) => {
-            if (e.key === "Enter") pairManually();
+            if (!e.isComposing && e.key === "Enter") pairManually();
           });
           $("btnPickMedia").addEventListener("click", () => $("inputMedia").click());
           $("btnPickFiles").addEventListener("click", () => $("inputFiles").click());
@@ -1175,10 +1507,22 @@ enum TransferWebApp {
             renderTasks();
           });
           $("taskList").addEventListener("click", (e) => {
+            const cancelId = e.target.closest("[data-cancel]")?.dataset.cancel;
+            if (cancelId) {
+              const current = state.tasks.find((t) => t.id === cancelId);
+              if (current?.status === "uploading") {
+                current.cancelled = true;
+                state.activeRequest?.abort();
+              }
+              else state.tasks = state.tasks.filter((t) => t.id !== cancelId);
+              renderTasks();
+              return;
+            }
             const retryId = e.target.closest("[data-retry]")?.getAttribute("data-retry");
             if (!retryId) return;
             const target = state.tasks.find((t) => t.id === retryId);
-            if (!target) return;
+            if (!target || target.status !== "failed") return;
+            target.cancelled = false;
             target.status = "queued";
             target.sent = 0;
             target.error = "";
@@ -1188,12 +1532,19 @@ enum TransferWebApp {
           $("outboxList").addEventListener("click", (e) => {
             const itemId = e.target.closest("[data-download]")?.getAttribute("data-download");
             if (itemId) downloadOutboxItem(itemId);
+            const receiptId = e.target.closest("[data-ack]")?.dataset.ack;
+            if (receiptId) acknowledge(receiptId);
           });
-          $("btnDownloadAll").addEventListener("click", async () => {
-            const snapshot = state.outbox.slice();
-            for (const item of snapshot) {
-              await downloadOutboxItem(item.id);
-              await new Promise((r) => setTimeout(r, 350));
+          $("btnDownloadAll").addEventListener("click", () => {
+            state.outbox.filter(readyForDownload).forEach((item) => downloadOutboxItem(item.id));
+          });
+          $("btnAckAll").addEventListener("click", async () => {
+            const session = state.session;
+            const items = state.outbox.filter(readyForReceipt);
+            if (!window.confirm("已保存这 " + items.length + " 个文件？确认后将从列表移除。")) return;
+            for (const item of items) {
+              if (state.session !== session || state.offline) break;
+              await acknowledge(item.id);
             }
           });
 
@@ -1201,7 +1552,7 @@ enum TransferWebApp {
             $("textModal").classList.add("show");
             setTimeout(() => $("sharedTextInput").focus(), 60);
           });
-          $("btnCancelText").addEventListener("click", () => $("textModal").classList.remove("show"));
+          $("btnCancelText").addEventListener("click", () => closeDialog("textModal", "btnText"));
           $("btnSendText").addEventListener("click", sendSharedText);
 
           $("btnRename").addEventListener("click", () => {
@@ -1209,21 +1560,51 @@ enum TransferWebApp {
             $("renameModal").classList.add("show");
             setTimeout(() => $("renameInput").focus(), 60);
           });
-          $("btnCancelRename").addEventListener("click", () => $("renameModal").classList.remove("show"));
-          $("btnSaveRename").addEventListener("click", () => {
+          $("btnCancelRename").addEventListener("click", () => closeDialog("renameModal", "btnRename"));
+          $("btnSaveRename").addEventListener("click", async () => {
+            const button = $("btnSaveRename");
+            if (button.disabled || !state.token) return;
             const next = $("renameInput").value.trim().slice(0, 40);
-            if (!next) return;
-            state.clientName = next;
-            localStorage.setItem(STORAGE_CLIENT_NAME, next);
-            $("computerSub").textContent = "保存至电脑「" + state.saveDirName + "」 · 本机：" + state.clientName;
-            $("renameModal").classList.remove("show");
-            showToast("本机名称已更新");
+            if (!next) {
+              showToast("请输入本机名称");
+              $("renameInput").focus();
+              return;
+            }
+            if (next === state.clientName) return closeDialog("renameModal", "btnRename");
+            const session = state.session;
+            button.disabled = $("btnCancelRename").disabled = $("btnDisconnect").disabled = $("renameInput").disabled = true;
+            button.textContent = "保存中";
+            let saved = false;
+            try {
+              const res = await apiJson("/api/device/name", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "Authorization": "Bearer " + state.token },
+                body: JSON.stringify({ deviceId: state.deviceId, clientName: next })
+              });
+              if (state.session !== session) return;
+              verifyComputer(res);
+              if (!res.clientName) throw new Error("电脑未确认名称，请重试");
+              updateClientName(res.clientName);
+              saved = true;
+              showToast("本机名称已更新");
+            } catch (e) {
+              if (state.session !== session) return;
+              if (e.status === 401) enterPairView("配对已失效，请重新连接");
+              else if (e.status === 404) showToast("请更新电脑端，或在重新配对时修改名称");
+              else showToast(e.message || "未能保存名称，请重试");
+            } finally {
+              button.disabled = $("btnCancelRename").disabled = $("btnDisconnect").disabled = $("renameInput").disabled = false;
+              button.textContent = "保存";
+              if (saved) closeDialog("renameModal", "btnRename");
+            }
           });
           $("btnDisconnect").addEventListener("click", () => {
-            localStorage.removeItem(tokenKey(state.deviceId));
-            state.token = "";
-            $("renameModal").classList.remove("show");
+            if (hasUnsentWork() &&
+                !window.confirm("断开后将清空未完成的发送和文字草稿，仍要断开吗？")) return;
+            state.tasks = [];
+            $("sharedTextInput").value = "";
             enterPairView();
+            renderTasks();
           });
 
           // 支持平板或电脑浏览器拖拽文件上传。

@@ -51,7 +51,6 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     private unowned let owner: ClipboardController
     private let search = NSSearchField()
     private let tabs = NSSegmentedControl()
-    private let groupButton = NSButton()
     private var groupID: UUID?
     private let toolbarLeading = NSView()
     private let toolbarTrailing = NSView()
@@ -63,17 +62,31 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     private var isShelf: Bool { owner.presentation == .shelf }
     private var resultsView: NSView { isShelf ? shelfHost : table }
     private let rowsScroll = NSScrollView()
-    private let body = NSView()
+    private let body = NSStackView()
+    private let contentArea = NSView()
+    private let snippetTopBar = NSView()
+    private let snippetTopScroll = NSScrollView()
+    private let snippetTopStack = NSStackView()
+    private let snippetTopDivider = NSBox()
+    private let snippetSideRail = NSView()
+    private let snippetSideScroll = NSScrollView()
+    private let snippetSideStack = NSStackView()
+    private let snippetSideDivider = NSBox()
+    private var snippetFilterSignature = ""
+    private weak var filterToReveal: NSButton?
     private var previewPanel: ClipPreviewPanel?
     var ownsKeyWindow: Bool { window.isKeyWindow || previewPanel?.isKeyWindow == true }
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let emptyButton = ClipPillButton()
     private let empty = NSStackView()
+    private let historyOffBanner = NSView()
+    private let historyOffDivider = NSBox()
     private let hint = NSTextField(labelWithString: "")
     private let actionHint = ClipPillButton()
     private let more = NSButton()
     private var items: [ClipItem] = []
     private var selection: [Int: UUID] = [:]
+    private var followsNewest = true
     private var queries = ["", ""]
     private var tab = 0
     private var ignoreSelection = false
@@ -169,15 +182,6 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         tabs.target = self
         tabs.action = #selector(changeTab)
         tabs.setAccessibilityLabel("记录范围")
-        groupButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-        groupButton.imagePosition = .imageLeading
-        groupButton.font = .systemFont(ofSize: 12)
-        groupButton.isBordered = false
-        groupButton.cell?.lineBreakMode = .byTruncatingTail
-        groupButton.target = self
-        groupButton.action = #selector(chooseGroup)
-        groupButton.widthAnchor.constraint(lessThanOrEqualToConstant: 96).isActive = true
-        groupButton.isHidden = true
         count.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
         count.textColor = ClipPalette.secondary
         search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -188,18 +192,29 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         ideal.priority = .defaultLow
         ideal.isActive = true
         tabs.heightAnchor.constraint(equalToConstant: 27).isActive = true
-        addRow([toolbarLeading, tabs, groupButton, toolbarGap, searchWell, toolbarTrailing, more], height: 46, in: stack)
+        addRow([toolbarLeading, tabs, toolbarGap, searchWell, toolbarTrailing, more], height: 46, in: stack)
         toolbarLeading.widthAnchor.constraint(equalTo: toolbarTrailing.widthAnchor).isActive = true
         toolbarLeading.isHidden = true
         toolbarTrailing.isHidden = true
         divider(in: stack)
+        configureHistoryOffBanner(in: stack)
+        configureSnippetTopBar(in: stack)
 
+        body.orientation = .horizontal
+        body.alignment = .top
+        body.distribution = .fill
+        body.spacing = 0
         stack.addArrangedSubview(body)
         body.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        configureSnippetSideRail(in: body)
+        body.addArrangedSubview(contentArea)
+        contentArea.heightAnchor.constraint(equalTo: body.heightAnchor).isActive = true
+
         rowsScroll.hasVerticalScroller = true
         rowsScroll.autohidesScrollers = true
         rowsScroll.drawsBackground = false
-        fill(rowsScroll, in: body)
+        HandworkSlimScrollInstaller.apply(to: rowsScroll)
+        fill(rowsScroll, in: contentArea)
         let column = NSTableColumn(identifier: .init("record"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
@@ -218,7 +233,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         table.action = #selector(clickRow)
         table.setAccessibilityLabel("剪贴记录")
         rowsScroll.documentView = table
-        fill(shelfHost, in: body)
+        fill(shelfHost, in: contentArea)
         shelfHost.sizingOptions = []
         shelf.select = { [weak self] item in self?.selectCard(item) }
         shelf.accept = { [weak self] item in self?.owner.accept(item) }
@@ -248,10 +263,10 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         emptyButton.target = self
         emptyButton.action = #selector(emptyAction)
         empty.translatesAutoresizingMaskIntoConstraints = false
-        body.addSubview(empty)
-        NSLayoutConstraint.activate([empty.centerXAnchor.constraint(equalTo: body.centerXAnchor),
-                                     empty.centerYAnchor.constraint(equalTo: body.centerYAnchor),
-                                     empty.widthAnchor.constraint(lessThanOrEqualTo: body.widthAnchor, constant: -24)])
+        contentArea.addSubview(empty)
+        NSLayoutConstraint.activate([empty.centerXAnchor.constraint(equalTo: contentArea.centerXAnchor),
+                                     empty.centerYAnchor.constraint(equalTo: contentArea.centerYAnchor),
+                                     empty.widthAnchor.constraint(lessThanOrEqualTo: contentArea.widthAnchor, constant: -24)])
         divider(in: stack)
         hint.font = .systemFont(ofSize: 10.5)
         hint.textColor = ClipPalette.secondary
@@ -288,6 +303,223 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         stack.addArrangedSubview(line)
         line.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         line.heightAnchor.constraint(equalToConstant: ClipPalette.hairline(in: stack)).isActive = true
+    }
+
+    /// 当历史记录已关闭但列表仍有旧数据时显示醒目提示条，避免误以为新复制内容未被采集是数据错乱。
+    private func configureHistoryOffBanner(in stack: NSStackView) {
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: nil)
+        icon.contentTintColor = .systemOrange
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        let label = NSTextField(labelWithString: "历史已关闭，不再保存新内容")
+        label.font = .systemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = ClipPalette.ink
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let enableButton = ClipPillButton()
+        enableButton.title = "启用历史…"
+        enableButton.target = self
+        enableButton.action = #selector(enableHistory)
+        let row = NSStackView(views: [icon, label, NSView(), enableButton])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        fill(row, in: historyOffBanner)
+        icon.widthAnchor.constraint(equalToConstant: 13).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 13).isActive = true
+        stack.addArrangedSubview(historyOffBanner)
+        historyOffBanner.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        let bannerHeight = historyOffBanner.heightAnchor.constraint(equalToConstant: 34)
+        bannerHeight.priority = .defaultHigh
+        bannerHeight.isActive = true
+        historyOffBanner.isHidden = true
+
+        historyOffDivider.boxType = .custom
+        historyOffDivider.titlePosition = .noTitle
+        historyOffDivider.borderWidth = 0
+        historyOffDivider.fillColor = ClipPalette.border
+        historyOffDivider.contentViewMargins = .zero
+        stack.addArrangedSubview(historyOffDivider)
+        historyOffDivider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        historyOffDivider.heightAnchor.constraint(equalToConstant: ClipPalette.hairline(in: stack)).isActive = true
+        historyOffDivider.isHidden = true
+    }
+
+    /// 配置片段页顶部横向分类标签栏（默认选中“全部”，支持滚轮横向滚动）。
+    private func configureSnippetTopBar(in stack: NSStackView) {
+        snippetTopScroll.drawsBackground = false
+        snippetTopScroll.hasHorizontalScroller = false
+        snippetTopScroll.hasVerticalScroller = false
+        snippetTopScroll.borderType = .noBorder
+        snippetTopStack.orientation = .horizontal
+        snippetTopStack.alignment = .centerY
+        snippetTopStack.spacing = 6
+        snippetTopStack.edgeInsets = NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        snippetTopStack.translatesAutoresizingMaskIntoConstraints = false
+        let doc = ClipFlippedDocumentView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(snippetTopStack)
+        NSLayoutConstraint.activate([
+            snippetTopStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            snippetTopStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            snippetTopStack.topAnchor.constraint(equalTo: doc.topAnchor),
+            snippetTopStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+            doc.heightAnchor.constraint(equalToConstant: 34)
+        ])
+        snippetTopScroll.documentView = doc
+        fill(snippetTopScroll, in: snippetTopBar)
+        stack.addArrangedSubview(snippetTopBar)
+        snippetTopBar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        let barHeight = snippetTopBar.heightAnchor.constraint(equalToConstant: 34)
+        barHeight.priority = .defaultHigh
+        barHeight.isActive = true
+        snippetTopBar.isHidden = true
+
+        snippetTopDivider.boxType = .custom
+        snippetTopDivider.titlePosition = .noTitle
+        snippetTopDivider.borderWidth = 0
+        snippetTopDivider.fillColor = ClipPalette.border
+        snippetTopDivider.contentViewMargins = .zero
+        stack.addArrangedSubview(snippetTopDivider)
+        snippetTopDivider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        snippetTopDivider.heightAnchor.constraint(equalToConstant: ClipPalette.hairline(in: stack)).isActive = true
+        snippetTopDivider.isHidden = true
+    }
+
+    /// 配置仿 Magpie 风格的片段页左侧图标栏（顶部为“全部”，下方为各启用分组图标）。
+    private func configureSnippetSideRail(in container: NSStackView) {
+        snippetSideScroll.drawsBackground = false
+        snippetSideScroll.hasVerticalScroller = false
+        snippetSideScroll.hasHorizontalScroller = false
+        snippetSideScroll.borderType = .noBorder
+        snippetSideStack.orientation = .vertical
+        snippetSideStack.alignment = .centerX
+        snippetSideStack.spacing = 6
+        snippetSideStack.edgeInsets = NSEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
+        snippetSideStack.translatesAutoresizingMaskIntoConstraints = false
+        let doc = ClipFlippedDocumentView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(snippetSideStack)
+        NSLayoutConstraint.activate([
+            snippetSideStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
+            snippetSideStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
+            snippetSideStack.topAnchor.constraint(equalTo: doc.topAnchor),
+            snippetSideStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
+            doc.widthAnchor.constraint(equalToConstant: 42)
+        ])
+        snippetSideScroll.documentView = doc
+        fill(snippetSideScroll, in: snippetSideRail)
+        container.addArrangedSubview(snippetSideRail)
+        snippetSideRail.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        snippetSideRail.heightAnchor.constraint(equalTo: container.heightAnchor).isActive = true
+        snippetSideRail.isHidden = true
+
+        snippetSideDivider.boxType = .custom
+        snippetSideDivider.titlePosition = .noTitle
+        snippetSideDivider.borderWidth = 0
+        snippetSideDivider.fillColor = ClipPalette.border
+        snippetSideDivider.contentViewMargins = .zero
+        container.addArrangedSubview(snippetSideDivider)
+        snippetSideDivider.widthAnchor.constraint(equalToConstant: ClipPalette.hairline(in: container)).isActive = true
+        snippetSideDivider.heightAnchor.constraint(equalTo: container.heightAnchor).isActive = true
+        snippetSideDivider.isHidden = true
+    }
+
+    /// 刷新片段分类筛选条（支持顶部标签与侧边图标两种模式），仅在分组、选中项或样式变化时重建。
+    private func refreshSnippetFilters(groups: [SnippetGroup], style: ClipSnippetFilterStyle, visible: Bool) {
+        let showTop = visible && style == .topTabs
+        let showSide = visible && style == .sideIcons
+        snippetTopBar.isHidden = !showTop
+        snippetTopDivider.isHidden = !showTop
+        snippetSideRail.isHidden = !showSide
+        snippetSideDivider.isHidden = !showSide
+        guard visible else { return }
+
+        let counts = Dictionary(grouping: owner.snippets.filter(\.snippetEnabled), by: \.snippetGroupID)
+            .mapValues(\.count)
+        let totalCount = groups.reduce(0) { $0 + counts[$1.id, default: 0] }
+        let signature = "\(style.rawValue)|\(groupID?.uuidString ?? "all")|\(totalCount)|"
+            + groups.map { "\($0.id.uuidString):\($0.name):\(counts[$0.id, default: 0])" }.joined(separator: ",")
+        guard signature != snippetFilterSignature else { return }
+        snippetFilterSignature = signature
+
+        if showTop {
+            for view in snippetTopStack.arrangedSubviews {
+                snippetTopStack.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            let allChip = ClipFilterChipButton(title: "全部", selected: groupID == nil)
+            allChip.groupID = nil
+            allChip.toolTip = "全部片段（\(totalCount)）"
+            allChip.target = self
+            allChip.action = #selector(selectSnippetGroupControl(_:))
+            snippetTopStack.addArrangedSubview(allChip)
+            if groupID == nil { filterToReveal = allChip }
+            for group in groups {
+                let chip = ClipFilterChipButton(title: group.name, selected: groupID == group.id)
+                chip.groupID = group.id
+                chip.toolTip = "\(group.name)（\(counts[group.id, default: 0])）"
+                chip.target = self
+                chip.action = #selector(selectSnippetGroupControl(_:))
+                snippetTopStack.addArrangedSubview(chip)
+                if groupID == group.id { filterToReveal = chip }
+            }
+        }
+
+        if showSide {
+            for view in snippetSideStack.arrangedSubviews {
+                snippetSideStack.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            let allButton = ClipSideRailIconButton(
+                symbol: "square.grid.2x2",
+                accessibilityTitle: "全部片段",
+                selected: groupID == nil
+            )
+            allButton.groupID = nil
+            allButton.toolTip = "全部片段（\(totalCount)）"
+            allButton.target = self
+            allButton.action = #selector(selectSnippetGroupControl(_:))
+            snippetSideStack.addArrangedSubview(allButton)
+            if groupID == nil { filterToReveal = allButton }
+            for group in groups {
+                let button = ClipSideRailIconButton(
+                    symbol: SnippetGroupIcon.symbol(for: group.name),
+                    accessibilityTitle: group.name,
+                    selected: groupID == group.id
+                )
+                button.groupID = group.id
+                button.toolTip = "\(group.name)（\(counts[group.id, default: 0])）"
+                button.target = self
+                button.action = #selector(selectSnippetGroupControl(_:))
+                snippetSideStack.addArrangedSubview(button)
+                if groupID == group.id { filterToReveal = button }
+            }
+        }
+    }
+
+    @objc private func selectSnippetGroupControl(_ sender: AnyObject) {
+        if let chip = sender as? ClipFilterChipButton {
+            selectGroup(chip.groupID)
+        } else if let railButton = sender as? ClipSideRailIconButton {
+            selectGroup(railButton.groupID)
+        }
+    }
+
+    private func selectGroup(_ id: UUID?) {
+        groupID = id
+        closePreview(restoreFocus: false)
+        reload()
+        window.makeFirstResponder(resultsView)
+    }
+
+    private func cycleGroup(by delta: Int) -> Bool {
+        guard tab == 1 else { return false }
+        let ids: [UUID?] = [nil] + owner.snippetLibrary.groups.filter(\.enabled).map(\.id)
+        guard ids.count > 1, let index = ids.firstIndex(of: groupID) else { return false }
+        selectGroup(ids[(index + delta + ids.count) % ids.count])
+        return true
     }
 
     func present(at anchor: ClipAnchor) {
@@ -330,8 +562,10 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         hide()
         anchor = nil
         selection.removeAll()
+        followsNewest = true
         queries = ["", ""]
         groupID = nil
+        snippetFilterSignature = ""
         menuActive = false
         tab = 0
         tabs.selectedSegment = 0
@@ -357,17 +591,14 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         let groups = owner.snippetLibrary.groups.filter(\.enabled)
         let currentGroup = groups.first { $0.id == groupID }
         groupID = currentGroup?.id
-        groupButton.title = currentGroup?.name ?? ""
-        groupButton.contentTintColor = currentGroup == nil ? ClipPalette.secondary : ClipPalette.selectionEdge
-        groupButton.isHidden = tab == 0 || groups.isEmpty
-        let groupLabel = "选择分组（\(currentGroup?.name ?? "全部片段")）"
-        groupButton.setAccessibilityLabel(groupLabel)
-        groupButton.toolTip = groupLabel
+        let showSnippetFilter = tab == 1 && !groups.isEmpty
+        refreshSnippetFilters(groups: groups, style: owner.snippetFilterStyle, visible: showSnippetFilter)
         items = owner.rows(snippets: tab == 1, query: queries[tab], group: groupID, quickAccess: true)
         if let previewPanel, !owner.status.isEmpty || !items.contains(where: { $0.id == previewPanel.itemID }) {
             closePreview(restoreFocus: true)
         }
-        let idx = items.firstIndex(where: { $0.id == selection[tab] }) ?? 0
+        // 刚复制后立即呼出时，存储队列可能稍晚才返回最新项。用户开始选择或预览后则固定原条目。
+        let idx = tab == 0 && followsNewest ? 0 : (items.firstIndex(where: { $0.id == selection[tab] }) ?? 0)
         selection[tab] = items.isEmpty ? nil : items[idx].id
         if isShelf {
             shelf.edge = owner.edge
@@ -388,6 +619,9 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         tabs.setLabel(isShelf ? "常用片段" : "片段", forSegment: 1)
         search.placeholderString = tab == 0 ? "搜索历史" : "搜索片段"
         let hasError = !owner.status.isEmpty
+        let showHistoryOffBanner = tab == 0 && !owner.historyEnabled && !items.isEmpty && !hasError
+        historyOffBanner.isHidden = !showHistoryOffBanner
+        historyOffDivider.isHidden = !showHistoryOffBanner
         shelfHost.isHidden = !isShelf || items.isEmpty || hasError
         rowsScroll.isHidden = isShelf || items.isEmpty || hasError
         empty.isHidden = !hasError && !items.isEmpty
@@ -400,13 +634,17 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         count.stringValue = items.isEmpty || hasError ? "" : "\(idx + 1) / \(items.count)"
         let arrows = isShelf && owner.edge.isHorizontal ? "← →" : "↑ ↓"
         hint.stringValue = items.isEmpty || hasError ? "esc 关闭" : "\(arrows) 选择　空格 预览"
-        if owner.paused && tab == 0 { hint.stringValue = "已暂停记录" }
+        if tab == 0 && owner.historyEnabled && owner.paused && !items.isEmpty { hint.stringValue = "已暂停记录" }
         actionHint.title = owner.canOfferPaste ? "↵  粘贴到\(owner.destination)" : "↵  复制并返回"
         actionHint.isHidden = items.isEmpty || hasError
         let listHeight = items.prefix(owner.caretVisibleCount).reduce(CGFloat.zero) { $0 + ClipCell.height(for: $1) + table.intercellSpacing.height }
-        let wanted: CGFloat = 80 + max(86, listHeight)
+        let bannerExtra: CGFloat = showHistoryOffBanner ? 35 : 0
+        let topFilterExtra: CGFloat = (!snippetTopBar.isHidden) ? 35 : 0
+        let rawWanted: CGFloat = 80 + bannerExtra + topFilterExtra + max(86, listHeight)
+        let wanted: CGFloat = min(owner.caretMaxHeight, rawWanted)
         if let anchor {
-            let frame = isShelf ? owner.edge.frame(in: anchor.screen.visible) : anchor.panelFrame(height: wanted)
+            let frame = isShelf ? owner.edge.frame(in: anchor.screen.visible)
+                : anchor.panelFrame(height: wanted, width: owner.caretWidth)
             if window.frame != frame {
                 window.setFrame(frame, display: showing)
                 if let previewPanel, !previewPanel.redock(beside: window.frame, in: anchor.screen.visible) {
@@ -414,6 +652,10 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
                 }
             }
             window.contentView?.layoutSubtreeIfNeeded()
+            if showSnippetFilter, let filter = filterToReveal {
+                filter.scrollToVisible(filter.bounds.insetBy(dx: -5, dy: -3))
+                filterToReveal = nil
+            }
             if !rowsScroll.isHidden, table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
         }
     }
@@ -444,16 +686,31 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
             (row.view(atColumn: 0) as? ClipCell)?.showSelection(idx == self.table.selectedRow)
         }
         guard !isShelf, !ignoreSelection, items.indices.contains(table.selectedRow) else { return }
+        if tab == 0 { followsNewest = false }
         let item = items[table.selectedRow]
         selection[tab] = item.id
         count.stringValue = "\(table.selectedRow + 1) / \(items.count)"
     }
     func controlTextDidChange(_ obj: Notification) {
         queries[tab] = search.stringValue
+        selection[tab] = nil
+        if tab == 0 { followsNewest = queries[0].isEmpty }
         closePreview(restoreFocus: false)
         reload()
     }
     private func handleWheel(_ event: NSEvent) -> Bool {
+        // 普通鼠标只有纵向滚轮，用它也能浏览超出窗口宽度的片段分组。
+        if !snippetTopBar.isHidden, event.scrollingDeltaX == 0, event.scrollingDeltaY != 0,
+           snippetTopBar.bounds.contains(snippetTopBar.convert(event.locationInWindow, from: nil)),
+           let document = snippetTopScroll.documentView {
+            let clip = snippetTopScroll.contentView
+            let limit = document.frame.width - clip.bounds.width
+            guard limit > 0 else { return false }
+            let step = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 24)
+            clip.scroll(to: NSPoint(x: min(limit, max(0, clip.bounds.minX - step)), y: 0))
+            snippetTopScroll.reflectScrolledClipView(clip)
+            return true
+        }
         guard isShelf, owner.edge.isHorizontal, !shelfHost.isHidden, !event.hasPreciseScrollingDeltas,
               event.scrollingDeltaX == 0, event.scrollingDeltaY != 0,
               shelfHost.bounds.contains(shelfHost.convert(event.locationInWindow, from: nil)),
@@ -499,6 +756,8 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
                 guard let selected else { return false }
                 owner.accept(selected, copyOnly: true)
                 return true
+            case "[": return cycleGroup(by: -1)
+            case "]": return cycleGroup(by: 1)
             default: break
             }
         }
@@ -510,12 +769,16 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         }
         switch event.keyCode {
         case 53:
-            owner.dismiss(returnFocus: true)
+            if editor != nil, !queries[tab].isEmpty {
+                clearSearch()
+                window.makeFirstResponder(resultsView)
+            } else { owner.dismiss(returnFocus: true) }
         case 36, 76:
             if mods.contains(.control) { selectedMenu() }
             else if !empty.isHidden { emptyButton.performClick(nil) }
             else { accept() }
         case 123, 124, 125, 126:
+            guard mods.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
             let horizontalKey = event.keyCode == 123 || event.keyCode == 124
             if horizontalKey && (!isShelf || !owner.edge.isHorizontal || editor != nil) { return false }
             let delta = event.keyCode == 125 || event.keyCode == 124 ? 1 : -1
@@ -535,6 +798,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         let previous = items.firstIndex { $0.id == selection[tab] } ?? 0
         if !keepPreviewFocus { window.makeFirstResponder(resultsView) }
         guard !items.isEmpty else { return }
+        if tab == 0 { followsNewest = false }
         let idx = (fromEditor && delta == 1) ? max(previous, 0) : max(0, min(items.count - 1, previous + delta))
         if isShelf {
             selectCard(items[idx], takeFocus: !keepPreviewFocus)
@@ -557,6 +821,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     private func openPreview() {
         guard let selected, let screen = window.screen?.visibleFrame ?? anchor?.screen.visible ?? NSScreen.main?.visibleFrame else { return }
         guard let panel = ClipPreviewPanel(item: selected, owner: owner, parent: window, screen: screen) else { return }
+        if tab == 0 { followsNewest = false }
         previewPanel = panel
         panel.appearance = window.appearance
         panel.delegate = self
@@ -591,6 +856,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
 
     private func selectCard(_ item: ClipItem, takeFocus: Bool = true) {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        if tab == 0 { followsNewest = false }
         selection[tab] = item.id
         shelf.selected = item.id
         count.stringValue = "\(index + 1) / \(items.count)"
@@ -603,6 +869,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     }
     @objc private func accept() { if let selected { owner.accept(selected) } }
     @objc private func changeTab() {
+        guard queries.indices.contains(tabs.selectedSegment) else { return }
         closePreview(restoreFocus: true)
         tab = tabs.selectedSegment
         search.stringValue = queries[tab]
@@ -618,10 +885,17 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     }
     @objc private func emptyAction() {
         if !owner.status.isEmpty { owner.refresh() }
-        else if !queries[tab].isEmpty { search.stringValue = ""; queries[tab] = ""; reload(); window.makeFirstResponder(search) }
+        else if !queries[tab].isEmpty { clearSearch(); window.makeFirstResponder(search) }
         else if tab == 1 { newSnippet() }
         else if !owner.historyEnabled { owner.confirmEnable(from: window) }
         else { tabs.selectedSegment = 1; changeTab() }
+    }
+    private func clearSearch() {
+        search.stringValue = ""
+        queries[tab] = ""
+        selection[tab] = nil
+        if tab == 0 { followsNewest = true }
+        reload()
     }
     @objc private func options() {
         let menu = NSMenu()
@@ -650,12 +924,25 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
             }
         }
         menu.addItem(withTitle: "显示方式", action: nil, keyEquivalent: "").submenu = styleMenu
+        if tab == 1, owner.snippetLibrary.groups.contains(where: \.enabled) {
+            menu.addItem(withTitle: "切换分组", action: nil, keyEquivalent: "").submenu = groupMenu()
+        }
+        let filterMenu = NSMenu()
+        for style in ClipSnippetFilterStyle.allCases {
+            let choice = filterMenu.addItem(withTitle: style.title, action: #selector(changeSnippetFilterStyle(_:)), keyEquivalent: "")
+            choice.target = self
+            choice.representedObject = style.rawValue
+            choice.state = owner.snippetFilterStyle == style ? .on : .off
+        }
+        menu.addItem(withTitle: "片段筛选样式", action: nil, keyEquivalent: "").submenu = filterMenu
         menu.addItem(withTitle: "新建片段…", action: #selector(newSnippet), keyEquivalent: "").target = self
         if owner.openSnippetLibrary != nil {
             menu.addItem(withTitle: "管理常用片段…", action: #selector(manageSnippets), keyEquivalent: "").target = self
         }
         if owner.historyEnabled {
             menu.addItem(withTitle: owner.paused ? "继续记录" : "暂停记录", action: #selector(pause), keyEquivalent: "").target = self
+        } else {
+            menu.addItem(withTitle: "启用历史记录…", action: #selector(enableHistory), keyEquivalent: "").target = self
         }
         menu.addItem(withTitle: "剪贴板设置…", action: #selector(settings), keyEquivalent: "").target = self
         menuActive = true
@@ -675,7 +962,13 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     @objc private func changeCaretVisibleCount(_ item: NSMenuItem) {
         owner.setPreference(item.tag, key: ClipPref.caretVisibleCount)
     }
+    @objc private func changeSnippetFilterStyle(_ item: NSMenuItem) {
+        if let raw = item.representedObject as? String, let style = ClipSnippetFilterStyle(rawValue: raw) {
+            owner.setPreference(style.rawValue, key: ClipPref.snippetFilterStyle)
+        }
+    }
     @objc private func pause() { owner.setPreference(!owner.paused, key: ClipPref.paused) }
+    @objc private func enableHistory() { owner.confirmEnable(from: window) }
     @objc private func settings() { owner.showSettings() }
     @objc private func manageSnippets() {
         owner.dismiss(returnFocus: false)
@@ -686,7 +979,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         let current = owner.snippetLibrary.groups.first { $0.id == groupID }
         owner.edit(nil, group: tab == 1 ? current?.name ?? "常用" : "常用")
     }
-    @objc private func chooseGroup() {
+    private func groupMenu() -> NSMenu {
         let menu = NSMenu()
         func add(_ name: String, id: UUID?) {
             let choice = menu.addItem(withTitle: name, action: #selector(switchGroup(_:)), keyEquivalent: "")
@@ -697,23 +990,23 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         add("全部片段", id: nil)
         menu.addItem(.separator())
         for group in owner.snippetLibrary.groups where group.enabled { add(group.name, id: group.id) }
-        menuActive = true
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: groupButton.bounds.minY), in: groupButton)
-        menuActive = false
+        return menu
     }
     @objc private func switchGroup(_ sender: NSMenuItem) {
-        groupID = sender.representedObject as? UUID
-        closePreview(restoreFocus: false)
-        reload()
-        window.makeFirstResponder(resultsView)
+        selectGroup(sender.representedObject as? UUID)
     }
     @objc private func rowMenu(_ sender: NSButton) {
         table.selectRowIndexes(IndexSet(integer: sender.tag), byExtendingSelection: false)
         selectedMenu()
     }
     private func actionsMenu(for item: ClipItem) -> NSMenu {
+        if tab == 0 { followsNewest = false }
         let menu = NSMenu()
-        func add(_ name: String, _ selector: Selector) { menu.addItem(withTitle: name, action: selector, keyEquivalent: "").target = self }
+        func add(_ name: String, _ selector: Selector) {
+            let action = menu.addItem(withTitle: name, action: selector, keyEquivalent: "")
+            action.target = self
+            action.representedObject = item
+        }
         let copy = menu.addItem(withTitle: item.isImage ? "复制图片" : "复制原文", action: #selector(copyItem(_:)), keyEquivalent: "c")
         copy.target = self
         copy.representedObject = item
@@ -722,12 +1015,12 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
             action.target = self
             action.representedObject = item.replacingText(with: singleLine)
         }
-        if !item.isImage, owner.onTranslate != nil { add("翻译所选文本", #selector(translate)) }
-        if !item.isImage, owner.onTodo != nil { add("新建待办…", #selector(todo)) }
-        if !item.isImage && tab == 0 { add("收藏为片段", #selector(favorite)) } else if tab == 1 {
-            add("编辑片段…", #selector(edit))
-            add("删除片段…", #selector(deleteItem))
-        }
+        if !item.isImage, owner.onTranslate != nil { add("翻译所选文本", #selector(translate(_:))) }
+        if !item.isImage, owner.onTodo != nil { add("新建待办…", #selector(todo(_:))) }
+        if !item.isImage && tab == 0 { add("收藏为片段", #selector(favorite(_:))) }
+        if tab == 1 { add("编辑片段…", #selector(edit(_:))) }
+        menu.addItem(.separator())
+        add(tab == 1 ? "删除片段…" : "删除记录…", #selector(deleteItem(_:)))
         menu.setAccessibilityLabel("「\(item.title)」的操作")
         return menu
     }
@@ -758,11 +1051,23 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         guard let item = sender.representedObject as? ClipItem else { return }
         owner.accept(item, copyOnly: true)
     }
-    @objc private func translate() { if let selected { owner.transfer(selected, todo: false) } }
-    @objc private func todo() { if let selected { owner.transfer(selected, todo: true) } }
-    @objc private func favorite() { if let selected { owner.favorite(selected) } }
-    @objc private func edit() { owner.edit(selected) }
-    @objc private func deleteItem() { if let selected { owner.remove(selected) } }
+    @objc private func translate(_ sender: NSMenuItem) {
+        if let item = sender.representedObject as? ClipItem { owner.transfer(item, todo: false) }
+    }
+    @objc private func todo(_ sender: NSMenuItem) {
+        if let item = sender.representedObject as? ClipItem { owner.transfer(item, todo: true) }
+    }
+    @objc private func favorite(_ sender: NSMenuItem) {
+        if let item = sender.representedObject as? ClipItem { owner.favorite(item) }
+    }
+    @objc private func edit(_ sender: NSMenuItem) {
+        if let item = sender.representedObject as? ClipItem { owner.edit(item) }
+    }
+    @objc private func deleteItem(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? ClipItem else { return }
+        if item.snippetGroupID != nil { owner.remove(item) }
+        else { owner.confirmRemoveHistoryItem(item, from: window) }
+    }
 }
 
 final class ClipActionsButton: NSButton {
@@ -949,4 +1254,123 @@ final class ClipCell: NSTableCellView {
         setAccessibilityLabel([title.stringValue, source].filter { !$0.isEmpty }.joined(separator: "，"))
     }
     private static let date = DateFormatter()
+}
+
+/// 顶部对齐翻转容器，使横向标签栏与左侧图标栏从顶部/左侧自然排布。
+private final class ClipFlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// 片段页顶部横向分类胶囊按钮。
+private final class ClipFilterChipButton: NSButton {
+    var groupID: UUID?
+    private let selectedState: Bool
+    private var hovered = false
+    private var tracking: NSTrackingArea?
+
+    init(title: String, selected: Bool) {
+        self.selectedState = selected
+        super.init(frame: .zero)
+        self.title = title
+        isBordered = false
+        wantsLayer = true
+        font = .systemFont(ofSize: 11.5, weight: selected ? .semibold : .medium)
+        lineBreakMode = .byTruncatingTail
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setAccessibilityLabel(title)
+        setAccessibilityValue(selected ? "已选中" : "")
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        return NSSize(width: min(152, max(36, base.width + 16)), height: 22)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; updateAppearance(); super.mouseEntered(with: event) }
+    override func mouseExited(with event: NSEvent) { hovered = false; updateAppearance(); super.mouseExited(with: event) }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateAppearance() }
+
+    private func updateAppearance() {
+        let textColor = selectedState ? ClipPalette.accentInk : ClipPalette.secondary
+        attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [.font: font ?? NSFont.systemFont(ofSize: 11.5), .foregroundColor: textColor]
+        )
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.cornerRadius = 6
+            if selectedState {
+                layer?.backgroundColor = ClipPalette.selection.cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = ClipPalette.selectionEdge.withAlphaComponent(0.35).cgColor
+            } else {
+                layer?.backgroundColor = hovered ? ClipPalette.card.cgColor : NSColor.clear.cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+            }
+        }
+    }
+}
+
+/// 仿 Magpie 风格的左侧图标筛选按钮。
+private final class ClipSideRailIconButton: NSButton {
+    var groupID: UUID?
+    private let selectedState: Bool
+    private var hovered = false
+    private var tracking: NSTrackingArea?
+
+    init(symbol: String, accessibilityTitle: String, selected: Bool) {
+        self.selectedState = selected
+        super.init(frame: .zero)
+        isBordered = false
+        wantsLayer = true
+        imagePosition = .imageOnly
+        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: selected ? .semibold : .regular)
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: accessibilityTitle)?.withSymbolConfiguration(config)
+        setAccessibilityLabel(accessibilityTitle)
+        setAccessibilityValue(selected ? "已选中" : "")
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 30),
+            heightAnchor.constraint(equalToConstant: 30)
+        ])
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; updateAppearance(); super.mouseEntered(with: event) }
+    override func mouseExited(with event: NSEvent) { hovered = false; updateAppearance(); super.mouseExited(with: event) }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); updateAppearance() }
+
+    private func updateAppearance() {
+        contentTintColor = selectedState ? ClipPalette.accentInk : ClipPalette.secondary
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.cornerRadius = 8
+            if selectedState {
+                layer?.backgroundColor = ClipPalette.selection.cgColor
+            } else {
+                layer?.backgroundColor = hovered ? ClipPalette.card.cgColor : NSColor.clear.cgColor
+            }
+        }
+    }
 }

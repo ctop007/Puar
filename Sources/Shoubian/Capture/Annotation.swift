@@ -293,7 +293,14 @@ final class MarkCanvas: NSView, NSTextViewDelegate {
     }
     private var drag: (start: CGPoint, gesture: Gesture)?
     private var textEditor: AnnotationTextEditor?
+    var isEditingText: Bool { textEditor != nil }
+    var editingLocked = false
+    var onBeginEdit: (() -> Void)?
     var onChange: (() -> Void)?
+    private var redactionTask: Task<Void, Never>?
+    var isRedacting: Bool { redactionTask != nil }
+    var hasPendingChanges: Bool { !marks.isEmpty || isEditingText || isRedacting }
+    var recognizeLines: (CGImage) async throws -> [OCRBlock] = CaptureOCR.lines
     private lazy var original = NSImage(cgImage: snapshot.image, size: snapshot.frame.size)
     private let inline: Bool
     private var mosaicTiles = [CGFloat: CGImage]()
@@ -467,6 +474,7 @@ final class MarkCanvas: NSView, NSTextViewDelegate {
     }
 
     func flattened() -> CGImage? {
+        guard !isRedacting else { return nil }
         finishText()
         if marks.isEmpty { return snapshot.image }
         let w = snapshot.image.width, h = snapshot.image.height
@@ -591,11 +599,14 @@ final class MarkCanvas: NSView, NSTextViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard !editingLocked, !isRedacting else { return }
         defer { updateCursor(at: event.locationInWindow) }
         finishText()
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         guard imageBox.contains(point) else { return }
+        // 取字结果在第一笔落下时就已经过期，不能等到松开鼠标或文字定稿。
+        onBeginEdit?()
         let p = local(point)
         before = marks
         if let gesture = editingGesture(at: p) { drag = (p, gesture); return }
@@ -732,12 +743,8 @@ final class MarkCanvas: NSView, NSTextViewDelegate {
             marks[i].a = r.origin; marks[i].b = CGPoint(x: r.maxX, y: r.maxY)
             if old.tool == .text || old.tool == .stamp { fitText(at: i, string: old.text) }
         case .move:
-            guard var mark = before.first(where: { $0.id == chosen }) else { return }
-            // 序号按圆心落笔，选中靠边的圆点时也以圆心限位。
-            let extent = mark.tool == .counter ? CGRect(origin: mark.a, size: .zero) : mark.rect
-            let dx = max(-extent.minX, min(sourceBounds.width - extent.maxX, delta.x))
-            let dy = max(-extent.minY, min(sourceBounds.height - extent.maxY, delta.y))
-            mark.move(dx: dx, dy: dy); marks[i] = mark
+            guard let mark = before.first(where: { $0.id == chosen }) else { return }
+            marks[i] = moved(mark, by: delta)
         }
         needsDisplay = true
     }
@@ -751,10 +758,60 @@ final class MarkCanvas: NSView, NSTextViewDelegate {
         }
         commit(before)
     }
+    private func moved(_ mark: CaptureMark, by delta: CGPoint) -> CaptureMark {
+        // 序号按圆心落笔，选中靠边的圆点时也以圆心限位。
+        let extent = mark.tool == .counter ? CGRect(origin: mark.a, size: .zero) : mark.rect
+        let dx = max(-extent.minX, min(sourceBounds.width - extent.maxX, delta.x))
+        let dy = max(-extent.minY, min(sourceBounds.height - extent.maxY, delta.y))
+        var next = mark
+        next.move(dx: dx, dy: dy)
+        return next
+    }
     override func keyDown(with event: NSEvent) {
+        guard !editingLocked, !isRedacting, drag == nil, !isEditingText else { return }
+        let pixel = CGSize(width: sourceBounds.width / CGFloat(snapshot.image.width),
+                           height: sourceBounds.height / CGFloat(snapshot.image.height))
+        if let delta = CaptureGeometry.arrowDelta(event, pixel: pixel),
+           let index = marks.firstIndex(where: { $0.id == chosen }) {
+            let old = marks
+            marks[index] = moved(marks[index], by: delta)
+            guard old != marks else { return }
+            if event.isARepeat { marksChanged() } else { commit(old) }
+            return
+        }
         if [51, 117].contains(event.keyCode), let chosen {
             let old = marks; marks.removeAll { $0.id == chosen }; self.chosen = nil; commit(old)
         } else { super.keyDown(with: event) }
+    }
+
+    // 截图和贴图使用同一份打码状态，避免识别未完就导出未遮挡的画面。
+    func toggleRedaction(completion: @escaping (Result<Int, Error>) -> Void) {
+        if isRedacting { cancelRedaction(); return }
+        guard !editingLocked, let image = flattened() else { NSSound.beep(); return }
+        let recognize = recognizeLines
+        redactionTask = Task { [weak self] in
+            do {
+                let lines = try await recognize(image)
+                guard !Task.isCancelled, let self else { return }
+                let regions = CaptureOCR.sensitiveRegions(in: lines, size: snapshot.frame.size)
+                redactionTask = nil
+                redactRegions(regions)
+                completion(.success(regions.count))
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                redactionTask = nil
+                onChange?()
+                completion(.failure(error))
+            }
+        }
+        onChange?()
+    }
+
+    func cancelRedaction() {
+        guard let task = redactionTask else { return }
+        redactionTask = nil
+        task.cancel()
+        onChange?()
     }
 
     func redactRegions(_ regions: [CGRect]) {

@@ -30,8 +30,12 @@ final class PinnedImage: NSObject, NSWindowDelegate, Identifiable, NSMenuItemVal
     private var shadowPanel: NSPanel?
     private var placing = false
     private var animatingSize = false
-    private var editor: PinEditor?
-    private var writing = false
+    private(set) var editor: PinEditor? {
+        willSet { collection?.objectWillChange.send() }
+    }
+    private(set) var writing = false {
+        willSet { collection?.objectWillChange.send() }
+    }
     private var isClosed = false
     private var recognition: Task<Int, Never>?
     private var feedbackExpiry: Task<Void, Never>?
@@ -174,6 +178,18 @@ final class PinnedImage: NSObject, NSWindowDelegate, Identifiable, NSMenuItemVal
         changed?()
     }
     @objc func close() { window.close() }
+    @objc func requestClose() {
+        guard !writing, window.attachedSheet == nil else { reveal(); return }
+        guard let editor else { close(); return }
+        if hidden || collapsed { reveal() }
+        editor.confirmDiscard { [weak self] in self?.close() }
+    }
+    // 编辑器完成前，原图可能还包含刚被遮挡的隐私信息，所有对外输出共用这道检查。
+    func canOutputImage() -> Bool {
+        guard !isClosed else { return false }
+        guard editor == nil else { annotate(); return false }
+        return true
+    }
     func windowDidResize(_ notification: Notification) {
         guard animatingSize else { return }
         surface.imageRect = surface.bounds
@@ -249,7 +265,7 @@ final class PinnedImage: NSObject, NSWindowDelegate, Identifiable, NSMenuItemVal
         let opacity = submenu("不透明度", in: more)
         for percent in [100, 75, 50, 25] { add("\(percent)%", #selector(setOpacity(_:)), tag: percent, in: opacity) }
         menu.addItem(.separator())
-        add("关闭贴图", #selector(close), key: "w", mods: .command)
+        add("关闭贴图", #selector(requestClose), key: "w", mods: .command)
         add("关闭全部贴图…", #selector(closePins), key: "w", mods: [.command, .shift])
         add("隐藏全部贴图", #selector(toggleHiddenPins))
         return menu
@@ -262,9 +278,11 @@ final class PinnedImage: NSObject, NSWindowDelegate, Identifiable, NSMenuItemVal
         case #selector(scaleFromMenu(_:)): item.state = abs(imageFrame.width / baseSize.width * 100 - CGFloat(item.tag)) < 0.01 ? .on : .off
         case #selector(toggleLevel): item.state = window.level == .floating ? .on : .off
         case #selector(toggleHiddenPins): item.title = collection?.hasHiddenPins == true ? "显示全部贴图" : "隐藏全部贴图"
-        case #selector(transform(_:)): return editor == nil
-        case #selector(extractTextFromMenu): return textExtraction != .recognizing
-        case #selector(saveAs), #selector(saveToLibrary): return !writing && window.attachedSheet == nil
+        case #selector(annotate): item.title = editor == nil ? "标注" : "继续标注"
+        case #selector(transform(_:)), #selector(copyImage): return editor == nil
+        case #selector(extractTextFromMenu): return editor == nil && textExtraction != .recognizing
+        case #selector(saveAs), #selector(saveToLibrary): return editor == nil && !writing && window.attachedSheet == nil
+        case #selector(requestClose): return !writing && window.attachedSheet == nil
         default: break
         }
         return true
@@ -303,20 +321,22 @@ final class PinnedImage: NSObject, NSWindowDelegate, Identifiable, NSMenuItemVal
     }
     @objc private func copyImage() {
         if let collection { _ = collection.copy(self); return }
+        guard canOutputImage() else { return }
         if CaptureController.copy(bitmap) { cancelTextExtraction() } else { NSSound.beep() }
     }
 
     @discardableResult
     func copyRecognizedText() async -> Int {
-        guard !isClosed, !Task.isCancelled else { return 0 }
+        guard !Task.isCancelled, canOutputImage() else { return 0 }
         if let recognition { return await recognition.value }
         feedbackExpiry?.cancel()
         textExtraction = .recognizing
-        let image = bitmap
+        let image = bitmap, board = collection?.pasteboard ?? .general
+        let change = board.changeCount
         let work = Task { [weak self] in
             let text = await CaptureTextCopy.recognizedText(in: image)
             guard !Task.isCancelled, let self else { return 0 }
-            let result = CaptureTextCopy.write(text, to: collection?.pasteboard ?? .general)
+            let result = CaptureTextCopy.write(text, to: board, ifUnchangedSince: change)
             recognition = nil
             textExtraction = .finished(result)
             if case .copied = result { collection?.didCopy?() }
@@ -347,7 +367,7 @@ final class PinnedImage: NSObject, NSWindowDelegate, Identifiable, NSMenuItemVal
         }
     }
     @objc private func saveAs() {
-        guard !writing, window.attachedSheet == nil else { return }
+        guard !writing, window.attachedSheet == nil, canOutputImage() else { return }
         let panel = NSSavePanel(); panel.allowedContentTypes = [.png]
         let name = CaptureSaveName(panel: panel), current = bitmap
         NSApp.activate(ignoringOtherApps: true)
@@ -357,8 +377,8 @@ final class PinnedImage: NSObject, NSWindowDelegate, Identifiable, NSMenuItemVal
             self.write { try await CapturePNG.write(current, to: url, automaticStem: name.automaticStem(for: url)) }
         }
     }
-    @objc private func saveToLibrary() {
-        guard !writing, let collection else { return }
+    @objc func saveToLibrary() {
+        guard !writing, window.attachedSheet == nil, let collection, canOutputImage() else { return }
         let current = bitmap
         write { try await collection.store(current) }
     }
@@ -366,15 +386,21 @@ final class PinnedImage: NSObject, NSWindowDelegate, Identifiable, NSMenuItemVal
         writing = true
         Task {
             defer { writing = false }
-            do { _ = try await output() }
+            do {
+                let saved = try await output()
+                if !isClosed { collection?.didSave?(saved, imageFrame) }
+            }
             catch { if window.isVisible { _ = await NSAlert(error: error).beginSheetModal(for: window) } }
         }
     }
     @objc private func openFile() { collection?.openImages(from: window) }
     @objc private func toggleHiddenPins() { if let collection { collection.setAllHidden(!collection.hasHiddenPins) } }
     @objc private func closePins() { collection?.confirmCloseAll(from: window) }
-    @objc private func annotate() {
+    @objc func annotate() {
+        guard !isClosed, window.attachedSheet == nil else { return }
+        if hidden || collapsed { reveal() }
         if let editor { editor.show(); return }
+        cancelTextExtraction()
         let original = bitmap, size = baseSize
         let edit = PinEditor(image: original, size: size, screen: display) { [weak self] result in
             guard let self else { return }

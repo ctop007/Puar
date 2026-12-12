@@ -16,16 +16,27 @@ enum ClipPref {
     static let caretVisibleCount = "clipboard.caretVisibleCount"
     static let caretVisibleCountOptions = [8, 10, 12, 15, 20, 25, 30]
     static let defaultCaretVisibleCount = 15
+    static let caretWidth = "clipboard.caretWidth"
+    static let defaultCaretWidth: CGFloat = 382
+    static let minCaretWidth: CGFloat = 320
+    static let maxCaretWidth: CGFloat = 640
+    static let caretMaxHeight = "clipboard.caretMaxHeight"
+    static let defaultCaretMaxHeight: CGFloat = 900
+    static let minCaretMaxHeight: CGFloat = 320
+    static let maxCaretMaxHeight: CGFloat = 1000
+    static let snippetFilterStyle = "clipboard.snippetFilterStyle"
     static let excluded = "clipboard.exclusions"
     static func register(_ defaults: UserDefaults) {
         defaults.register(defaults: [history: false, paused: false, paste: false, moveToTop: true,
             days: 7, limit: 200, excluded: "", presentation: ClipPresentation.caret.rawValue,
-            edge: ClipPanelEdge.bottom.rawValue, caretVisibleCount: defaultCaretVisibleCount])
+            edge: ClipPanelEdge.bottom.rawValue, caretVisibleCount: defaultCaretVisibleCount,
+            caretWidth: Int(defaultCaretWidth), caretMaxHeight: Int(defaultCaretMaxHeight),
+            snippetFilterStyle: ClipSnippetFilterStyle.topTabs.rawValue])
     }
 }
 
 @MainActor
-final class ClipboardController: NSObject, ObservableObject {
+final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     typealias Transfer = (String, @escaping () -> Void) -> Void
     var onTranslate: Transfer?
     var onTodo: Transfer?
@@ -40,6 +51,8 @@ final class ClipboardController: NSObject, ObservableObject {
     private var idlePopup: ClipPopup?
     private var settings: NSWindow?
     private var editor: NSWindow?
+    private var editorDraft: SnippetEditorDraft?
+    private var editorSession: UUID?
     private var invocation: ClipInvocation?
     private var generation = UUID()
     private var copyRequest = UUID()
@@ -89,16 +102,43 @@ final class ClipboardController: NSObject, ObservableObject {
         let stored = defaults.integer(forKey: ClipPref.caretVisibleCount)
         return min(max(stored == 0 ? ClipPref.defaultCaretVisibleCount : stored, 5), 30)
     }
+    var caretWidth: CGFloat {
+        let stored = defaults.double(forKey: ClipPref.caretWidth)
+        let value = stored.isFinite && stored > 0 ? CGFloat(stored) : ClipPref.defaultCaretWidth
+        return min(max(value, ClipPref.minCaretWidth), ClipPref.maxCaretWidth)
+    }
+    var caretMaxHeight: CGFloat {
+        let stored = defaults.double(forKey: ClipPref.caretMaxHeight)
+        let value = stored.isFinite && stored > 0 ? CGFloat(stored) : ClipPref.defaultCaretMaxHeight
+        return min(max(value, ClipPref.minCaretMaxHeight), ClipPref.maxCaretMaxHeight)
+    }
+    var snippetFilterStyle: ClipSnippetFilterStyle {
+        ClipSnippetFilterStyle(rawValue: defaults.string(forKey: ClipPref.snippetFilterStyle) ?? "") ?? .topTabs
+    }
     var days: Int { max(1, defaults.integer(forKey: ClipPref.days)) }
     var limit: Int { max(1, defaults.integer(forKey: ClipPref.limit)) }
     var customExclusions: [String] {
         ClipCapturePolicy.customExclusions(in: defaults.string(forKey: ClipPref.excluded) ?? "")
     }
 
+    var hasCustomCaretSize: Bool {
+        caretVisibleCount != ClipPref.defaultCaretVisibleCount || caretWidth != ClipPref.defaultCaretWidth
+            || caretMaxHeight != ClipPref.defaultCaretMaxHeight
+    }
+
+    func resetCaretSize() {
+        objectWillChange.send()
+        for key in [ClipPref.caretVisibleCount, ClipPref.caretWidth, ClipPref.caretMaxHeight] {
+            defaults.removeObject(forKey: key)
+        }
+        popup?.reload()
+    }
+
     func resetInteractionPreferences() {
         objectWillChange.send()
         for key in [ClipPref.history, ClipPref.paste, ClipPref.paused, ClipPref.moveToTop,
-                    ClipPref.presentation, ClipPref.edge, ClipPref.caretVisibleCount] {
+                    ClipPref.presentation, ClipPref.edge, ClipPref.caretVisibleCount,
+                    ClipPref.caretWidth, ClipPref.caretMaxHeight, ClipPref.snippetFilterStyle] {
             defaults.removeObject(forKey: key)
         }
         reconfigure()
@@ -107,7 +147,8 @@ final class ClipboardController: NSObject, ObservableObject {
     func setPreference(_ value: Any, key: String) {
         objectWillChange.send()
         defaults.set(value, forKey: key)
-        if key == ClipPref.caretVisibleCount {
+        if key == ClipPref.caretVisibleCount || key == ClipPref.caretWidth
+            || key == ClipPref.caretMaxHeight || key == ClipPref.snippetFilterStyle {
             popup?.reload()
             return
         }
@@ -142,8 +183,23 @@ final class ClipboardController: NSObject, ObservableObject {
         observe(NSWorkspace.activeSpaceDidChangeNotification, center: center) { [weak self] in self?.dismiss(returnFocus: false) }
     }
 
-    private func suspend(_ reason: String, value: Bool) {
-        if value { suspended.insert(reason); dismiss(returnFocus: false) } else { suspended.remove(reason) }
+    func suspend(_ reason: String, value: Bool) {
+        if value {
+            suspended.insert(reason)
+            dismiss(returnFocus: false)
+        } else {
+            // 系统在休眠、息屏与锁屏组合事件中偶发漏发单个配对通知，恢复时一并清理关联阻塞标记。
+            switch reason {
+            case "sleep", "lock":
+                suspended.subtract(["sleep", "display", "lock"])
+            case "display":
+                suspended.subtract(["display", "sleep"])
+            case "session":
+                suspended.subtract(["session", "lock"])
+            default:
+                suspended.remove(reason)
+            }
+        }
         reconfigure()
     }
 
@@ -187,10 +243,15 @@ final class ClipboardController: NSObject, ObservableObject {
     }
 
     func poll() {
-        guard monitoring, !readingSelection else { return }
+        _ = pollPasteboard()
+    }
+
+    @discardableResult
+    private func pollPasteboard() -> Bool {
+        guard monitoring, !readingSelection else { return false }
         if Date().timeIntervalSince(lastSweep) >= 3600 { sweepExpired() }
         let snapshot = pasteboard.changeCount
-        guard snapshot != change else { idleTicks = min(idleTicks + 1, 30); return }
+        guard snapshot != change else { idleTicks = min(idleTicks + 1, 30); return false }
         change = snapshot
         idleTicks = 0
         let front = NSWorkspace.shared.frontmostApplication
@@ -198,23 +259,26 @@ final class ClipboardController: NSObject, ObservableObject {
         let declared = ImagePasteboard.sourceType
         let excluded = Set(customExclusions.map { $0.lowercased() })
         let secure = IsSecureEventInputEnabled() || front.flatMap { ClipAX.focus(pid: $0.processIdentifier) }.map(ClipAX.secure) == true
-        guard ClipCapturePolicy.permits(types: types, reportedSource: nil, frontApp: front?.bundleIdentifier, exclusions: excluded, secureInput: secure) else { return }
+        guard ClipCapturePolicy.permits(types: types, reportedSource: nil, frontApp: front?.bundleIdentifier, exclusions: excluded, secureInput: secure) else { return false }
         let sourceID = types.contains(declared.rawValue) ? pasteboard.string(forType: declared) : nil
-        guard ClipCapturePolicy.permits(types: types, reportedSource: sourceID, frontApp: front?.bundleIdentifier, exclusions: excluded, secureInput: false) else { return }
+        guard ClipCapturePolicy.permits(types: types, reportedSource: sourceID, frontApp: front?.bundleIdentifier, exclusions: excluded, secureInput: false) else { return false }
         let name = sourceID.flatMap { id in NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName } ?? sourceID ?? front?.localizedName ?? ""
         let days = days, limit = limit
         let now = Date()
         if types.contains(NSPasteboard.PasteboardType.string.rawValue), let text = pasteboard.string(forType: .string),
            !text.isEmpty, text.utf8.count <= 65536 {
-            guard pasteboard.changeCount == snapshot else { return }
+            guard pasteboard.changeCount == snapshot else { return false }
             mutate { try $0.record(text, source: name, now: now, days: days, limit: limit) }
+            return true
         } else if let type = pasteboard.availableType(from: [.png, .tiff, .init("public.jpeg")]),
                   let data = pasteboard.data(forType: type), data.count <= ClipImage.maxInputBytes,
                   pasteboard.changeCount == snapshot {
             mutate { store in
                 if let image = ClipImage(data: data) { try store.record(image, source: name, now: now, days: days, limit: limit) }
             }
+            return true
         }
+        return false
     }
 
     private func mutate(_ action: @escaping @Sendable (ClipRepository) throws -> Void, then: (@MainActor () -> Void)? = nil) {
@@ -323,10 +387,18 @@ final class ClipboardController: NSObject, ObservableObject {
         generation = UUID()
         popup?.endSession()
         invocation = trigger
+        // 用户正在前台主动呼出面板，说明屏幕已解锁且处于活跃会话，清理可能残留的挂起标记。
+        if !suspended.isEmpty {
+            suspended.removeAll()
+            reconfigure()
+        }
         let panel = popup ?? idlePopup ?? ClipPopup(owner: self)
         idlePopup = nil
         popup = panel
-        refresh()
+        // 打开面板瞬间立即采集一次剪贴板，避免处于 1.2 秒空闲轮询间隔时刚复制的内容延迟出现。
+        if !pollPasteboard() {
+            refresh()
+        }
         panel.present(at: trigger.anchor)
     }
 
@@ -411,6 +483,7 @@ final class ClipboardController: NSObject, ObservableObject {
 
     @discardableResult
     func copyToClipboard(_ item: ClipItem) async -> Bool {
+        guard !Task.isCancelled, !stopped else { return false }
         guard item.isImage else {
             let copied = copyText(item.text)
             if copied { promoteHistoryItemIfNeeded(item) }
@@ -419,7 +492,8 @@ final class ClipboardController: NSObject, ObservableObject {
         let request = UUID(), session = generation, counter = pasteboard.changeCount
         copyRequest = request
         let png = try? await imageData(for: item)
-        guard !stopped, request == copyRequest, session == generation, pasteboard.changeCount == counter else { return false }
+        guard !Task.isCancelled, !stopped, request == copyRequest, session == generation,
+              pasteboard.changeCount == counter else { return false }
         guard let png, let source = CGImageSourceCreateWithData(png as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return finishWrite(false) }
         let copied = finishWrite(ImagePasteboard.write(image, png: png, to: pasteboard))
@@ -505,39 +579,69 @@ final class ClipboardController: NSObject, ObservableObject {
 
     func edit(_ item: ClipItem?, group: String = "常用") {
         guard editor == nil else { editor?.makeKeyAndOrderFront(nil); return }
-        let panel = popup
         let window = makeWindow(item == nil ? "新建片段" : "编辑片段", size: NSSize(width: 400, height: 280))
-        window.standardWindowButton(.closeButton)?.isEnabled = false
+        let draft = SnippetEditorDraft(item: item, group: group)
+        window.delegate = self
         editor = window
-        let session = generation
-        let finish: () -> Void = { [weak self, weak panel] in
-            guard let self else { return }
-            self.editor?.orderOut(nil)
-            self.editor = nil
-            if session == self.generation, let anchor = self.invocation?.anchor { panel?.present(at: anchor) }
-        }
-        window.contentView = NSHostingView(rootView: ClipEditor(item: item, group: group, controller: self, cancel: finish) { [weak self] title, category, text in
-            let id = item?.id ?? UUID()
-            self?.mutate({ try _ = $0.saveSnippet(id: id, text: text, name: title, group: category) }) {
-                finish()
-                if self?.generation == session { panel?.selectSnippet(id) }
-            }
-        })
-        panel?.hide()
+        editorDraft = draft
+        editorSession = generation
+        window.contentView = NSHostingView(rootView: ClipEditor(
+            controller: self, draft: draft,
+            cancel: { [weak window] in window?.performClose(nil) },
+            finish: { [weak window] in window?.close() }
+        ))
+        popup?.hide()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    func canQuit() -> Bool {
+        guard let draft = editorDraft else { return true }
+        guard !draft.saving else { return false }
+        guard draft.hasChanges else { return true }
+        editor?.makeKeyAndOrderFront(nil)
+        let alert = NSAlert()
+        alert.messageText = "放弃未保存的片段修改？"
+        alert.addButton(withTitle: "继续编辑")
+        alert.addButton(withTitle: "放弃修改")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender !== editor || canQuit()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === editor else { return }
+        let session = editorSession, savedID = editorDraft?.savedID
+        editorDraft = nil
+        editorSession = nil
+        editor = nil
+        // 等系统完成关窗和焦点归还，再恢复本次调用的面板。
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.generation == session, self.editor == nil, !self.stopped,
+                  let anchor = self.invocation?.anchor, let panel = self.popup else { return }
+            if let savedID { panel.selectSnippet(savedID) }
+            panel.present(at: anchor)
+        }
     }
 
     func remove(_ item: ClipItem, from hostWindow: NSWindow? = nil) {
         guard let window = hostWindow ?? popup?.window else { return }
         confirm(title: "删除「\(item.group)」中的「\(item.title)」？", detail: "", button: "删除片段", window: window) { [weak self] in
-            self?.mutate { try $0.removeSnippet(item.id) }
+            self?.changeSnippets { try $0.removeSnippet(item) }
         }
     }
 
     func removeHistoryItem(_ item: ClipItem) {
         let id = item.id
         mutate { try $0.deleteHistory(id) }
+    }
+
+    func confirmRemoveHistoryItem(_ item: ClipItem, from window: NSWindow) {
+        confirm(title: "删除这条剪贴记录？", detail: String(item.title.prefix(60)), button: "删除记录", window: window) { [weak self] in
+            self?.removeHistoryItem(item)
+        }
     }
 
     func confirmClear(from window: NSWindow) {

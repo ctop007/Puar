@@ -62,41 +62,35 @@ enum PermissionGuideStep: Int, CaseIterable, Identifiable {
 
     var summary: String {
         switch self {
-        case .accessibility: "用于识别选中文字、排列窗口与实现剪贴板一键直接粘贴。"
-        case .screenCapture: "用于区域截图、OCR 文字提取、截图翻译、屏幕录制与内录系统声音。"
-        case .microphone: "用于快捷录音、录屏时录制解说声音以及试音电平检测。"
+        case .accessibility: "用于划词翻译、直接粘贴和排列窗口。"
+        case .screenCapture: "用于截图、取字、屏幕翻译和录制画面与系统声音。"
+        case .microphone: "用于录音和录屏解说。仅录系统声音时可跳过。"
         }
     }
 
-    var features: [String] {
-        switch self {
-        case .accessibility: ["划词翻译", "窗口贴靠与分屏", "剪贴板直接粘贴", "插入点精准定位"]
-        case .screenCapture: ["区域截图与贴图", "截图取字 OCR", "截图翻译", "录屏与系统内录"]
-        case .microphone: ["一键快捷录音", "录屏麦克风解说", "输入电平试音"]
-        }
-    }
-
-    var instructions: [String] {
+    func instructions(for state: PermissionState) -> [String] {
+        guard !isGranted(in: state) else { return [] }
         switch self {
         case .accessibility:
-            return [
-                "点击下方「授权并打开系统设置」，如弹出系统提示请点“打开系统设置”。",
-                "在「辅助功能」列表中找到「Puar」，打开右侧开关。",
-                "若开关已开启但仍显示未授权，请先点减号移除旧项，再将当前应用拖入列表。"
-            ]
+            return ["打开系统设置，在「辅助功能」中找到 Puar 并打开开关。",
+                    "如果列表里没有 Puar，可从访达将它拖入列表。"]
         case .screenCapture:
-            return [
-                "点击下方「请求屏幕录制权限」，将 Puar 登记到系统隐私列表并打开设置页。",
-                "在「录屏与系统录音」列表中找到「Puar」，打开右侧开关。",
-                "授权后本向导会自动检测生效并进入下一步（若系统提示重新打开可选择稍后或重启）。"
-            ]
+            return ["在「录屏与系统录音」中允许 Puar 录制屏幕。",
+                    "如果系统提示重新打开，请先保存手头的工作。"]
         case .microphone:
-            return [
-                "点击下方「请求麦克风授权」。",
-                "在系统弹出的权限提示框中点击「允许」即可立即生效。",
-                "如之前误选了拒绝，系统设置会自动打开「麦克风」页，勾选「Puar」即可。"
-            ]
+            switch state.microphone {
+            case .notDetermined: return ["点击「请求麦克风权限」，在系统提示中选择「允许」。"]
+            case .restricted: return ["这台 Mac 限制了麦克风权限，可联系管理员或先跳过。"]
+            default: return ["打开系统设置，在「麦克风」中允许 Puar 使用麦克风。"]
+            }
         }
+    }
+
+    /// 从当前步骤向后查找，手动跳过最后一项时允许回到前面的未授权项。
+    func nextMissing(in state: PermissionState) -> Self? {
+        let steps = Self.allCases
+        return steps.first { $0.rawValue > rawValue && !$0.isGranted(in: state) }
+            ?? steps.first { $0 != self && !$0.isGranted(in: state) }
     }
 
     func grant(in state: PermissionState) -> PermissionState.Grant {
@@ -114,6 +108,7 @@ enum PermissionGuideStep: Int, CaseIterable, Identifiable {
 
 /// 独立的权限分步引导面板：启动缺失权限时弹出，逐步引导开启权限并集成开机自启动设置。
 struct PermissionOnboardingView: View {
+    static let preferredSize = NSSize(width: 580, height: 540)
     let window: () -> NSWindow?
     var read: () -> PermissionState = PermissionState.current
     var defaults: UserDefaults = .standard
@@ -126,6 +121,7 @@ struct PermissionOnboardingView: View {
     @State private var autoShowOnLaunch: Bool
     @State private var autoAdvanceTask: Task<Void, Never>?
     @Environment(\.displayScale) private var scale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         window: @escaping () -> NSWindow?,
@@ -151,29 +147,29 @@ struct PermissionOnboardingView: View {
         state.missingCount == 0
     }
 
-    private var nextMissingStep: PermissionGuideStep? {
-        let all = PermissionGuideStep.allCases
-        if let after = all.first(where: { $0.rawValue > currentStep.rawValue && !$0.isGranted(in: state) }) {
-            return after
-        }
-        return all.first(where: { !$0.isGranted(in: state) })
-    }
+    private var nextMissingStep: PermissionGuideStep? { currentStep.nextMissing(in: state) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             headerSection
             stepNavigationBar
-            if allGranted {
-                allReadyCard
-            } else {
-                activeStepCard(currentStep)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if allGranted {
+                        allReadyCard
+                    } else {
+                        activeStepCard(currentStep)
+                    }
+                    launchAtLoginCard
+                }
+                .padding(2)
             }
-            launchAtLoginCard
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize)
             footerSection
         }
-        .padding(22)
-        .frame(width: 580, height: 610)
+        .padding(.horizontal, 20)
+        .padding(.top, 10).padding(.bottom, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(HandworkStyle.canvas.ignoresSafeArea())
         .tint(HandworkStyle.accent)
         .onAppear { login.refresh() }
@@ -182,16 +178,7 @@ struct PermissionOnboardingView: View {
             login.refresh()
         }
         .modifier(ObservePermissionChanges(window: window) {
-            let latest = read()
-            guard latest != state else { return }
-            let justGrantedCurrent = !currentStep.isGranted(in: state) && currentStep.isGranted(in: latest)
-            state = latest
-            if latest.missingCount == 0 {
-                PermissionOnboardingStore.markCompletedOnce(in: defaults)
-            }
-            if justGrantedCurrent {
-                scheduleAutoAdvance(for: latest)
-            }
+            updatePermissions(read())
         })
     }
 
@@ -209,7 +196,7 @@ struct PermissionOnboardingView: View {
                         dot: true
                     )
                 }
-                Text("先开通必要的系统权限，截图翻译、划词、剪贴板粘贴与录屏录音即可顺畅生效。")
+                Text(allGranted ? "需要调整时，可在系统设置中管理权限。" : "按需开启，稍后也能在 Puar 设置中调整。")
                     .font(HandworkStyle.caption)
                     .foregroundStyle(HandworkStyle.textSecondary)
             }
@@ -225,7 +212,7 @@ struct PermissionOnboardingView: View {
                     Capsule()
                         .fill(HandworkStyle.accent)
                         .frame(width: geo.size.width * CGFloat(grantedCount) / CGFloat(PermissionGuideStep.allCases.count))
-                        .animation(.easeInOut(duration: 0.25), value: grantedCount)
+                        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: grantedCount)
                 }
             }
             .frame(height: 5)
@@ -269,6 +256,10 @@ struct PermissionOnboardingView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .disabled(allGranted)
+                    .accessibilityLabel(step.title)
+                    .accessibilityValue(step.grant(in: state).label)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
         }
@@ -292,7 +283,7 @@ struct PermissionOnboardingView: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 7) {
-                            Text("步骤 \(step.rawValue + 1)：\(step.title)")
+                            Text(step.title)
                                 .font(HandworkStyle.sectionTitle)
                                 .foregroundStyle(HandworkStyle.textPrimary)
                             HandworkBadge(text: grant.label, tone: grant.tone, dot: true)
@@ -305,22 +296,13 @@ struct PermissionOnboardingView: View {
                     Spacer(minLength: 0)
                 }
 
-                // 开通后可用的功能标签
-                HStack(spacing: 6) {
-                    ForEach(step.features, id: \.self) { feature in
-                        Text(feature)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(HandworkStyle.inkAccent)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(HandworkStyle.softAccent, in: Capsule())
-                    }
+                if !granted {
+                    HandworkDivider()
                 }
-
-                HandworkDivider()
 
                 // 分步操作指引
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(step.instructions.enumerated()), id: \.offset) { index, text in
+                    ForEach(Array(step.instructions(for: state).enumerated()), id: \.offset) { index, text in
                         HStack(alignment: .top, spacing: 8) {
                             Text("\(index + 1)")
                                 .font(.system(size: 10.5, weight: .bold).monospacedDigit())
@@ -339,9 +321,10 @@ struct PermissionOnboardingView: View {
                     if granted {
                         if let next = nextMissingStep {
                             Button {
+                                autoAdvanceTask?.cancel()
                                 currentStep = next
                             } label: {
-                                Label("继续下一项：\(next.shortTitle)", systemImage: "arrow.right")
+                                Label("继续设置\(next.shortTitle)", systemImage: "arrow.right")
                             }
                             .buttonStyle(HandworkPrimaryButtonStyle())
                         }
@@ -352,7 +335,7 @@ struct PermissionOnboardingView: View {
                             Label(primaryButtonTitle(for: step), systemImage: step == .microphone && state.microphone == .notDetermined ? "checkmark.circle" : "gearshape")
                         }
                         .buttonStyle(HandworkPrimaryButtonStyle())
-                        .disabled(step == .microphone && requestingMicrophone)
+                        .disabled(step == .microphone && (requestingMicrophone || grant == .restricted))
 
                         if step != .microphone {
                             Button("在访达中显示 Puar") {
@@ -365,6 +348,7 @@ struct PermissionOnboardingView: View {
                     Spacer()
                     if !granted, let next = nextMissingStep, next != step {
                         Button("跳过此项") {
+                            autoAdvanceTask?.cancel()
                             currentStep = next
                         }
                         .buttonStyle(HandworkSecondaryButtonStyle())
@@ -387,10 +371,10 @@ struct PermissionOnboardingView: View {
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(HandworkStyle.inkAccent)
                 }
-                Text("全部 3 项系统权限均已就绪")
+                Text("系统权限已就绪")
                     .font(HandworkStyle.sectionTitle)
                     .foregroundStyle(HandworkStyle.textPrimary)
-                Text("截图翻译、划词、剪贴板自动粘贴、窗口排列与录屏录音现已全部可用。")
+                Text("现在可以截图、录音，或在其他应用中使用划词翻译。")
                     .font(HandworkStyle.bodyFont)
                     .foregroundStyle(HandworkStyle.textSecondary)
                     .multilineTextAlignment(.center)
@@ -407,7 +391,7 @@ struct PermissionOnboardingView: View {
                     "开机自启动",
                     detail: login.requiresApproval
                         ? "已登记登录项，需在系统「登录项与扩展」中允许"
-                        : "登录 macOS 时静默在菜单栏自动启动，随时呼出工具",
+                        : "登录后在菜单栏启动",
                     icon: "power.circle"
                 ) {
                     if login.requiresApproval {
@@ -434,7 +418,7 @@ struct PermissionOnboardingView: View {
 
     private var footerSection: some View {
         HStack(spacing: 10) {
-            Toggle("缺少权限时启动自动提示", isOn: Binding(
+            Toggle("启动时提醒缺少的权限", isOn: Binding(
                 get: { autoShowOnLaunch },
                 set: {
                     autoShowOnLaunch = $0
@@ -455,19 +439,23 @@ struct PermissionOnboardingView: View {
                 .buttonStyle(HandworkPrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
             } else {
-                Button("稍后再说，进入工作台") {
+                Button("稍后设置") {
                     onFinish()
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle())
+                .keyboardShortcut(.cancelAction)
             }
         }
     }
 
     private func primaryButtonTitle(for step: PermissionGuideStep) -> String {
         switch step {
-        case .accessibility: return "授权并打开系统设置"
+        case .accessibility: return "打开辅助功能设置"
         case .screenCapture: return "请求屏幕录制权限"
-        case .microphone: return state.microphone == .notDetermined ? "立即请求麦克风授权" : "打开麦克风系统设置"
+        case .microphone:
+            if requestingMicrophone { return "正在请求…" }
+            if state.microphone == .restricted { return "麦克风受限" }
+            return state.microphone == .notDetermined ? "请求麦克风权限" : "打开麦克风设置"
         }
     }
 
@@ -483,11 +471,8 @@ struct PermissionOnboardingView: View {
                 requestingMicrophone = true
                 Task { @MainActor in
                     _ = await AVCaptureDevice.requestAccess(for: .audio)
-                    state = read()
                     requestingMicrophone = false
-                    if state.microphone == .authorized {
-                        scheduleAutoAdvance(for: state)
-                    }
+                    updatePermissions(read())
                 }
             } else {
                 PermissionState.openPrivacyPane("Privacy_Microphone")
@@ -495,16 +480,25 @@ struct PermissionOnboardingView: View {
         }
     }
 
-    /// 当用户刚刚完成当前项授权后，短暂停顿展示成功状态并自动引导至下一项未开通权限。
-    private func scheduleAutoAdvance(for latest: PermissionState) {
-        autoAdvanceTask?.cancel()
-        guard let next = PermissionGuideStep.allCases.first(where: { $0.rawValue > currentStep.rawValue && !$0.isGranted(in: latest) })
-                ?? PermissionGuideStep.allCases.first(where: { !$0.isGranted(in: latest) }) else {
-            return
-        }
-        autoAdvanceTask = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
-            currentStep = next
+    /// 系统轮询和麦克风请求回调可能同时返回，只有当前步骤刚刚完成时才自动前进。
+    private func updatePermissions(_ latest: PermissionState) {
+        guard latest != state else { return }
+        let completed = !currentStep.isGranted(in: state) && currentStep.isGranted(in: latest)
+        let wasReady = allGranted
+        state = latest
+        if latest.missingCount == 0 {
+            autoAdvanceTask?.cancel()
+            PermissionOnboardingStore.markCompletedOnce(in: defaults)
+        } else if wasReady, let missing = PermissionGuideStep.allCases.first(where: { !$0.isGranted(in: latest) }) {
+            currentStep = missing
+        } else if completed {
+            autoAdvanceTask?.cancel()
+            let step = currentStep
+            autoAdvanceTask = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+                guard currentStep == step, step.isGranted(in: state), let next = nextMissingStep else { return }
+                currentStep = next
+            }
         }
     }
 }

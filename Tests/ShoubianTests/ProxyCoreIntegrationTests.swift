@@ -146,7 +146,8 @@ final class ProxyCoreIntegrationTests: XCTestCase {
 
         try await reconfigure(.rule, useTunDNS: true)
         try await api.setSelection("SHOUBIAN", name: a.coreName)
-        for address in ["198.18.250.234", "198.19.250.234"] {
+        // 旧、新临时地址池和未被单地址规则固定的公网缓存都应恢复域名。
+        for address in ["198.18.250.234", "198.19.250.234", "203.0.113.8"] {
             let cached = try FixtureTunnel(proxyPort: mixedPort, target: address + ":80")
             XCTAssertEqual(try cached.identity(host: "cached-web.fixture.test"), "A", address)
         }

@@ -41,6 +41,7 @@ final class MenuPanel: NSObject, ObservableObject {
     @Published var query = "" {
         didSet { if oldValue != query { searchIndex = 0 } }
     }
+    @Published var nodeQuery = ""
     @Published var quick = ""
     @Published var searchIndex = 0
     @Published var editing: String?
@@ -105,7 +106,7 @@ final class MenuPanel: NSObject, ObservableObject {
             if e.type != .keyDown, !self.isOwnedWindow(e.window) { self.close(restore:false) }
             if e.type == .keyDown, e.keyCode == 53,
                e.window === panel || (e.window == nil && panel.isKeyWindow), !self.hasMarkedText {
-                self.escape()
+                self.handleEscapeKey()
                 return nil
             }
             return e
@@ -225,11 +226,21 @@ final class MenuPanel: NSObject, ObservableObject {
         openMain?()
     }
 
+    func handleEscapeKey() {
+        guard !hasMarkedText else { return }
+        if editing == "网络代理", !nodeQuery.isEmpty {
+            nodeQuery = ""
+            return
+        }
+        escape()
+    }
+
     func escape() {
         guard !hasMarkedText else { return }
         guard let current = editing else { close(); return }
         if current == "搜索", openedForSearch, previousEditors.isEmpty { close(); return }
         if current == "待办" { quick = "" }
+        if current == "网络代理" { nodeQuery = "" }
         if current == "搜索" { query = ""; searchIndex = 0 }
         editing = previousEditors.popLast()
         error = ""
@@ -257,6 +268,7 @@ final class MenuPanel: NSObject, ObservableObject {
         editing = nil
         error = ""
         query = ""
+        nodeQuery = ""
         searchIndex = 0
         if restore, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
            let prior, prior.processIdentifier != ProcessInfo.processInfo.processIdentifier, !prior.isTerminated { prior.activate(options:[]) }

@@ -9,22 +9,25 @@ struct BrightnessView: View {
         VStack(alignment: .leading, spacing: compact ? 0 : 14) {
             if !compact {
                 HStack(spacing: 12) {
-                    Text("已连接 \(model.rows.count) 台显示器")
-                        .font(HandworkStyle.rowTitle.monospacedDigit())
+                    if model.isRefreshing {
+                        ProgressView().controlSize(.small)
+                        Text("正在检测显示器…").font(HandworkStyle.rowTitle)
+                    } else {
+                        Text("已连接 \(model.rows.count) 台显示器")
+                            .font(HandworkStyle.rowTitle.monospacedDigit())
+                    }
                     Spacer(minLength: 4)
                     if model.controllableCount > 1 {
                         Toggle("多屏同步调节", isOn: $model.syncEnabled)
                             .toggleStyle(HandworkSwitchToggleStyle()).controlSize(.small)
                             .help("使用同一亮度百分比调节所有可控显示器")
                     }
-                    Button(action: model.refresh) {
-                        Label("刷新显示器", systemImage: "arrow.clockwise")
-                    }
+                    Button(action: model.refresh) { Label("刷新", systemImage: "arrow.clockwise") }
                     .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
-                    .disabled(model.isRefreshing)
+                    .disabled(model.isRefreshing).help("重新检测显示器与背光")
                 }
             }
-            if model.rows.isEmpty {
+            if model.rows.isEmpty && !model.isRefreshing {
                 if compact {
                     HStack {
                         Text("未检测到显示器").font(HandworkStyle.caption)
@@ -42,7 +45,8 @@ struct BrightnessView: View {
                 if compact {
                     MenuBrightnessRow(row: row, range: range, set: { model.set($0, for: row) })
                 } else {
-                    BrightnessCard(row: row, sharedRange: range, set: { model.set($0, for: row) })
+                    BrightnessCard(row: row, sharedRange: range, synchronized: model.syncEnabled && model.controllableCount > 1,
+                                   set: { model.set($0, for: row) })
                 }
             }
         }
@@ -69,9 +73,11 @@ struct MenuBrightnessRow: View {
             if row.adjustmentRange != nil, let range {
                 BrightnessTrack(value: row.value, range: range, label: row.name + "亮度", set: set, compact: true)
                 if row.failed {
-                    Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(HandworkStyle.warningInk)
-                        .accessibilityLabel("未能确认亮度，请重试").help("未能确认亮度，请重试")
+                    Button(action: row.retry) {
+                        Image(systemName: "arrow.clockwise").foregroundStyle(HandworkStyle.warningInk)
+                    }
+                    .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
+                    .accessibilityLabel("重试调节" + row.name).help("未能确认亮度，点此重试")
                 }
             } else {
                 Spacer()
@@ -88,6 +94,7 @@ struct MenuBrightnessRow: View {
 private struct BrightnessCard: View {
     @ObservedObject var row: BrightnessRow
     let sharedRange: ClosedRange<Double>?
+    let synchronized: Bool
     let set: (Double) -> Void
 
     var body: some View {
@@ -104,12 +111,15 @@ private struct BrightnessCard: View {
                         Text(verbatim: row.name).font(HandworkStyle.cardTitle)
                             .lineLimit(1).truncationMode(.middle).help(row.name)
                         switch row.mode {
-                        case .hardware: HandworkBadge(text: "硬件背光 / DDC", tone: .accent)
+                        case .hardware: HandworkBadge(text: row.usesSoftwareShade ? "背光 + 软件调暗" : "硬件背光", tone: .accent)
                         case .software: HandworkBadge(text: "软件调暗", tone: .warning)
                         default: EmptyView()
                         }
                     }
                     Spacer(minLength: 4)
+                    if row.adjustmentRange != nil {
+                        presets
+                    }
                 }
                 if let range = row.adjustmentRange {
                     BrightnessTrack(value: row.value, range: sharedRange ?? range,
@@ -124,10 +134,31 @@ private struct BrightnessCard: View {
                                          message: "当前连接无法独立调节亮度")
                 }
                 if row.failed {
-                    HandworkStatusBanner(tone: .warning, message: "未能确认亮度，请重试。")
+                    HandworkStatusBanner(tone: .warning, message: "未能确认亮度", actionTitle: "重试", action: row.retry)
                 }
             }
         }
+    }
+
+    private var presets: some View {
+        HStack(spacing: 5) {
+            ForEach([25, 50, 75, 100], id: \.self) { percent in
+                let selected = Int((row.value * 100).rounded()) == percent
+                let title = (synchronized ? "所有显示器" : row.name) + "亮度调至 \(percent)%"
+                Button { set(Double(percent) / 100) } label: {
+                    Text(verbatim: "\(percent)%").monospacedDigit().frame(minWidth: 31)
+                }
+                .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                .overlay {
+                    if selected {
+                        HandworkStyle.shape(HandworkStyle.Radius.button).strokeBorder(HandworkStyle.accent, lineWidth: 1.5)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityLabel(title).help(title)
+            }
+        }.fixedSize()
     }
 }
 
@@ -141,6 +172,7 @@ private struct BrightnessTrack: View {
     @Environment(\.displayScale) private var scale
     @GestureState private var dragging = false
     @State private var hovered = false
+    @FocusState private var focused: Bool
 
     var compact = false
     private var trackHeight: CGFloat { compact ? 22 : 30 }
@@ -165,14 +197,15 @@ private struct BrightnessTrack: View {
                             .frame(width: diameter, height: diameter)
                             .padding(.trailing, 1)
                     }
-                readout.foregroundStyle(HandworkStyle.textPrimary)
-                readout.foregroundStyle(Color(white: 0.24))
-                    .mask(alignment: .leading) { filled }
+                // 低亮度时将读数移到另一端，不让圆形滑块遮住百分比。
+                let onFill = fillWidth >= trackHeight + (compact ? 60 : 78)
+                readout.foregroundStyle(onFill ? Color(white: 0.24) : HandworkStyle.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: onFill ? .leading : .trailing)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .overlay {
-                capsule.strokeBorder(Color.primary.opacity(hovered || dragging ? 0.28 : 0.14),
-                                     lineWidth: HandworkStyle.hairline(scale))
+                capsule.strokeBorder(focused ? HandworkStyle.accent : Color.primary.opacity(hovered || dragging ? 0.28 : 0.14),
+                                     lineWidth: focused ? 1.5 : HandworkStyle.hairline(scale))
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
@@ -185,7 +218,7 @@ private struct BrightnessTrack: View {
         }
         .frame(height: trackHeight)
         .onHover { hovered = $0 }
-        .focusable(true, interactions: .edit).focusEffectDisabled()
+        .focusable(true, interactions: .edit).focused($focused).focusEffectDisabled()
         .onKeyPress(.leftArrow) { adjust(value + (reversed ? 0.01 : -0.01)); return .handled }
         .onKeyPress(.rightArrow) { adjust(value + (reversed ? -0.01 : 0.01)); return .handled }
         // 外观由轨道绘制，向辅助功能提供原生滑杆的角色、取值范围和百分之一步进。
@@ -205,7 +238,7 @@ private struct BrightnessTrack: View {
         }
         .font(.system(size: compact ? 10.5 : 12.5, weight: .medium))
         .padding(.horizontal, compact ? 7 : 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .fixedSize()
         .allowsHitTesting(false)
     }
 

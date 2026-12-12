@@ -50,7 +50,8 @@ final class ProxySubscriptionTests: XCTestCase {
         let domain = "relay-snapshot-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
-        let model = ProxyController(defaults: defaults, sessionsRoot: directory) { _ in }
+        let model = ProxyController(defaults: defaults, sessionsRoot: directory,
+                                    systemSettings: .init(pending: { false }), saveLibrary: { _ in })
         model.corePath = ""
         let remote = try RelayImport.remote("https://demo.invalid/subscription")
         func bytes(_ names: [String], suffix: String) throws -> Data {
@@ -219,6 +220,7 @@ final class ProxySubscriptionTests: XCTestCase {
         let model = ProxyController(
             defaults: defaults,
             sessionsRoot: dir,
+            systemSettings: .init(pending: { false }),
             readLibrary: { try RelayFiles.read(from: dir) },
             resetLibraryStore: { try RelayFiles.backupAndReset(in: dir) },
             saveLibrary: { try RelayFiles.save($0, to: dir) }
@@ -266,7 +268,8 @@ final class ProxySubscriptionTests: XCTestCase {
         defaults.set(port, forKey: "relay.port")
         defaults.set(RelayRoute.global.rawValue, forKey: "relay.route")
         defaults.set(env["SHOUBIAN_TEST_MIHOMO"], forKey: "relay.core")
-        let model = ProxyController(defaults: defaults, sessionsRoot: directory, watchExecutable: URL(fileURLWithPath: watcher)) { _ in }
+        let model = ProxyController(defaults: defaults, sessionsRoot: directory,
+                                    watchExecutable: URL(fileURLWithPath: watcher), saveLibrary: { _ in })
         defer { model.shutdown() }
         XCTAssertEqual(model.access, .local)
         model.address = try String(contentsOfFile: path, encoding: .utf8)
@@ -298,7 +301,7 @@ final class ProxySubscriptionTests: XCTestCase {
         let domain = "relay-preview-test-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
-        let model = ProxyController(defaults: defaults)
+        let model = ProxyController(defaults: defaults, systemSettings: .init(pending: { false }))
         let sourceID = UUID()
         let fixture = #"{"proxies":[{"name":"合成甲","type":"http","server":"127.0.0.1","port":18001}]}"#
         model.preview = try RelayImport.parse(Data(fixture.utf8), source: sourceID, address: nil, name: "临时配置")
@@ -318,10 +321,11 @@ final class ProxySubscriptionTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: domain) }
         let store = directory.appendingPathComponent("controlled-library.json")
         var writable = true
-        let model = ProxyController(defaults: defaults, sessionsRoot: directory) { value in
+        let model = ProxyController(defaults: defaults, sessionsRoot: directory, systemSettings: .init(pending: { false }), saveLibrary: { value in
             guard writable else { throw CocoaError(.fileWriteNoPermission) }
             try JSONEncoder().encode(value).write(to: store, options: .atomic)
-        }
+        })
+        model.corePath = ""
         let file = directory.appendingPathComponent("节点.json")
         let names = ["首选", "备用", "第三项"]
         func writeSource(_ names: [String]) throws {

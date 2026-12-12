@@ -31,6 +31,35 @@ struct TransferTrustedDevice: Codable, Equatable, Identifiable {
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
     }
+
+    /// 同名设备共用配对时间标记。界面上显示的时间也相同时，按设备标识排序编号，避免按在线顺序跳号。
+    func displayName(among devices: [Self]) -> String {
+        let others = devices.filter { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        guard !others.isEmpty else { return name }
+        let style = Date.FormatStyle.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(Locale(identifier: "zh_CN"))
+        let time = pairedAt.formatted(style)
+        let label = name + " · " + time + " 配对"
+        let matching = others.filter { $0.pairedAt.formatted(style) == time }
+        guard !matching.isEmpty else { return label }
+        let index = matching.filter { $0.id.uuidString < id.uuidString }.count + 1
+        return label + " · \(index)"
+    }
+
+    static func cleanName(_ value: String) -> String {
+        let words = value.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+        return String(words.filter { !$0.isEmpty }.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+    }
+}
+
+/// 重试只认同一台受信设备、同一次选取。重传的文件名或长度变化时必须重新选择。
+struct TransferUploadKey: Codable, Equatable {
+    let deviceID: UUID
+    let requestID: UUID
+    let fileName: String
+
+    func matchesRequest(_ other: TransferUploadKey) -> Bool {
+        deviceID == other.deviceID && requestID == other.requestID
+    }
 }
 
 /// 已接收完成的文件历史记录。
@@ -41,14 +70,17 @@ struct TransferRecord: Codable, Equatable, Identifiable {
     let size: Int64
     let senderName: String
     let receivedAt: Date
+    let uploadKey: TransferUploadKey?
 
-    init(id: UUID = UUID(), fileName: String, savedPath: String, size: Int64, senderName: String, receivedAt: Date = Date()) {
+    init(id: UUID = UUID(), fileName: String, savedPath: String, size: Int64, senderName: String,
+         receivedAt: Date = Date(), uploadKey: TransferUploadKey? = nil) {
         self.id = id
         self.fileName = fileName
         self.savedPath = savedPath
         self.size = size
         self.senderName = senderName
         self.receivedAt = receivedAt
+        self.uploadKey = uploadKey
     }
 
     var fileURL: URL { URL(fileURLWithPath: savedPath) }
@@ -95,7 +127,7 @@ struct ActiveTransfer: Equatable, Identifiable {
 
 /// 电脑发往手机的文件传输状态。
 enum OutgoingTransferStatus: String, Codable, Equatable {
-    case waiting, sending, delivered, failed
+    case choosingRecipient, waiting, sending, awaitingReceipt, delivered, failed
 }
 
 /// 电脑通过右键菜单或工作台发往手机的文件条目。
@@ -106,7 +138,9 @@ struct OutgoingTransferItem: Equatable, Identifiable {
     let size: Int64
     var sentBytes: Int64
     var status: OutgoingTransferStatus
+    var recipientID: UUID?
     var deliveredTo: String?
+    var failureMessage: String?
     let createdAt: Date
 
     init(id: UUID = UUID(),
@@ -115,6 +149,7 @@ struct OutgoingTransferItem: Equatable, Identifiable {
          size: Int64,
          sentBytes: Int64 = 0,
          status: OutgoingTransferStatus = .waiting,
+         recipientID: UUID? = nil,
          deliveredTo: String? = nil,
          createdAt: Date = Date()) {
         self.id = id
@@ -122,7 +157,8 @@ struct OutgoingTransferItem: Equatable, Identifiable {
         self.filePath = filePath
         self.size = size
         self.sentBytes = sentBytes
-        self.status = status
+        self.status = recipientID == nil && status == .waiting ? .choosingRecipient : status
+        self.recipientID = recipientID
         self.deliveredTo = deliveredTo
         self.createdAt = createdAt
     }
@@ -130,9 +166,22 @@ struct OutgoingTransferItem: Equatable, Identifiable {
     var fileURL: URL { URL(fileURLWithPath: filePath) }
 
     var progress: Double {
-        if status == .delivered { return 1 }
+        if status == .delivered || status == .awaitingReceipt { return 1 }
         guard size > 0 else { return 0 }
         return min(1, max(0, Double(sentBytes) / Double(size)))
+    }
+
+    func isVisible(to device: TransferTrustedDevice) -> Bool {
+        guard recipientID == device.id else { return false }
+        return status == .waiting || status == .sending || status == .awaitingReceipt
+    }
+
+    mutating func assign(to device: TransferTrustedDevice?) {
+        recipientID = device?.id
+        deliveredTo = device?.name
+        status = device == nil ? .choosingRecipient : .waiting
+        sentBytes = 0
+        failureMessage = nil
     }
 }
 
@@ -233,6 +282,9 @@ final class TransferStore {
         if config.qrPairCode.isEmpty {
             config.qrPairCode = TransferTokenGenerator.randomHex(byteCount: 16)
         }
+        if config.requirePasscode && !(4...16).contains(config.passcode.trimmingCharacters(in: .whitespacesAndNewlines).count) {
+            config.passcode = TransferTokenGenerator.numericPasscode()
+        }
         if config.saveDirectoryPath.isEmpty {
             config.saveDirectoryPath = Self.defaultDownloadsURL.path
         }
@@ -280,13 +332,17 @@ enum TransferFilenameResolver {
             formatter.dateFormat = "yyyyMMdd-HHmmss"
             return "file-\(formatter.string(from: Date()))"
         }
-        if name.count > 180 {
-            let ext = (name as NSString).pathExtension
-            let stem = (name as NSString).deletingPathExtension
-            let maxStem = max(1, 180 - (ext.isEmpty ? 0 : ext.count + 1))
-            name = ext.isEmpty ? String(stem.prefix(maxStem)) : "\(stem.prefix(maxStem)).\(ext)"
+        // 按字节而非字数为外接磁盘和重名编号留出空间，避免截断中文、表情或文件扩展名。
+        guard name.count > 180 || name.utf8.count > 240 else { return name }
+        let ext = (name as NSString).pathExtension
+        let suffix = ext.isEmpty || ext.utf8.count > 40 ? "" : "." + ext
+        let stem = suffix.isEmpty ? name : (name as NSString).deletingPathExtension
+        var result = ""
+        for character in stem.prefix(180 - suffix.count) {
+            guard result.utf8.count + character.utf8.count + suffix.utf8.count <= 240 else { break }
+            result.append(character)
         }
-        return name
+        return (result.isEmpty ? "file" : result) + suffix
     }
 
     /// 在目标目录下生成不与现有文件冲突的最终保存路径。
@@ -308,6 +364,16 @@ enum TransferFilenameResolver {
         let suffix = UUID().uuidString.prefix(8)
         let fallback = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
         return directory.appendingPathComponent(fallback, isDirectory: false)
+    }
+
+    /// 两台手机可能同时传来同名文件。仅在落盘瞬间串行分配名称，不影响传输速度。
+    private static let commitLock = NSLock()
+    static func commit(_ temporary: URL, in directory: URL, rawFileName: String) throws -> URL {
+        commitLock.lock()
+        defer { commitLock.unlock() }
+        let destination = uniqueURL(in: directory, rawFileName: rawFileName)
+        try FileManager.default.moveItem(at: temporary, to: destination)
+        return destination
     }
 }
 
@@ -366,8 +432,19 @@ enum TransferQRCode {
     }
 }
 
-/// 文件大小与速率的中文友好格式化工具。
+/// 快传记录时间、文件大小与速率的中文格式。
 enum TransferFormatter {
+    static func relativeTime(_ date: Date, now: Date = Date()) -> String {
+        let elapsed = now.timeIntervalSince(date)
+        if abs(elapsed) < 60 { return "刚刚" }
+        let locale = Locale(identifier: "zh_CN")
+        if elapsed < 0 { return date.formatted(.dateTime.month().day().hour().minute().locale(locale)) }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = locale
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+
     static func byteCount(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
     }

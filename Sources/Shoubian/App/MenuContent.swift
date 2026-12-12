@@ -77,9 +77,9 @@ struct MenuContent: View {
     private var tasksSelected: Bool { hasTasks && model.collapsed }
     private var pending: [DeskItem] { desk.pendingTodos }
     private var results: [MenuCommand] {
-        let terms = model.query.split(whereSeparator: \.isWhitespace)
+        let search = CommandSearch(model.query)
         let layouts: [ToolAction]
-        if !terms.isEmpty, let target = model.prior, app.windows.ignored[target.bundleIdentifier ?? ""] == nil {
+        if !search.isEmpty, let target = model.prior, app.windows.ignored[target.bundleIdentifier ?? ""] == nil {
             let multipleScreens = NSScreen.screens.count > 1
             layouts = WindowCommand.allCases.filter { !$0.changesDisplay || multipleScreens }.map(ToolAction.window)
         } else {
@@ -87,7 +87,17 @@ struct MenuContent: View {
         }
         let commands = (toolboxActions + [.proxy, .brightness] + layouts).filter(app.enabled).map(MenuCommand.tool)
             + (hasTasks ? [.quickTask] : []) + [.workspace, .settings]
-        return commands.filter { $0.matches(terms) }
+        guard !search.isEmpty else { return commands }
+        let destinations = WorkspaceCommand.destinations.filter {
+            $0 != .destination(.notes) && $0 != .destination(.todos) && $0.isEnabled(in: app)
+        }
+        let links = (destinations + WorkspaceCommand.settingsPages).map(MenuCommand.open)
+        return search.ranked(commands + links) { command in
+            if case .tool(let tool) = command {
+                return command.rank(in: search, shortcut: keys.workspaceShortcut(for: tool))
+            }
+            return command.rank(in: search)
+        }
     }
 
     var body: some View {
@@ -102,10 +112,11 @@ struct MenuContent: View {
                     MenuRelayDashboard(relay: app.workspaceRelay, configure: {
                         model.close(restore: false)
                         app.showSettings(page: "智能路由")
-                    }, openWorkspace: {
+                    }, openWorkspace: { target in
                         model.close(restore: false)
                         app.showWorkspace(.proxy)
-                    }, resize: model.resizeToContent)
+                        if let target, app.workspacePage == .proxy { target.open(in: app) }
+                    }, resize: model.resizeToContent, query: $model.nodeQuery)
                 } else if searching {
                     searchView
                 } else if model.editing == "待办", model.returnsToSearch, hasTasks {
@@ -388,7 +399,10 @@ struct MenuContent: View {
                         if commands.indices.contains(model.searchIndex) { reader.scrollTo(commands[model.searchIndex]) }
                     }
                     .onChange(of: commands) {
-                        if let first = commands.first { reader.scrollTo(first, anchor: .top) }
+                        model.moveSearch(0, count: commands.count)
+                        if commands.indices.contains(model.searchIndex) {
+                            reader.scrollTo(commands[model.searchIndex], anchor: .top)
+                        }
                     }
                 }
                 .padding(4).modifier(MenuCard())
@@ -419,6 +433,10 @@ struct MenuContent: View {
         case .tool(let tool): invoke(tool)
         case .quickTask: model.begin("待办")
         case .workspace: model.showMain()
+        case .open(let command):
+            model.close(restore: false)
+            if case .destination = command { app.showWorkspace() }
+            command.perform(in: app)
         case .settings:
             model.close(restore: false)
             app.showSettings()
@@ -650,10 +668,10 @@ struct MenuContent: View {
     private func menuUpdateButton(for release: AppReleaseInfo) -> some View {
         let info: (symbol: String, text: String, ready: Bool) = {
             switch updater.state {
-            case .downloading(_, let progress, _, _):
-                return ("arrow.down", "\(Int(progress * 100))%", false)
-            case .readyToInstall:
-                return ("arrow.up", "重启更新", true)
+            case .downloading(_, let progress, _, let total):
+                return ("arrow.down", total > 0 ? "\(Int(progress * 100))%" : "下载中", false)
+            case .readyToInstall(_, let file):
+                return ("arrow.up", file.pathExtension.lowercased() == "dmg" ? "已下载" : "重启更新", true)
             default:
                 return ("arrow.up", "更新", false)
             }

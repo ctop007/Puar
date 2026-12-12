@@ -8,6 +8,139 @@ import '../services/storage_service.dart';
 import '../services/transfer_client.dart';
 import 'scanner_page.dart';
 
+/// 初次配对和重新授权都留在选中的电脑上。密码不对时只等用户重新输入，不重发旧密码。
+Future<void> pairWithPrompt(
+  BuildContext context, {
+  required String deviceName,
+  required bool requiresPasscode,
+  required Future<void> Function(String?) submit,
+}) async {
+  String? error;
+  while (true) {
+    if (!context.mounted) return;
+    String? code;
+    if (requiresPasscode || error != null) {
+      code = await _showPairPasscodeDialog(context, deviceName, error);
+      if (code == null || !context.mounted) return;
+    }
+    try {
+      await submit(code);
+      return;
+    } on TransferClientException catch (failure) {
+      if (failure.statusCode != 401) rethrow;
+      error = failure.message;
+    }
+  }
+}
+
+Future<String?> _showPairPasscodeDialog(BuildContext context, String deviceName, String? error) {
+  String input = '';
+  bool hidden = true;
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (context, update) {
+        final valid = input.trim().isNotEmpty;
+        void submit() {
+          if (valid) Navigator.of(ctx).pop(input.trim());
+        }
+
+        return AlertDialog(
+          scrollable: true,
+          title: Text(deviceName, maxLines: 2, overflow: TextOverflow.ellipsis),
+          content: TextField(
+            autofocus: true,
+            obscureText: hidden,
+            autocorrect: false,
+            enableSuggestions: false,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              labelText: '连接密码',
+              errorText: error,
+              errorMaxLines: 2,
+              border: const OutlineInputBorder(),
+              suffixIcon: IconButton(
+                tooltip: hidden ? '显示密码' : '隐藏密码',
+                onPressed: () => update(() => hidden = !hidden),
+                icon: Icon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined, size: 20),
+              ),
+            ),
+            onChanged: (v) => update(() {
+              input = v;
+              error = null;
+            }),
+            onSubmitted: (_) => submit(),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+            FilledButton(onPressed: valid ? submit : null, child: const Text('连接')),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+/// 两个入口共用同一编辑框，保存失败时保留输入供重试。
+Future<String?> editPhoneName(BuildContext context, String current, StorageService storage) {
+  var input = current;
+  var saving = false;
+  String? error;
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (context, update) {
+        final valid = !saving && input.trim().isNotEmpty && input.trim() != current;
+        Future<void> save() async {
+          if (!valid || saving) return;
+          final value = input.trim();
+          update(() => saving = true);
+          try {
+            await storage.setClientName(value);
+            if (ctx.mounted && ModalRoute.of(ctx)?.isCurrent == true) Navigator.of(ctx).pop(value);
+          } catch (_) {
+            if (!context.mounted) return;
+            update(() {
+              saving = false;
+              error = '名称保存失败，请重试';
+            });
+          }
+        }
+
+        return PopScope<String>(
+          canPop: !saving,
+          child: AlertDialog(
+            title: const Text('本机名称'),
+            scrollable: true,
+            content: TextFormField(
+              initialValue: current,
+              readOnly: saving,
+              maxLength: 40,
+              autofocus: true,
+              textInputAction: TextInputAction.done,
+              onChanged: (value) => update(() {
+                input = value;
+                error = null;
+              }),
+              decoration: InputDecoration(
+                hintText: '显示在电脑端的手机名称',
+                errorText: error,
+                errorMaxLines: 2,
+                border: const OutlineInputBorder(),
+              ),
+              onFieldSubmitted: (_) => save(),
+            ),
+            actions: [
+              TextButton(onPressed: saving ? null : () => Navigator.of(ctx).pop(), child: const Text('取消')),
+              FilledButton(onPressed: valid ? save : null, child: Text(saving ? '保存中…' : '保存')),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
 /// 二级页面：集中提供扫码连接、手动输入地址与局域网 UDP 嗅探发现。
 /// 配对成功后直接返回 [SavedComputer]，由首页接管保存并跳转至传输页。
 class ConnectDevicePage extends StatefulWidget {
@@ -36,8 +169,12 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
   List<DiscoveredComputer> _devices = [];
   StreamSubscription<List<DiscoveredComputer>>? _sub;
   late String _clientName;
-  bool _busy = false;
+  TransferCancellation? _attempt;
+  bool get _busy => _attempt != null;
+  Timer? _searchTimer;
+  bool _searchExpired = false;
   String? _busyText;
+  String _manualAddress = '';
 
   @override
   void initState() {
@@ -45,76 +182,119 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
     _clientName = widget.clientName;
     _devices = widget.discovery.currentDevices;
     _sub = widget.discovery.devicesStream.listen((list) {
-      if (mounted) setState(() => _devices = list);
+      if (!mounted) return;
+      final lostLastDevice = _devices.isNotEmpty && list.isEmpty;
+      setState(() => _devices = list);
+      if (lostLastDevice) _startSearchTimeout();
     });
-    widget.discovery.sendProbeNow();
+    _refreshNearby();
+  }
+
+  void _startSearchTimeout() {
+    _searchTimer?.cancel();
+    _searchExpired = false;
+    if (_devices.isNotEmpty) return;
+    _searchTimer = Timer(const Duration(seconds: 7), () {
+      if (mounted && _devices.isEmpty) setState(() => _searchExpired = true);
+    });
+  }
+
+  Future<void> _refreshNearby() async {
+    if (_searchExpired) setState(() => _searchExpired = false);
+    _startSearchTimeout();
+    await widget.discovery.sendProbeNow();
   }
 
   @override
   void dispose() {
+    _attempt?.cancel();
+    _searchTimer?.cancel();
     _sub?.cancel();
     super.dispose();
   }
 
   Future<void> _scanQr() async {
-    final payload = await Navigator.of(context).push<QrPairPayload>(
-      MaterialPageRoute(builder: (_) => const ScannerPage()),
-    );
-    if (payload == null || !mounted) return;
+    final result = await Navigator.of(context)
+        .push<ScanResult>(MaterialPageRoute(builder: (_) => const ScannerPage()));
+    if (result == null || !mounted) return;
+    final payload = result.payload;
+    if (payload == null) {
+      await _manualConnect();
+      return;
+    }
 
-    await _runBusy('正在连接 ${payload.deviceName}…', () async {
+    await _runBusy('正在连接 ${payload.deviceName}…', (attempt) async {
       final paired = await widget.client.pairWithQr(
         payload: payload,
         clientId: widget.clientId,
         clientName: _clientName,
+        cancellation: attempt,
       );
+      if (attempt.cancelled || !mounted) return;
       await widget.storage.upsertSavedComputer(paired);
-      if (mounted) Navigator.of(context).pop(paired);
+      if (mounted && !attempt.cancelled) Navigator.of(context).pop(paired);
     });
   }
 
   Future<void> _manualConnect() async {
-    final controller = TextEditingController();
-    final raw = await showDialog<String>(
+    String input = _manualAddress;
+    String? error;
+    final address = await showDialog<ComputerAddress>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('输入电脑地址'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: TextInputType.url,
-          decoration: const InputDecoration(
-            hintText: '192.168.1.105:52310',
-            border: OutlineInputBorder(),
-          ),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(controller.text), child: const Text('下一步')),
-        ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, update) {
+          void submit() {
+            final value = ComputerAddress.tryParse(input);
+            if (value == null) {
+              update(() => error = '请输入有效的电脑地址和端口');
+            } else {
+              Navigator.of(ctx).pop(value);
+            }
+          }
+
+          return AlertDialog(
+            scrollable: true,
+            title: const Text('输入电脑地址'),
+            content: TextFormField(
+              initialValue: _manualAddress,
+              autofocus: true,
+              autocorrect: false,
+              keyboardType: TextInputType.url,
+              textInputAction: TextInputAction.next,
+              decoration: InputDecoration(
+                hintText: '192.168.1.105:52310',
+                errorText: error,
+                errorMaxLines: 2,
+                border: const OutlineInputBorder(),
+              ),
+              onChanged: (text) => update(() {
+                input = text;
+                error = null;
+              }),
+              onFieldSubmitted: (_) => submit(),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+              FilledButton(onPressed: input.trim().isEmpty ? null : submit, child: const Text('下一步')),
+            ],
+          );
+        },
       ),
     );
-    if (raw == null || raw.trim().isEmpty || !mounted) return;
-
-    final cleaned = raw.trim().replaceFirst(RegExp(r'^https?://'), '');
-    final parts = cleaned.split(':');
-    final host = parts.first.trim();
-    final port = parts.length > 1
-        ? (int.tryParse(parts[1].trim()) ?? TransferProtocol.defaultHttpPort)
-        : TransferProtocol.defaultHttpPort;
-    if (host.isEmpty) {
-      _toast('请输入有效的 IP 地址');
-      return;
-    }
-
+    if (address == null || !mounted) return;
+    final host = address.host;
+    final port = address.port;
+    // 只在当前页面保留电脑地址，不存粘贴链接里的临时配对码。
+    _manualAddress = host.contains(':') ? '[$host]:$port' : '$host:$port';
     ComputerPublicInfo? info;
-    await _runBusy('正在连接 $host:$port…', () async {
-      info = await widget.client.fetchInfo(host, port);
+    await _runBusy('正在连接 $host:$port…', (attempt) async {
+      final reply = await widget.client.fetchInfo(host, port, cancellation: attempt);
+      if (!attempt.cancelled) info = reply;
     });
     if (info == null || !mounted) return;
 
     await _pairByPasscode(
+      deviceId: info!.deviceId,
       deviceName: info!.deviceName,
       hosts: [host],
       port: port,
@@ -124,6 +304,7 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
 
   Future<void> _connectDiscovered(DiscoveredComputer device) async {
     await _pairByPasscode(
+      deviceId: device.deviceId,
       deviceName: device.deviceName,
       hosts: device.hosts,
       port: device.port,
@@ -132,91 +313,66 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
   }
 
   Future<void> _pairByPasscode({
+    required String deviceId,
     required String deviceName,
     required List<String> hosts,
     required int port,
     required bool requiresPasscode,
   }) async {
-    String? passcode;
-    if (requiresPasscode) {
-      final controller = TextEditingController();
-      passcode = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(deviceName),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: const InputDecoration(
-              hintText: '输入电脑端连接密码',
-              border: OutlineInputBorder(),
-            ),
-            onSubmitted: (v) => Navigator.of(ctx).pop(v),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(controller.text), child: const Text('连接')),
-          ],
-        ),
-      );
-      if (passcode == null || !mounted) return;
-    }
-
-    await _runBusy('正在配对 $deviceName…', () async {
-      final paired = await widget.client.pairWithPasscode(
-        hosts: hosts,
-        port: port,
-        passcode: passcode,
-        clientId: widget.clientId,
-        clientName: _clientName,
-      );
-      await widget.storage.upsertSavedComputer(paired);
-      if (mounted) Navigator.of(context).pop(paired);
-    });
+    await pairWithPrompt(
+      context,
+      deviceName: deviceName,
+      requiresPasscode: requiresPasscode,
+      submit: (passcode) => _runBusy('正在配对 $deviceName…', (attempt) async {
+        final paired = await widget.client.pairWithPasscode(
+          hosts: hosts,
+          port: port,
+          passcode: passcode,
+          expectedDeviceId: deviceId,
+          clientId: widget.clientId,
+          clientName: _clientName,
+          cancellation: attempt,
+        );
+        if (attempt.cancelled || !mounted) return;
+        await widget.storage.upsertSavedComputer(paired);
+        if (mounted && !attempt.cancelled) Navigator.of(context).pop(paired);
+      }, promptOnUnauthorized: true),
+    );
   }
 
   Future<void> _editPhoneName() async {
-    final controller = TextEditingController(text: _clientName);
-    final updated = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('本机名称'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: '显示在电脑端的手机名称',
-            border: OutlineInputBorder(),
-          ),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(controller.text), child: const Text('保存')),
-        ],
-      ),
-    );
-    if (updated == null || updated.trim().isEmpty) return;
-    final trimmed = updated.trim();
-    await widget.storage.setClientName(trimmed);
-    widget.onClientNameChanged(trimmed);
-    if (mounted) setState(() => _clientName = trimmed);
+    final updated = await editPhoneName(context, _clientName, widget.storage);
+    if (updated == null || !mounted) return;
+    widget.onClientNameChanged(updated);
+    setState(() => _clientName = updated);
   }
 
-  Future<void> _runBusy(String text, Future<void> Function() task) async {
+  void _cancelConnection() {
+    _attempt?.cancel();
+    setState(() => _attempt = null);
+  }
+
+  Future<void> _runBusy(
+    String text,
+    Future<void> Function(TransferCancellation) task, {
+    bool promptOnUnauthorized = false,
+  }) async {
     if (_busy) return;
+    final attempt = TransferCancellation();
     setState(() {
-      _busy = true;
+      _attempt = attempt;
       _busyText = text;
     });
     try {
-      await task();
+      await task(attempt);
     } catch (e) {
-      _toast(e.toString());
+      if (attempt.cancelled || !mounted) return;
+      if (promptOnUnauthorized && e is TransferClientException && e.statusCode == 401) rethrow;
+      _toast(e is TransferClientException ? e.message : '暂时无法连接，请重试');
     } finally {
-      if (mounted) {
+      if (mounted && _attempt == attempt) {
         setState(() {
-          _busy = false;
+          _attempt = null;
           _busyText = null;
         });
       }
@@ -238,7 +394,7 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
           IconButton(
             tooltip: '本机名称',
             icon: const Icon(Icons.edit_outlined, size: 20),
-            onPressed: _editPhoneName,
+            onPressed: _busy ? null : _editPhoneName,
           ),
         ],
       ),
@@ -246,10 +402,11 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
         children: [
           RefreshIndicator(
             onRefresh: () async {
-              await widget.discovery.sendProbeNow();
+              await _refreshNearby();
               await Future<void>.delayed(const Duration(milliseconds: 450));
             },
             child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
               children: [
                 Row(
@@ -284,7 +441,7 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
                     ),
                     const Spacer(),
                     TextButton(
-                      onPressed: () => widget.discovery.sendProbeNow(),
+                      onPressed: _busy ? null : _refreshNearby,
                       style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                       child: const Text('刷新'),
                     ),
@@ -297,10 +454,15 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
                       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 36),
                       child: Column(
                         children: [
-                          Icon(Icons.radar_rounded, size: 28, color: colors.onSurfaceVariant),
+                          Icon(
+                            _searchExpired ? Icons.wifi_find_rounded : Icons.radar_rounded,
+                            size: 28,
+                            color: colors.onSurfaceVariant,
+                          ),
                           const SizedBox(height: 10),
                           Text(
-                            '正在搜索同一局域网下的电脑…',
+                            _searchExpired ? '未发现电脑。请检查同一 Wi-Fi 和本地网络权限，或直接扫码连接。' : '正在查找同一网络里的电脑…',
+                            textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 13.5, color: colors.onSurfaceVariant),
                           ),
                         ],
@@ -308,73 +470,109 @@ class _ConnectDevicePageState extends State<ConnectDevicePage> {
                     ),
                   )
                 else
-                  ..._devices.map((device) => Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Card(
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () => _connectDiscovered(device),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.laptop_mac_rounded, color: colors.primary, size: 22),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          device.deviceName,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          device.host,
-                                          style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
-                                        ),
-                                      ],
-                                    ),
+                  ..._devices.map(
+                    (device) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Card(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () => _connectDiscovered(device),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                            child: Row(
+                              children: [
+                                Icon(Icons.laptop_mac_rounded, color: colors.primary, size: 22),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        device.deviceName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        device.host,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
+                                      ),
+                                    ],
                                   ),
-                                  Icon(
-                                    device.requiresPasscode
-                                        ? Icons.lock_outline_rounded
-                                        : Icons.chevron_right_rounded,
-                                    size: 18,
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ],
-                              ),
+                                ),
+                                Icon(
+                                  device.requiresPasscode
+                                      ? Icons.lock_outline_rounded
+                                      : Icons.chevron_right_rounded,
+                                  size: 18,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                      )),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
-          if (_busy)
-            Container(
-              color: Colors.black.withValues(alpha: 0.28),
-              child: Center(
+          if (_busy) ConnectionProgress(text: _busyText ?? '连接中…', onCancel: _cancelConnection),
+        ],
+      ),
+    );
+  }
+}
+
+/// 返回键和屏幕上的取消按钮只结束本次尝试，保留当前页面和已选择的文件。
+class ConnectionProgress extends StatelessWidget {
+  const ConnectionProgress({super.key, required this.text, required this.onCancel});
+
+  final String text;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) => Positioned.fill(
+    child: PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) onCancel();
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const ModalBarrier(color: Color(0x47000000), dismissible: false),
+          Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 308),
                 child: Card(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 6),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const CircularProgressIndicator(strokeWidth: 2.5),
+                        const SizedBox.square(
+                          dimension: 26,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        ),
                         const SizedBox(height: 12),
-                        Text(_busyText ?? '连接中…', style: const TextStyle(fontSize: 14)),
+                        Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center),
+                        const SizedBox(height: 4),
+                        TextButton(onPressed: onCancel, child: const Text('取消连接')),
                       ],
                     ),
                   ),
                 ),
               ),
             ),
+          ),
         ],
       ),
-    );
-  }
+    ),
+  );
 }

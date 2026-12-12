@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import XCTest
@@ -57,7 +58,7 @@ final class TransferTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = TransferStore(fileURL: root.appendingPathComponent("transfer.json"))
-        let controller = TransferController(store: store, discoveryPort: 0, enableDiscovery: false)
+        let controller = TransferController(store: store, loopbackOnly: true)
         controller.saveDirectoryPath = downloads.path
         controller.updateDeviceName("测试电脑")
         controller.updatePasscode("884422")
@@ -69,7 +70,7 @@ final class TransferTests: XCTestCase {
         initialConfig.saveDirectoryPath = downloads.path
         store.save(initialConfig)
 
-        let serverController = TransferController(store: store, discoveryPort: 0, enableDiscovery: false)
+        let serverController = TransferController(store: store, loopbackOnly: true)
         defer { serverController.shutdown() }
         serverController.start()
 
@@ -204,7 +205,7 @@ final class TransferTests: XCTestCase {
         cfg.requirePasscode = true
         store.save(cfg)
 
-        let controller = TransferController(store: store, discoveryPort: 0, enableDiscovery: false)
+        let controller = TransferController(store: store, loopbackOnly: true)
         defer { controller.shutdown() }
         controller.start()
         for _ in 0..<50 where !controller.running {
@@ -277,7 +278,7 @@ final class TransferTests: XCTestCase {
 
     func testUDPDiscoveryRespondsToProbe() throws {
         let testPort = UInt16.random(in: 54000...59000)
-        let service = TransferDiscoveryService(udpPort: testPort)
+        let service = TransferDiscoveryService(udpPort: testPort, loopbackOnly: true)
         let announce = TransferAnnouncePayload(
             type: TransferProtocol.announceType,
             v: TransferProtocol.version,
@@ -319,7 +320,10 @@ final class TransferTests: XCTestCase {
 
         var buffer = [UInt8](repeating: 0, count: 2048)
         let received = Darwin.recvfrom(clientFD, &buffer, buffer.count, 0, nil, nil)
-        XCTAssertGreaterThan(received, 0, "应当收到电脑端单播回复的发现数据包")
+        guard received > 0 else {
+            XCTFail("应当收到电脑端单播回复的发现数据包")
+            return
+        }
 
         let replyData = Data(buffer[0..<received])
         let decoded = try JSONDecoder().decode(TransferAnnouncePayload.self, from: replyData)
@@ -354,7 +358,9 @@ final class TransferTests: XCTestCase {
         cfg.requirePasscode = true
         store.save(cfg)
 
-        let controller = TransferController(store: store, discoveryPort: 0, enableDiscovery: false)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let controller = TransferController(store: store, loopbackOnly: true, pasteboard: pasteboard)
         defer { controller.shutdown() }
         controller.start()
         for _ in 0..<50 where !controller.running {
@@ -407,6 +413,12 @@ final class TransferTests: XCTestCase {
         textReq.httpBody = try JSONSerialization.data(withJSONObject: ["text": "来自 iPhone 的测试文字"])
         let (_, textResp) = try await session.data(for: textReq)
         XCTAssertEqual((textResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(pasteboard.string(forType: .string), "来自 iPhone 的测试文字")
+        XCTAssertFalse(controller.statusMessage.contains("来自 iPhone 的测试文字"))
+        textReq.httpBody = try JSONSerialization.data(withJSONObject: ["text": "   "])
+        let (_, emptyResp) = try await session.data(for: textReq)
+        XCTAssertEqual((emptyResp as? HTTPURLResponse)?.statusCode, 400)
+        XCTAssertEqual(pasteboard.string(forType: .string), "来自 iPhone 的测试文字")
     }
 
     func testSemanticVersionAndReleaseSelection() throws {

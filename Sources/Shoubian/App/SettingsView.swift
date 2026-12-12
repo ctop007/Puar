@@ -2,7 +2,7 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-private enum PreferencePage: String, CaseIterable {
+enum PreferencePage: String, CaseIterable {
     case general = "通用", shortcuts = "快捷键", modules = "模块", permissions = "权限"
     case ai = "AI 服务", routing = "智能路由", finder = "右键助手"
     case windows = "窗口管理", clipboard = "剪贴板", translation = "翻译", data = "数据", about = "关于"
@@ -24,20 +24,26 @@ private enum PreferencePage: String, CaseIterable {
         }
     }
 
-    var subtitle: String? {
+    var keywords: String {
         switch self {
-        case .general: "调整外观、菜单栏展示与启动行为"
-        case .shortcuts: "自定义全局组合键，冲突时自动提示"
-        case .modules: "选择要在工作台和菜单栏使用的工具"
-        case .permissions: "查看系统授权，按需开启录制、定位与粘贴"
-        case .windows: "设置拖动贴靠和排列窗口的快捷键"
-        case .clipboard: "设置面板位置、历史保留时间与排除应用"
-        case .ai: "接入常用官方 AI 服务或自定义兼容协议，支持一键填 Key 与测速"
-        case .routing: "管理代理节点组，支持一键切换启用、展开查看节点与自动故障切换"
-        case .translation, .finder: nil
-        case .data: "导出笔记与待办，管理资料和偏好设置"
-        case .about: "查看版本、软件更新、项目致谢与问题反馈所需的信息"
+        case .general: "外观设置 主题色 颜色 跟随系统 浅色 深色 菜单栏 名称 网速 开机自启动 登录时启动 待办优先级 配色"
+        case .shortcuts: "快捷键设置 热键 快捷方式 按键组合 键盘 冲突 shortcut hotkey"
+        case .modules: "启用模块 关闭模块 禁用工具"
+        case .permissions: "系统授权 隐私 屏幕录制 麦克风 辅助功能 权限引导"
+        case .windows: "窗口分屏 贴靠 拖动对齐 还原 忽略应用 窗口快捷键"
+        case .clipboard: "剪切板 历史保留时间 排除应用 粘贴 面板位置 快捷剪贴板"
+        case .ai: "模型 服务商 接口 API Key 密钥 OpenAI Anthropic Claude Gemini DeepSeek 本地模型"
+        case .routing: "网络代理 健康检查 故障切换 节点组 延迟 探测间隔"
+        case .finder: "Finder 访达 拷贝路径 复制文件名 指定软件打开 常用软件 新建文件 快传到手机"
+        case .translation: "默认译文 目标语言 划词翻译 翻译服务 同时对照"
+        case .data: "本地存储 导出 备份 系统运行日志 日志目录 恢复默认 重置 数据目录"
+        case .about: "关于设置 版本 检查更新 软件更新 升级 诊断信息 反馈 GitHub"
         }
+    }
+
+    static func matching(_ query: String) -> [Self] {
+        let search = CommandSearch(query)
+        return search.ranked(allCases) { WorkspaceCommand.settingsPage($0.rawValue).rank(in: search) }
     }
 }
 
@@ -60,6 +66,8 @@ struct SettingsView: View {
     @ObservedObject private var updater = AppUpdater.shared
     @State private var recordingKey: ToolAction?
     @State private var shortcutQuery = ""
+    @State private var preferenceQuery = ""
+    @State private var priorShortcutError: String?
     @State private var diagnosticCopySucceeded: Bool?
 
     private var page: PreferencePage { PreferencePage(rawValue: app.settingsPage) ?? .general }
@@ -74,59 +82,33 @@ struct SettingsView: View {
     var body: some View {
         GeometryReader { bounds in
             let compact = bounds.size.width < 730
-            let short = bounds.size.height < 460
+            let short = bounds.size.height < 550
+            let narrowHeight = bounds.size.height < 414
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: short ? 4 : 13) {
-                            ForEach(PreferenceGroup.allCases, id: \.self) { group in
-                                VStack(alignment: .leading, spacing: short ? 1 : 3) {
-                                    Text(group.rawValue)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(HandworkStyle.textSecondary)
-                                        .padding(.leading, 12).padding(.bottom, short ? 0 : 2)
-                                        .accessibilityAddTraits(.isHeader)
-                                    ForEach(group.pages, id: \.self) { item in
-                                        SidebarPreferenceButton(
-                                            item: item,
-                                            selected: item == page,
-                                            compact: short,
-                                            showsBadge: item == .about && updater.availableRelease != nil
-                                        ) {
-                                            app.settingsPage = item.rawValue
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 7).padding(.vertical, short ? 5 : 12)
+                    preferenceNavigation(short: short)
+                    if !narrowHeight {
+                        PreferenceRule()
+                        openWorkspace
+                            .padding(short ? 5 : 8)
                     }
-                    .scrollIndicators(.hidden)
-                    PreferenceRule()
-                    Button { app.showWorkspace() } label: {
-                        Label("打开工作台", systemImage: "rectangle.grid.2x2")
-                            .lineLimit(1).frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                    .padding(short ? 5 : 8)
                 }
                 .background(HandworkStyle.surface, in: HandworkStyle.shape(HandworkStyle.Radius.panel))
                 .padding(.leading, 10)
                 .padding(.vertical, 10)
-                .frame(width: compact ? 140 : 172)
+                .frame(width: compact ? 151 : 172)
 
                 VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 4) {
+                    HStack {
                         Text(page.rawValue)
                             .font(HandworkStyle.pageTitle).foregroundStyle(HandworkStyle.textPrimary)
                             .accessibilityAddTraits(.isHeader)
-                        if let subtitle = page.subtitle {
-                            Text(subtitle).font(HandworkStyle.bodyFont).foregroundStyle(HandworkStyle.textSecondary)
-                        }
+                        Spacer()
+                        if narrowHeight { openWorkspace.controlSize(.small) }
                     }
-                    .padding(.horizontal, 3)
-                    .padding(.top, short ? 12 : 22)
-                    .padding(.bottom, short ? 12 : 18)
+                        .padding(.horizontal, 3)
+                        .padding(.top, short ? 10 : 17)
+                        .padding(.bottom, short ? 10 : 16)
 
                     if page == .shortcuts {
                         VStack(alignment: .leading, spacing: 8) {
@@ -137,7 +119,7 @@ struct SettingsView: View {
                                     .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
                             }
                             if !keys.errors.isEmpty {
-                                HandworkStatusBanner(tone: .warning, message: "有 \(keys.errors.count) 项快捷键被其他应用占用",
+                                HandworkStatusBanner(tone: .warning, message: "有 \(keys.errors.count) 项快捷键需要处理",
                                                      actionTitle: "重新注册", action: app.retryBindings)
                             }
                         }
@@ -161,7 +143,7 @@ struct SettingsView: View {
                             .padding(.horizontal, 3).padding(.vertical, 8)
                     }
                 }
-                .padding(.horizontal, compact ? 18 : 28)
+                .padding(.horizontal, compact ? 13 : 28)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
@@ -169,9 +151,17 @@ struct SettingsView: View {
         .tint(HandworkStyle.accent)
         .onChange(of: app.settingsPage) {
             app.settingMessage = ""
+            preferenceQuery = ""
             diagnosticCopySucceeded = nil
             if page != .shortcuts { shortcutQuery = "" }
             stopRecording()
+        }
+        .onChange(of: app.requestedShortcut, initial: true) {
+            guard let action = app.requestedShortcut else { return }
+            stopRecording()
+            preferenceQuery = ""
+            shortcutQuery = WorkspaceCommand.tool(action).title
+            app.requestedShortcut = nil
         }
         .onAppear { login.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -180,24 +170,90 @@ struct SettingsView: View {
         .onDisappear(perform: stopRecording)
     }
 
+    private var openWorkspace: some View {
+        Button { app.showWorkspace() } label: {
+            Label("打开工作台", systemImage: "rectangle.grid.2x2")
+                .lineLimit(1).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
+    }
+
+    private func preferenceNavigation(short: Bool) -> some View {
+        let searching = !preferenceQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let matches = searching ? PreferencePage.matching(preferenceQuery) : []
+        return VStack(spacing: 0) {
+            WorkspaceSearch(placeholder: "搜索设置", query: $preferenceQuery, findShortcut: page != .shortcuts) {
+                if let match = matches.first { selectPreference(match) }
+            }
+            .padding(.horizontal, 8).padding(.top, short ? 6 : 8).padding(.bottom, short ? 2 : 5)
+            .onChange(of: preferenceQuery) { stopRecording() }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: short ? 2 : 8) {
+                        if searching {
+                            if matches.isEmpty {
+                                Text("没有匹配的设置")
+                                    .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                                    .frame(maxWidth: .infinity).padding(.top, 12)
+                            } else {
+                                preferenceRows(matches, selected: matches.first, compact: short)
+                            }
+                        } else {
+                            ForEach(PreferenceGroup.allCases, id: \.self) { group in
+                                VStack(alignment: .leading, spacing: short ? 0 : 2) {
+                                    if !short {
+                                        Text(group.rawValue)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(HandworkStyle.textSecondary)
+                                            .padding(.leading, 12).padding(.bottom, 2)
+                                            .accessibilityAddTraits(.isHeader)
+                                    }
+                                    preferenceRows(group.pages, selected: page, compact: short)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 7).padding(.vertical, short ? 2 : 7)
+                }
+                .onChange(of: page, initial: true) { scroll.scrollTo(page) }
+                .onChange(of: preferenceQuery) {
+                    if let target = searching ? matches.first : page { scroll.scrollTo(target) }
+                }
+            }
+        }
+    }
+
+    private func preferenceRows(_ items: [PreferencePage], selected: PreferencePage?, compact: Bool) -> some View {
+        ForEach(items, id: \.self) { item in
+            SidebarPreferenceButton(item: item, selected: item == selected, compact: compact,
+                                    showsBadge: item == .about && updater.availableRelease != nil) {
+                selectPreference(item)
+            }.id(item)
+        }
+    }
+
+    private func selectPreference(_ item: PreferencePage) {
+        preferenceQuery = ""
+        app.settingsPage = item.rawValue
+    }
+
     @ViewBuilder private var settingsContent: some View {
         switch page {
         case .general:
-            PreferenceCard("外观") {
-                HStack(spacing: 12) {
-                    ForEach(["跟随系统", "浅色", "深色"], id: \.self) { name in
-                        AppearanceChoice(name: name, selected: app.appearance == name) {
-                            app.appearance = name
-                            app.applyAppearance()
+            PreferenceCard {
+                PreferenceRow("外观") {
+                    HStack(spacing: 10) {
+                        ForEach(["跟随系统", "浅色", "深色"], id: \.self) { name in
+                            AppearanceChoice(name: name, selected: app.appearance == name) {
+                                app.appearance = name
+                                app.applyAppearance()
+                            }
                         }
                     }
+                    .padding(.vertical, 3)
                 }
-                .padding(13)
                 PreferenceRule()
                 PreferenceRow("主题色") { AccentChooser() }
-            }
-            PreferenceCard("待办优先级颜色梯度") {
-                TodoPriorityColorEditor(compact: false)
             }
             PreferenceCard {
                 PreferenceSwitch(title: "菜单栏显示名称", enabled: $app.menuTitle)
@@ -208,7 +264,7 @@ struct SettingsView: View {
                     title: "开机自启动",
                     detail: login.requiresApproval
                         ? "已登记系统登录项，请在系统设置中允许 Puar"
-                        : (login.usingLaunchAgentFallback ? "已通过用户启动项启用，登录时自动静默启动" : "登录 macOS 时自动静默启动到菜单栏"),
+                        : (login.usingLaunchAgentFallback ? "已通过用户启动项启用" : nil),
                     enabled: Binding(
                         get: { login.isEnabled },
                         set: { login.setEnabled($0) }
@@ -226,10 +282,14 @@ struct SettingsView: View {
                         .padding(.horizontal, 14).padding(.bottom, 12)
                 }
             }
+            PreferenceCard("待办优先级颜色") {
+                TodoPriorityColorEditor(compact: false)
+            }
         case .shortcuts:
             let actions = matchingShortcuts
             if actions.isEmpty {
-                HandworkEmptyState(symbol: "magnifyingglass", title: "没有匹配的快捷键")
+                HandworkEmptyState(symbol: "magnifyingglass", title: "没有匹配的快捷键",
+                                   actionTitle: "清除搜索") { shortcutQuery = "" }
             } else {
                 PreferenceCard {
                     ForEach(actions) { action in
@@ -258,7 +318,7 @@ struct SettingsView: View {
                 ForEach(app.modules, id: \.self) { name in
                     if name != app.modules.first { PreferenceRule() }
                     let feature = WorkspacePage.allCases.first { $0.action?.module == name }
-                    PreferenceSwitch(title: moduleTitle(name), detail: feature?.subtitle, icon: feature?.symbol,
+                    PreferenceSwitch(title: moduleTitle(name), icon: feature?.symbol,
                                      enabled: Binding(get: { !app.disabled.contains(name) },
                                                       set: { app.changeModule(name, on: $0) }))
                 }
@@ -270,14 +330,13 @@ struct SettingsView: View {
             )
         case .clipboard:
             ClipSettings(controller: app.clip, hostWindow: { [weak app] in app?.settingsWindow }, embedded: true,
-                         shortcut: keys.chords[.clipboard]?.display ?? "未设置", configureShortcut: { app.settingsPage = "快捷键" })
+                         shortcut: keys.chords[.clipboard]?.display ?? "未设置", configureShortcut: { app.showShortcutSettings(for: .clipboard) })
                 .onAppear { app.clip.refresh() }
         case .translation:
             PreferenceCard {
                 PreferenceRow("划词翻译", detail: "在其他应用中选中文字，按快捷键查看译文。", icon: "text.cursor") {
                     Button(keys.errors[.selectionTranslation] ?? keys.chords[.selectionTranslation]?.display ?? "设置快捷键") {
-                        app.settingsPage = PreferencePage.shortcuts.rawValue
-                        shortcutQuery = ToolAction.selectionTranslation.title
+                        app.showShortcutSettings(for: .selectionTranslation)
                     }
                 }
             }
@@ -287,7 +346,7 @@ struct SettingsView: View {
         case .ai:
             AIServiceSettings()
         case .routing:
-            RelayRoutingSettings(model: app.workspaceRelay, showsHeading: false, openSubscriptions: { app.showWorkspace(.proxy) })
+            RelayRoutingSettings(model: app.workspaceRelay, showsHeading: false, openSubscriptions: { app.showWorkspace(.proxy); WorkspaceDestination.sources.open(in: app) })
         case .data:
             PreferenceCard("本地存储概况") { LocalStorageOverview() }
             PreferenceCard("系统运行日志") {
@@ -339,18 +398,17 @@ struct SettingsView: View {
     }
 
     private var matchingShortcuts: [ToolAction] {
-        let terms = shortcutQuery.split(whereSeparator: \.isWhitespace).map(String.init)
-        return ToolAction.tools.filter { action in
-            terms.allSatisfy { term in
-                action.title.localizedStandardContains(term) || keys.chords[action]?.display.localizedStandardContains(term) == true
-            }
+        let search = CommandSearch(shortcutQuery)
+        guard !search.isEmpty else { return ToolAction.tools }
+        return search.ranked(ToolAction.allCases) { action in
+            WorkspaceCommand.tool(action).rank(in: search, shortcut: keys.chords[action]?.display)
         }
     }
 
     private func shortcutRow(_ action: ToolAction) -> some View {
         let chord = keys.chords[action]
         return VStack(alignment: .trailing, spacing: 0) {
-            PreferenceRow(action.title, icon: action.settingsSymbol) {
+            PreferenceRow(page == .shortcuts ? WorkspaceCommand.tool(action).title : action.title, icon: action.settingsSymbol) {
                 HStack(spacing: 6) {
                     if !keys.usesDefault(for: action) {
                         Button {
@@ -378,6 +436,8 @@ struct SettingsView: View {
                         .background { ShortcutRecordingBackground() }
                     } else {
                         Button {
+                            stopRecording()
+                            priorShortcutError = keys.errors[action]
                             recordingKey = action
                             keys.recordBinding = { chord in accept(chord, for: action) }
                         } label: {
@@ -399,8 +459,8 @@ struct SettingsView: View {
                         .accessibilityLabel(action.title + "，" + (chord?.display ?? "设置组合键"))
                     }
                     Button {
-                        _ = keys.set(action, nil)
                         stopRecording()
+                        _ = keys.set(action, nil)
                     } label: {
                         Image(systemName: "xmark.circle")
                     }
@@ -424,12 +484,16 @@ struct SettingsView: View {
     private func accept(_ chord: KeyChord, for action: ToolAction) {
         guard recordingKey == action else { return }
         if keys.set(action, chord) {
+            priorShortcutError = nil
             stopRecording()
             keys.sync(app.hotKeyEnabled)
         }
     }
 
     private func stopRecording() {
+        guard let action = recordingKey else { return }
+        if keys.errors[action] != priorShortcutError { keys.errors[action] = priorShortcutError }
+        priorShortcutError = nil
         recordingKey = nil
         keys.recordBinding = nil
     }
@@ -446,7 +510,7 @@ private struct SidebarPreferenceButton: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 Image(systemName: item.symbol).frame(width: 18).accessibilityHidden(true)
-                Text(item.rawValue).lineLimit(1)
+                Text(item.rawValue).lineLimit(1).minimumScaleFactor(0.91)
                 if showsBadge {
                     Spacer(minLength: 2)
                     Circle()
@@ -578,6 +642,10 @@ private struct AboutSettings: View {
     let enabledModules: [String]
     let didCopy: (Bool) -> Void
     @ObservedObject private var updater = AppUpdater.shared
+    private var installing: Bool {
+        if case .installing = updater.state { return true }
+        return false
+    }
 
     var body: some View {
         HandworkCard(padding: 18) {
@@ -588,9 +656,6 @@ private struct AboutSettings: View {
                         Text(PuarBrand.name).font(HandworkStyle.pageTitle).foregroundStyle(HandworkStyle.textPrimary)
                         HandworkBadge(text: "版本 " + SettingsDiagnostics.appVersion, tone: .accent)
                     }
-                    Text("菜单栏里的 Mac 原生工具箱，集截图翻译、快捷剪贴板、局域网快传与智能代理于一体。")
-                        .font(HandworkStyle.bodyFont).foregroundStyle(HandworkStyle.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
@@ -598,11 +663,12 @@ private struct AboutSettings: View {
         PreferenceCard("软件更新") {
             updateStatusRow
             PreferenceRule()
-            PreferenceSwitch(title: "启动时自动检查更新", detail: "静默检查 GitHub Releases 新版本",
+            PreferenceSwitch(title: "启动时自动检查更新",
                              icon: "arrow.triangle.2.circlepath", enabled: $updater.autoCheckEnabled)
             PreferenceRule()
-            PreferenceSwitch(title: "接收预发布版本（Pre-release）", detail: "提前体验测试版功能与修复",
+            PreferenceSwitch(title: "接收预发布版本", detail: "包含尚在测试的版本",
                              icon: "sparkles", enabled: $updater.includePrerelease)
+                .disabled(installing)
         }
         PreferenceCard("系统与架构") {
             PreferenceRow("运行系统", detail: "支持 macOS 15 或更高版本", icon: "macwindow") {
@@ -636,18 +702,18 @@ private struct AboutSettings: View {
     private var updateStatusRow: some View {
         switch updater.state {
         case .idle:
-            PreferenceRow("检查更新", detail: "当前版本 \(SettingsDiagnostics.appVersion)", icon: "arrow.down.circle") {
+            PreferenceRow("检查更新", icon: "arrow.down.circle") {
                 Button("立即检查") {
                     Task { await updater.checkForUpdates() }
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle())
             }
         case .checking:
-            PreferenceRow("正在检查更新…", detail: "正在查询 GitHub Releases", icon: "arrow.down.circle") {
+            PreferenceRow("正在检查更新…", icon: "arrow.down.circle") {
                 ProgressView().controlSize(.small)
             }
-        case .upToDate(let current):
-            PreferenceRow("已是最新版本", detail: "当前版本 \(current) 已是最新可用版本", icon: "checkmark.circle") {
+        case .upToDate:
+            PreferenceRow("已是最新版本", icon: "checkmark.circle") {
                 Button("重新检查") {
                     Task { await updater.checkForUpdates() }
                 }
@@ -656,13 +722,15 @@ private struct AboutSettings: View {
         case .available(let release):
             VStack(alignment: .leading, spacing: 10) {
                 PreferenceRow("发现新版本 \(release.tagName)",
-                              detail: release.isPrerelease ? "预发布版本 · 点击即可下载升级" : "正式版本 · 点击即可下载升级",
+                              detail: release.assetURL == nil ? "请在发行页查看安装方式" : (release.isPrerelease ? "预发布版本" : "正式版本"),
                               icon: "arrow.down.circle.fill") {
                     HStack(spacing: 6) {
                         Link("发行页", destination: release.htmlURL)
                             .buttonStyle(HandworkSecondaryButtonStyle())
-                        Button("下载更新") { updater.startDownload(release: release) }
-                            .buttonStyle(HandworkPrimaryButtonStyle())
+                        if release.assetURL != nil {
+                            Button("下载更新") { updater.startDownload(release: release) }
+                                .buttonStyle(HandworkPrimaryButtonStyle())
+                        }
                     }
                 }
                 if !release.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -677,21 +745,24 @@ private struct AboutSettings: View {
         case .downloading(let release, let progress, let received, let total):
             VStack(alignment: .leading, spacing: 8) {
                 PreferenceRow("正在下载 \(release.tagName)",
-                              detail: "\(TransferFormatter.byteCount(received)) / \(TransferFormatter.byteCount(total))",
+                              detail: total > 0 ? "\(TransferFormatter.byteCount(received)) / \(TransferFormatter.byteCount(total))"
+                                  : "已下载 \(TransferFormatter.byteCount(received))",
                               icon: "arrow.down.circle") {
                     Button("取消") { updater.cancelDownload() }
                         .buttonStyle(HandworkSecondaryButtonStyle())
                 }
-                ProgressView(value: progress)
+                ProgressView(value: total > 0 ? progress : nil)
+                    .progressViewStyle(.linear)
                     .tint(HandworkStyle.accent)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 12)
             }
-        case .readyToInstall(let release, _):
-            PreferenceRow("新版本 \(release.tagName) 已下载完成",
-                          detail: "点击后将自动替换应用并重启 Puar",
+        case .readyToInstall(let release, let file):
+            let diskImage = file.pathExtension.lowercased() == "dmg"
+            PreferenceRow("\(release.tagName) 已下载",
+                          detail: diskImage ? "打开后将 Puar 拖到“应用程序”" : nil,
                           icon: "checkmark.seal.fill") {
-                Button("立即安装并重启") { updater.installDownloadedUpdate() }
+                Button(diskImage ? "打开安装包" : "安装并重启") { updater.installDownloadedUpdate() }
                     .buttonStyle(HandworkPrimaryButtonStyle())
             }
         case .installing(let status):
@@ -699,9 +770,9 @@ private struct AboutSettings: View {
                 ProgressView().controlSize(.small)
             }
         case .failed(let message):
-            PreferenceRow("更新检查未完成", detail: message, icon: "exclamationmark.triangle") {
+            PreferenceRow("更新未完成", detail: message, icon: "exclamationmark.triangle") {
                 Button("重试") {
-                    Task { await updater.checkForUpdates() }
+                    Task { await updater.retry() }
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle())
             }
@@ -731,7 +802,7 @@ private struct AppearanceChoice: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 8) {
+            VStack(spacing: 5) {
                 GeometryReader { box in
                     ZStack(alignment: .leading) {
                         miniature(dark: name == "深色")
@@ -742,18 +813,19 @@ private struct AppearanceChoice: View {
                         }
                     }
                 }
-                .frame(height: 49)
+                .frame(width: 72, height: 46)
                 .clipShape(HandworkStyle.shape(HandworkStyle.Radius.button))
                 .overlay { HandworkStyle.shape(HandworkStyle.Radius.button).strokeBorder(HandworkStyle.strokeStrong) }
-                .padding(3)
+                .padding(2.5)
                 .overlay {
                     HandworkStyle.shape(HandworkStyle.Radius.field)
                         .strokeBorder(selected ? HandworkStyle.accent : Color.clear, lineWidth: 2)
                 }
                 Text(name)
-                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
             }
+            .fixedSize()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

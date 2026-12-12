@@ -8,6 +8,8 @@ struct DeskEditor: View {
     var cancel: () -> Void
     var change: (DeskItem?, Bool) -> Void
     var didSave: ((DeskItem) -> Void)? = nil
+    var selectOnSave = true
+    @State private var showDiscard = false
     @State private var original: DeskItem?
     @State private var failure = ""
     @State private var conflict = false
@@ -29,17 +31,30 @@ struct DeskEditor: View {
 
     private func save(copy: Bool) {
         do {
-            if copy { try model.saveCopy(item) } else {
+            let savedID: UUID
+            if copy { savedID = try model.saveCopy(item) } else {
                 try model.persist(item, existing: existing)
-                model.selection = item.id
+                savedID = item.id
             }
+            if selectOnSave { model.selection = savedID }
             change(nil, existing)
-            if let didSave, let saved = model.items.first(where: { $0.id == model.selection }) { didSave(saved) }
+            if let didSave, let saved = model.items.first(where: { $0.id == savedID }) { didSave(saved) }
             cancel()
         } catch {
             failure = error.localizedDescription
             conflict = error is DeskRevisionConflict
         }
+    }
+
+    private func discard() {
+        change(nil, existing)
+        cancel()
+        if conflict { model.refreshItems() }
+    }
+
+    private var tagsTitle: String {
+        guard let first = item.tags.first else { return "标签" }
+        return "#" + first + (item.tags.count > 1 ? " +\(item.tags.count - 1)" : "")
     }
 
     private var activeBodyEditor: NSTextView? {
@@ -117,40 +132,39 @@ struct DeskEditor: View {
         VStack(alignment: .leading, spacing: 9) {
             TextField("标题", text: $item.title)
                 .font(.system(size: 22, weight: .semibold)).textFieldStyle(.plain).focused($focus, equals: .title)
-            ScrollView(.horizontal) {
-                HStack(spacing: 5) {
-                    if item.kind == .todo {
-                        DeskPill(title: item.scheduled?.formatted(date: .abbreviated, time: .shortened) ?? "安排时间",
-                                 icon: "calendar", accented: item.scheduled != nil) { showDate = true }
-                            .popover(isPresented: $showDate) { DeskSchedule(date: $item.scheduled) { showDate = false } }
-                        TodoPriorityMenuButton(
-                            priority: item.priority,
-                            compact: false,
-                            rowHovered: true,
-                            onSelect: { priority in
-                                item.priority = priority
-                                item.sortOrder = nil
-                            },
-                            onCustomize: { showPriorityColors = true }
-                        )
-                        .popover(isPresented: $showPriorityColors) {
-                            TodoPriorityColorEditor(compact: true)
-                                .background(HandworkStyle.surface)
+            DeskPillFlow {
+                if item.kind == .todo {
+                    DeskPill(title: item.scheduled?.formatted(date: .abbreviated, time: .shortened) ?? "安排时间",
+                             icon: "calendar", accented: item.scheduled != nil) { showDate = true }
+                        .popover(isPresented: $showDate) { DeskSchedule(date: $item.scheduled) { showDate = false } }
+                    TodoPriorityMenuButton(
+                        priority: item.priority,
+                        compact: false,
+                        rowHovered: true,
+                        onSelect: { priority in
+                            item.priority = priority
+                            item.sortOrder = nil
+                        },
+                        onCustomize: { showPriorityColors = true }
+                    )
+                    .popover(isPresented: $showPriorityColors) {
+                        TodoPriorityColorEditor(compact: true)
+                            .background(HandworkStyle.surface)
+                    }
+                }
+                DeskPill(title: tagsTitle,
+                         icon: "tag", accented: !item.tags.isEmpty) { showTags = true }
+                    .help(item.tags.isEmpty ? "添加标签" : item.tags.joined(separator: "、"))
+                    .popover(isPresented: $showTags) { tagControls }
+                if item.kind == .todo {
+                    DeskPill(title: item.noteIDs.isEmpty ? "关联笔记" : "关联笔记 · \(item.noteIDs.count)",
+                             icon: "link", accented: !item.noteIDs.isEmpty) { showLinks = true }
+                        .popover(isPresented: $showLinks) {
+                            DeskNoteChooser(notes: model.items.filter { $0.kind == .note }, ids: $item.noteIDs)
+                                .padding(12).frame(width: 250)
                         }
-                    }
-                    DeskPill(title: item.tags.isEmpty ? "标签" : item.tags.map { "#" + $0 }.joined(separator: " "),
-                             icon: "tag", accented: !item.tags.isEmpty) { showTags = true }
-                        .popover(isPresented: $showTags) { tagControls }
-                    if item.kind == .todo {
-                        DeskPill(title: item.noteIDs.isEmpty ? "关联笔记" : "关联笔记 · \(item.noteIDs.count)",
-                                 icon: "link", accented: !item.noteIDs.isEmpty) { showLinks = true }
-                            .popover(isPresented: $showLinks) {
-                                DeskNoteChooser(notes: model.items.filter { $0.kind == .note }, ids: $item.noteIDs)
-                                    .padding(12).frame(width: 250)
-                            }
-                    }
-                }.padding(.vertical, 1)
-            }.scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
+                }
+            }.fixedSize(horizontal: false, vertical: true)
             HandworkDivider()
             if item.kind == .note {
                 markdownToolbar
@@ -163,8 +177,11 @@ struct DeskEditor: View {
             HStack(spacing: 7) {
                 DeskWordCount(markdown: item.body)
                 Spacer(minLength: 0)
-                Button("取消") { cancel(); if conflict { model.refreshItems() } }
-                    .buttonStyle(HandworkSecondaryButtonStyle()).keyboardShortcut(.cancelAction)
+                Button("取消") {
+                    if let original, item != original { showDiscard = true }
+                    else { discard() }
+                }
+                .buttonStyle(HandworkSecondaryButtonStyle()).keyboardShortcut(.cancelAction)
                 Button(conflict ? "保存为副本" : "保存") { save(copy: conflict) }
                     .buttonStyle(HandworkPrimaryButtonStyle()).keyboardShortcut(.defaultAction).disabled(!canSave)
             }
@@ -182,10 +199,15 @@ struct DeskEditor: View {
                 .keyboardShortcut("s").disabled(!canSave).frame(width: 0, height: 0)
                 .opacity(0).accessibilityHidden(true)
         }
+        .alert("放弃未保存的修改？", isPresented: $showDiscard) {
+            Button("继续编辑", role: .cancel) {}
+            Button("放弃修改", role: .destructive, action: discard)
+        }
         .onAppear {
+            guard original == nil else { return }
             original = item
             tagText = item.tags.joined(separator: " ")
-            if !existing { focus = .title }
+            focus = existing && item.kind == .note ? .body : .title
         }
         .onChange(of: item) { _, value in change(value == original ? nil : value, existing) }
         .onDisappear {

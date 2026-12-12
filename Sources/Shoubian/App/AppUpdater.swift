@@ -1,5 +1,7 @@
 import AppKit
+import CryptoKit
 import Foundation
+import Security
 
 /// 语义化版本解析与比较工具（支持如 v1.8.0、1.8.0-beta.1、1.8.0-rc.2 等格式）。
 struct SemanticVersion: Comparable, Equatable {
@@ -13,14 +15,21 @@ struct SemanticVersion: Comparable, Equatable {
         if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
             cleaned.removeFirst()
         }
-        // 去除构建元数据（+ 之后的部分）。
-        if let plusIndex = cleaned.firstIndex(of: "+") {
-            cleaned = String(cleaned[..<plusIndex])
+        // 不要把有空段或混入其它产品名的标签误解析为本机的新版本。
+        func identifiers(_ value: Substring, numeric: Bool) -> Bool {
+            value.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { item in
+                guard !item.isEmpty, item.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return false }
+                return !numeric || item.count == 1 || item.first != "0" || !item.allSatisfy(\.isNumber)
+            }
         }
-        let mainAndPre = cleaned.split(separator: "-", maxSplits: 1)
-        guard let corePart = mainAndPre.first else { return nil }
-        let numbers = corePart.split(separator: ".").compactMap { Int($0) }
-        guard !numbers.isEmpty, numbers.count <= 3 else { return nil }
+        let build = cleaned.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)
+        guard build.count == 1 || identifiers(build[1], numeric: false) else { return nil }
+        let mainAndPre = build[0].split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard mainAndPre.count == 1 || identifiers(mainAndPre[1], numeric: true) else { return nil }
+        let parts = mainAndPre[0].split(separator: ".", omittingEmptySubsequences: false)
+        let numbers = parts.compactMap { Int($0) }
+        guard !numbers.isEmpty, numbers.count == parts.count, numbers.count <= 3,
+              zip(parts, numbers).allSatisfy({ $0.0 == String($0.1) }) else { return nil }
         self.major = numbers[0]
         self.minor = numbers.count > 1 ? numbers[1] : 0
         self.patch = numbers.count > 2 ? numbers[2] : 0
@@ -45,12 +54,10 @@ struct SemanticVersion: Comparable, Equatable {
             let left = lhs.prerelease[index]
             let right = rhs.prerelease[index]
             if left == right { continue }
-            if let lNum = Int(left), let rNum = Int(right) {
-                return lNum < rNum
-            }
-            if Int(left) != nil { return true }
-            if Int(right) != nil { return false }
-            return left.localizedStandardCompare(right) == .orderedAscending
+            let lNum = left.allSatisfy(\.isNumber), rNum = right.allSatisfy(\.isNumber)
+            if lNum != rNum { return lNum }
+            if lNum && left.count != right.count { return left.count < right.count }
+            return left < right
         }
         return false
     }
@@ -68,13 +75,20 @@ struct AppReleaseInfo: Equatable {
     let assetName: String?
     let assetURL: URL?
     let assetSize: Int64
+    var assetDigest: String?
+}
+
+private struct UpdateIssue: LocalizedError {
+    let errorDescription: String?
+    init(_ text: String) { errorDescription = text }
 }
 
 /// 软件内检查更新与一键升级控制器（对接 GitHub Releases API）。
 @MainActor
 final class AppUpdater: NSObject, ObservableObject {
     static let shared = AppUpdater()
-    static let repositorySlug = "ctop007/Puar"
+    private nonisolated static let rollbackArgument = "--puar-update-rolled-back"
+    nonisolated static let repositorySlug = "ctop007/Puar"
     static let repositoryURL = URL(string: "https://github.com/\(repositorySlug)")!
     static let releasesAPIURL = URL(string: "https://api.github.com/repos/\(repositorySlug)/releases?per_page=10")!
 
@@ -91,10 +105,30 @@ final class AppUpdater: NSObject, ObservableObject {
 
     @Published private(set) var state: State = .idle
     @Published var includePrerelease: Bool {
-        didSet { UserDefaults.standard.set(includePrerelease, forKey: "updater.includePrerelease") }
+        didSet {
+            guard includePrerelease != oldValue else { return }
+            defaults.set(includePrerelease, forKey: "updater.includePrerelease")
+            if case .installing = state { return }
+            if !includePrerelease, availableRelease?.isPrerelease == true {
+                cancelDownload()
+                if case .readyToInstall(_, let file) = state { try? FileManager.default.removeItem(at: file) }
+                state = .idle
+            }
+            if case .upToDate = state { state = .idle }
+            if includePrerelease, case .available = state { state = .idle }
+            if case .failed = state { discardRetry(); state = .idle }
+            defaults.removeObject(forKey: "updater.lastCheckTimestamp")
+        }
     }
     @Published var autoCheckEnabled: Bool {
-        didSet { UserDefaults.standard.set(autoCheckEnabled, forKey: "updater.autoCheck") }
+        didSet {
+            defaults.set(autoCheckEnabled, forKey: "updater.autoCheck")
+            if !autoCheckEnabled {
+                delayedCheck?.cancel()
+                delayedCheck = nil
+                if case .idle = state { checkingID = nil }
+            }
+        }
     }
 
     var availableRelease: AppReleaseInfo? {
@@ -106,15 +140,55 @@ final class AppUpdater: NSObject, ObservableObject {
         }
     }
 
-    /// 在真正启动替换脚本前检查当前是否允许退出，避免取消退出后遗留后台脚本或卡死在安装态。
-    var prepareForTermination: (@MainActor () -> Bool)?
+    // 脚本在录制等退出工作全部完成后启动。取消退出时只有暂存文件，无后台安装进程。
+    struct PendingInstallation {
+        let release: AppReleaseInfo
+        let archiveURL: URL
+        let tempRoot: URL
+        let scriptURL: URL
+    }
+    private var pendingInstallation: PendingInstallation?
+    private enum RetryAction {
+        case download(AppReleaseInfo)
+        case install(AppReleaseInfo, URL)
+    }
+    private var retryAction: RetryAction?
 
+    private func discardRetry() {
+        if case .install(_, let archive) = retryAction { try? FileManager.default.removeItem(at: archive) }
+        retryAction = nil
+    }
+
+    func retry() async {
+        guard case .failed = state else { return }
+        switch retryAction {
+        case .download(let release):
+            startDownload(release: release)
+        case .install(let release, let archive):
+            retryAction = nil
+            state = .readyToInstall(release: release, downloadedFile: archive)
+            installDownloadedUpdate()
+        case nil:
+            await checkForUpdates()
+        }
+    }
+
+    private let defaults: UserDefaults
+    private let fetchReleases: (URLRequest) async throws -> (Data, URLResponse)
+    private let resumeDownload: (URLSessionDownloadTask) -> Void
+    private var checkingID: UUID?
+    private var delayedCheck: Task<Void, Never>?
     private var downloadSession: URLSession?
     private var downloadTask: URLSessionDownloadTask?
+    private var lastProgressUpdate: TimeInterval = 0
     private var activeDownloadRelease: AppReleaseInfo?
 
-    override init() {
-        let defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard, launchArguments: [String] = CommandLine.arguments,
+         fetchReleases: @escaping (URLRequest) async throws -> (Data, URLResponse) = { try await URLSession.shared.data(for: $0) },
+         resumeDownload: @escaping (URLSessionDownloadTask) -> Void = { $0.resume() }) {
+        self.defaults = defaults
+        self.fetchReleases = fetchReleases
+        self.resumeDownload = resumeDownload
         if defaults.object(forKey: "updater.includePrerelease") == nil {
             self.includePrerelease = true
         } else {
@@ -126,152 +200,173 @@ final class AppUpdater: NSObject, ObservableObject {
             self.autoCheckEnabled = defaults.bool(forKey: "updater.autoCheck")
         }
         super.init()
+        if launchArguments.contains(Self.rollbackArgument) {
+            state = .failed("更新未完成，已重新打开原版本。请重试。")
+        }
     }
 
     /// 应用启动后静默检查一次更新（测试环境自动跳过，且遵守 12 小时冷却间隔）。
     func checkSilentlyIfNeeded() {
-        guard autoCheckEnabled else { return }
+        guard autoCheckEnabled, delayedCheck == nil, checkingID == nil, case .idle = state else { return }
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
-        let lastCheck = UserDefaults.standard.double(forKey: "updater.lastCheckTimestamp")
+        let lastCheck = defaults.double(forKey: "updater.lastCheckTimestamp")
         let now = Date().timeIntervalSince1970
-        guard now - lastCheck >= 12 * 3600 else { return }
-        Task {
-            try? await Task.sleep(for: .seconds(6))
-            await checkForUpdates(silent: true)
+        guard lastCheck > now || now - lastCheck >= 12 * 3600 else { return }
+        delayedCheck = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.delayedCheck = nil
+            await self.checkForUpdates(silent: true)
         }
     }
 
     /// 从 GitHub Releases 检查最新版本。
     func checkForUpdates(silent: Bool = false) async {
-        if case .checking = state { return }
-        if case .downloading = state { return }
-        if !silent {
+        switch state {
+        case .checking, .downloading, .readyToInstall, .installing: return
+        default: break
+        }
+        if silent {
+            guard autoCheckEnabled, checkingID == nil, case .idle = state else { return }
+        } else {
+            delayedCheck?.cancel()
+            delayedCheck = nil
+            discardRetry()
             state = .checking
         }
+        // 手动检查优先。旧的静默请求即使更晚返回，也不能覆盖新操作。
+        let id = UUID()
+        checkingID = id
+        defer { if checkingID == id { checkingID = nil } }
         let currentVersion = SettingsDiagnostics.appVersion
         do {
-            var request = URLRequest(url: Self.releasesAPIURL, timeoutInterval: 15)
+            guard SemanticVersion(currentVersion) != nil else { throw UpdateIssue("无法读取当前版本，请在发行页查看更新。") }
+            var request = URLRequest(url: Self.releasesAPIURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             request.setValue("Puar/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await fetchReleases(request)
+            guard checkingID == id else { return }
+            try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else {
-                if !silent { state = .failed("无法解析更新服务器响应。") }
-                return
+                throw UpdateIssue("无法解析更新服务器响应。")
             }
-            guard (200..<300).contains(http.statusCode) else {
-                if !silent {
-                    let message = http.statusCode == 403 ? "GitHub 接口请求过于频繁，请稍后再试。" : "检查更新失败（HTTP \(http.statusCode)）。"
-                    state = .failed(message)
-                }
-                return
+            guard http.statusCode == 200 else {
+                let limited = http.statusCode == 429 || (http.statusCode == 403 && http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0")
+                throw UpdateIssue(limited ? "GitHub 请求过于频繁，请稍后再试。" : "检查更新失败（HTTP \(http.statusCode)）。")
             }
 
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "updater.lastCheckTimestamp")
-            let selected = Self.selectLatestRelease(from: data, includePrerelease: includePrerelease)
-            guard let candidate = selected else {
-                if !silent { state = .upToDate(current: currentVersion) }
-                return
-            }
-            if Self.isVersionNewer(candidate.version, than: currentVersion) {
+            let selected = try Self.checkedRelease(from: data, includePrerelease: includePrerelease)
+            defaults.set(Date().timeIntervalSince1970, forKey: "updater.lastCheckTimestamp")
+            if let candidate = selected, Self.isVersionNewer(candidate.version, than: currentVersion) {
                 state = .available(candidate)
                 AppLog.info("Updater", "发现新版本", metadata: ["current": currentVersion, "latest": candidate.tagName])
             } else if !silent {
                 state = .upToDate(current: currentVersion)
             }
         } catch {
-            if !silent {
-                state = .failed("无法连接 GitHub 检查更新：\(error.localizedDescription)")
-            }
+            guard checkingID == id, !silent else { return }
+            if Task.isCancelled || error is CancellationError { state = .idle }
+            else if let issue = error as? UpdateIssue { state = .failed(issue.localizedDescription) }
+            else { state = .failed("无法连接 GitHub：\(error.localizedDescription)") }
         }
     }
 
     /// 开始下载指定版本的 macOS 安装包。
     func startDownload(release: AppReleaseInfo) {
+        switch state {
+        case .downloading, .readyToInstall, .installing, .checking: return
+        case .available(let current) where current != release: return
+        default: break
+        }
+        guard !release.isPrerelease || includePrerelease else { return }
         guard let url = release.assetURL else {
             NSWorkspace.shared.open(release.htmlURL)
             return
         }
-        cancelDownload()
+        checkingID = nil
+        discardRetry()
         activeDownloadRelease = release
         state = .downloading(release: release, progress: 0, receivedBytes: 0, totalBytes: release.assetSize)
 
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = 600
-        let session = URLSession(configuration: config, delegate: self, delegateQueue: .main)
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         downloadSession = session
         var request = URLRequest(url: url)
         request.setValue("Puar/\(SettingsDiagnostics.appVersion)", forHTTPHeaderField: "User-Agent")
         let task = session.downloadTask(with: request)
         downloadTask = task
-        task.resume()
+        resumeDownload(task)
     }
 
     /// 取消进行中的更新包下载。
     func cancelDownload() {
-        downloadTask?.cancel()
+        guard let release = activeDownloadRelease else { return }
+        endDownload(cancel: true)
+        state = .available(release)
+    }
+
+    private func endDownload(cancel: Bool = false) {
+        if cancel { downloadSession?.invalidateAndCancel() }
+        else { downloadSession?.finishTasksAndInvalidate() }
         downloadTask = nil
-        downloadSession?.invalidateAndCancel()
         downloadSession = nil
-        if let release = activeDownloadRelease {
-            activeDownloadRelease = nil
-            state = .available(release)
-        }
+        activeDownloadRelease = nil
+    }
+
+    private func failDownload(_ task: URLSessionTask, message: String) {
+        guard task === downloadTask, let release = activeDownloadRelease else { return }
+        endDownload(cancel: true)
+        retryAction = .download(release)
+        state = .failed(message)
     }
 
     /// 对已下载的 macOS ZIP 安装包执行校验、替换并重启应用；若为 DMG 或路径只读则交由访达打开。
     func installDownloadedUpdate() {
         guard case .readyToInstall(let release, let archiveURL) = state else { return }
-        let ext = archiveURL.pathExtension.lowercased()
-        if ext != "zip" {
-            NSWorkspace.shared.open(archiveURL)
-            state = .available(release)
-            return
-        }
-
         let currentAppURL = Bundle.main.bundleURL
-        guard currentAppURL.pathExtension == "app",
-              FileManager.default.isWritableFile(atPath: currentAppURL.deletingLastPathComponent().path) else {
-            NSWorkspace.shared.activateFileViewerSelecting([archiveURL])
-            state = .failed("当前运行位置不支持原地替换，已在访达中定位更新包，请手动解压并拖入「应用程序」。")
-            return
-        }
-
-        state = .installing("正在解压并校验新版应用…")
-        let logDirectory = AppLog.ensureLogDirectory()
-        let updaterLogURL = logDirectory.appendingPathComponent("updater.log")
+        let isZIP = archiveURL.pathExtension.lowercased() == "zip"
+        state = .installing(isZIP ? "正在解压并校验新版应用…" : "正在校验安装包…")
+        let updaterLogURL = AppLog.ensureLogDirectory().appendingPathComponent("updater.log")
         Task.detached(priority: .userInitiated) {
-            let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("puar-update-\(UUID().uuidString)", isDirectory: true)
+            let files = FileManager.default
+            let tempRoot = files.temporaryDirectory.appendingPathComponent("puar-update-\(UUID().uuidString)", isDirectory: true)
             do {
-                try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+                // 下载完成和用户确认安装可能相隔很久，再次确认文件未丢失或被替换。
+                try Self.validateArchive(archiveURL, release: release)
+                if !isZIP {
+                    await MainActor.run {
+                        if NSWorkspace.shared.open(archiveURL) { self.state = .available(release) }
+                        else {
+                            NSWorkspace.shared.activateFileViewerSelecting([archiveURL])
+                            self.state = .failed("未能打开安装包，已在访达中定位。")
+                        }
+                    }
+                    return
+                }
+                guard currentAppURL.pathExtension == "app", Bundle.main.bundleIdentifier == "com.tiwei.puar",
+                      files.isWritableFile(atPath: currentAppURL.deletingLastPathComponent().path) else {
+                    await MainActor.run {
+                        NSWorkspace.shared.activateFileViewerSelecting([archiveURL])
+                        self.state = .failed("当前运行位置不支持原地替换，已在访达中定位更新包，请手动解压并拖入「应用程序」。")
+                    }
+                    return
+                }
+
+                try files.createDirectory(at: tempRoot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                let payload = tempRoot.appendingPathComponent("Payload", isDirectory: true)
                 let unzip = Process()
                 unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-                unzip.arguments = ["-xk", archiveURL.path, tempRoot.path]
+                unzip.arguments = ["-xk", archiveURL.path, payload.path]
                 unzip.standardInput = FileHandle.nullDevice
                 unzip.standardOutput = FileHandle.nullDevice
                 unzip.standardError = FileHandle.nullDevice
                 try unzip.run()
                 unzip.waitUntilExit()
-                guard unzip.terminationStatus == 0 else {
-                    throw NSError(domain: "AppUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "解压更新包失败"])
-                }
-
-                let contents = try FileManager.default.contentsOfDirectory(at: tempRoot, includingPropertiesForKeys: nil)
-                guard let newAppURL = contents.first(where: { $0.pathExtension == "app" }) else {
-                    throw NSError(domain: "AppUpdater", code: 2, userInfo: [NSLocalizedDescriptionKey: "更新包内未找到 Puar.app"])
-                }
-
-                let verify = Process()
-                verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-                verify.arguments = ["--verify", "--strict", newAppURL.path]
-                verify.standardInput = FileHandle.nullDevice
-                verify.standardOutput = FileHandle.nullDevice
-                verify.standardError = FileHandle.nullDevice
-                try verify.run()
-                verify.waitUntilExit()
-                guard verify.terminationStatus == 0 else {
-                    throw NSError(domain: "AppUpdater", code: 3, userInfo: [NSLocalizedDescriptionKey: "新版应用签名校验失败，请重新下载"])
-                }
+                guard unzip.terminationStatus == 0 else { throw UpdateIssue("解压更新包失败，请重新下载。") }
+                let newAppURL = payload.appendingPathComponent("Puar.app", isDirectory: true)
+                try Self.validateBundle(at: newAppURL, currentApp: currentAppURL, release: release)
 
                 let pid = ProcessInfo.processInfo.processIdentifier
                 let scriptURL = tempRoot.appendingPathComponent("apply_update.sh")
@@ -284,111 +379,225 @@ final class AppUpdater: NSObject, ObservableObject {
                     logPath: updaterLogURL.path
                 )
                 try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
 
                 // 切回主线程通过 GCD 触发退出，绝不在 MainActor Task 内部同步调用 NSApp.terminate，
                 // 防止 .terminateLater 异步清理任务与 MainActor 串行执行器互锁导致整个应用假死。
                 DispatchQueue.main.async {
-                    self.launchInstallerAndTerminate(
-                        release: release,
-                        archiveURL: archiveURL,
-                        tempRoot: tempRoot,
-                        scriptURL: scriptURL
-                    )
+                    self.requestInstallation(PendingInstallation(release: release, archiveURL: archiveURL,
+                        tempRoot: tempRoot, scriptURL: scriptURL))
                 }
             } catch {
-                try? FileManager.default.removeItem(at: tempRoot)
+                try? files.removeItem(at: tempRoot)
+                try? files.removeItem(at: archiveURL)
                 await MainActor.run {
+                    self.retryAction = .download(release)
                     self.state = .failed("准备安装更新失败：\(error.localizedDescription)")
                 }
             }
         }
     }
 
-    /// 在主线程校验可退出状态后以脱离会话方式启动替换脚本，并安全触发应用退出与超时兜底。
-    private func launchInstallerAndTerminate(release: AppReleaseInfo, archiveURL: URL, tempRoot: URL, scriptURL: URL) {
-        if let prepareForTermination, !prepareForTermination() {
-            try? FileManager.default.removeItem(at: tempRoot)
-            state = .readyToInstall(release: release, downloadedFile: archiveURL)
-            return
+    nonisolated static func validateBundleInfo(_ info: [String: Any], release: AppReleaseInfo) throws {
+        guard info["CFBundleIdentifier"] as? String == "com.tiwei.puar",
+              info["CFBundleExecutable"] as? String == "Puar",
+              info["CFBundlePackageType"] as? String == "APPL" else {
+            throw UpdateIssue("安装包与当前应用不匹配。")
         }
+        // 预发布包的 CFBundleShortVersionString 通常只写数字版本。
+        guard let version = info["CFBundleShortVersionString"] as? String,
+              let actual = SemanticVersion(version), let expected = SemanticVersion(release.version),
+              actual == expected || (release.isPrerelease && actual.prerelease.isEmpty
+                && actual.major == expected.major && actual.minor == expected.minor && actual.patch == expected.patch) else {
+            throw UpdateIssue("安装包版本与发行页不符。")
+        }
+        if let minimum = info["LSMinimumSystemVersion"] as? String, let required = SemanticVersion(minimum),
+           !ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(
+            majorVersion: required.major, minorVersion: required.minor, patchVersion: required.patch)) {
+            throw UpdateIssue("此版本需要 macOS \(minimum) 或更高版本。")
+        }
+    }
 
-        state = .installing("正在退出当前版本并重启安装…")
+    private nonisolated static func validateBundle(at app: URL, currentApp: URL, release: AppReleaseInfo) throws {
+        let infoURL = app.appendingPathComponent("Contents/Info.plist")
+        let executable = app.appendingPathComponent("Contents/MacOS/Puar")
+        let root = app.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent("Puar.app")
+        guard app.resolvingSymlinksInPath().path == root.path,
+              infoURL.resolvingSymlinksInPath().path == root.appendingPathComponent("Contents/Info.plist").path,
+              executable.resolvingSymlinksInPath().path == root.appendingPathComponent("Contents/MacOS/Puar").path,
+              FileManager.default.isExecutableFile(atPath: executable.path),
+              let data = try? Data(contentsOf: infoURL),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            throw UpdateIssue("更新包内未找到完整的 Puar.app。")
+        }
+        try validateBundleInfo(info, release: release)
+        var current, candidate: SecStaticCode?
+        var signing: CFDictionary?
+        guard SecStaticCodeCreateWithPath(currentApp as CFURL, [], &current) == errSecSuccess, let current,
+              SecCodeCopySigningInformation(current, SecCSFlags(rawValue: kSecCSSigningInformation), &signing) == errSecSuccess,
+              let identity = signing as? [String: Any],
+              SecStaticCodeCreateWithPath(app as CFURL, [], &candidate) == errSecSuccess, let candidate else {
+            throw UpdateIssue("无法读取应用签名。")
+        }
+        // 本机使用开发者签名时，新版也必须由同一个 Apple 开发团队签名。
+        var rule = #"identifier "com.tiwei.puar""#
+        if let team = identity[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty {
+            rule += " and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+        }
+        var requirement: SecRequirement?
+        let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
+        guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCheckValidity(candidate, flags, requirement) == errSecSuccess else {
+            throw UpdateIssue("应用签名无效或开发团队不匹配。")
+        }
+    }
+
+    /// 由应用统一确认所有未保存内容，避免同一份草稿弹出两次提示。
+    func requestInstallation(_ installation: PendingInstallation, terminate: @MainActor () -> Void = { NSApp.terminate(nil) }) {
+        guard pendingInstallation == nil else { return }
+        pendingInstallation = installation
+        state = .installing("正在等待当前任务保存并退出…")
+        terminate()
+    }
+
+    func cancelPendingInstallation() {
+        guard let pending = pendingInstallation else { return }
+        pendingInstallation = nil
+        state = .readyToInstall(release: pending.release, downloadedFile: pending.archiveURL)
+        Self.discardStage(pending.tempRoot)
+    }
+
+    private nonisolated static func discardStage(_ url: URL) {
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// 应用代理在确认退出且录制收尾完成后调用，普通退出无需安装。
+    @discardableResult
+    func commitPendingInstallation(launch: (URL) throws -> Void = AppUpdater.launchInstaller) -> Bool {
+        guard let pending = pendingInstallation else { return true }
+        pendingInstallation = nil
+        do {
+            try launch(pending.scriptURL)
+            state = .installing("正在重启并安装更新…")
+            AppLog.info("Updater", "已启动安装脚本并准备重启升级", metadata: ["version": pending.release.tagName], sync: true)
+            return true
+        } catch {
+            Self.discardStage(pending.tempRoot)
+            retryAction = .install(pending.release, pending.archiveURL)
+            state = .failed("未能启动安装程序，当前版本未更改。\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    private nonisolated static func launchInstaller(_ scriptURL: URL) throws {
         let runner = Process()
         runner.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
         runner.arguments = ["/bin/bash", scriptURL.path]
         runner.standardInput = FileHandle.nullDevice
         runner.standardOutput = FileHandle.nullDevice
         runner.standardError = FileHandle.nullDevice
-        do {
-            try runner.run()
-        } catch {
-            try? FileManager.default.removeItem(at: tempRoot)
-            state = .failed("启动安装脚本失败：\(error.localizedDescription)")
-            return
-        }
-
-        AppLog.info("Updater", "已启动安装脚本并准备重启升级", metadata: ["version": release.tagName], sync: true)
-        DispatchQueue.main.async {
-            NSApp.terminate(nil)
-        }
-        // 兜底保护：若退出流程被意外中断或超时未结束，终止等待中的替换脚本并恢复可重试状态。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, case .installing = self.state else { return }
-            if runner.isRunning { runner.terminate() }
-            try? FileManager.default.removeItem(at: tempRoot)
-            self.state = .readyToInstall(release: release, downloadedFile: archiveURL)
-            AppLog.warn("Updater", "应用未在预期时间内退出，已取消本次自动替换并恢复待安装状态")
-        }
+        try runner.run()
     }
 
     /// 生成具备等待超时、访达扩展重注册、原子回滚与日志记录的替换脚本。
     nonisolated static func buildInstallScript(pid: Int32, currentAppPath: String, newAppPath: String,
                                                tempRootPath: String, archivePath: String, logPath: String) -> String {
-        """
+        // 保留空格、单引号及 $() 等合法文件名，避免将路径交给 shell 二次解释。
+        func quote(_ value: String) -> String {
+            "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }
+        return """
         #!/bin/bash
         set -euo pipefail
-        exec >>"\(logPath)" 2>&1
+        umask 077
+        exec >>\(quote(logPath)) 2>&1 || exec >/dev/null 2>&1
+        DESTINATION=\(quote(currentAppPath))
+        NEW_APP=\(quote(newAppPath))
+        STAGE=\(quote(tempRootPath))
+        ARCHIVE=\(quote(archivePath))
+        WORK_DIR=""
+        BACKUP_APP=""
+        cleanup() {
+            # 恢复失败时保留旧版和日志中的路径，绝不误删仅存的备份。
+            if [ -n "$WORK_DIR" ] && [ ! -e "$BACKUP_APP" ]; then
+                /bin/rm -rf "$WORK_DIR" || true
+            fi
+            /bin/rm -rf "$STAGE" "$ARCHIVE" || true
+        }
+        trap cleanup EXIT
+        reopen_previous() {
+            /usr/bin/open -n "$DESTINATION" --args \(rollbackArgument) || true
+            exit 1
+        }
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] 开始应用更新 pid=\(pid)"
         waited=0
         while kill -0 \(pid) 2>/dev/null; do
             sleep 0.2
             waited=$((waited + 1))
             if [ "$waited" -ge 100 ]; then
-                echo "[$(date '+%Y-%m-%d %H:%M:%S')] 等待旧进程退出超时，放弃本次替换"
+                echo "等待旧进程退出超时，放弃本次替换"
                 exit 1
             fi
         done
 
-        APP_PATH="\(currentAppPath)"
-        NEW_APP="\(newAppPath)"
-        BACKUP_APP="\(tempRootPath)/previous-backup.app"
+        # 先在安装位置旁完整复制并校验，磁盘空间不足时不影响原应用与扩展。
+        if ! WORK_DIR=$(/usr/bin/mktemp -d "$(/usr/bin/dirname "$DESTINATION")/.puar-update.XXXXXXXX"); then
+            echo "无法建立更新目录，保留当前版本"
+            reopen_previous
+        fi
+        APP_PATH="$WORK_DIR/Puar.app"
+        BACKUP_APP="$WORK_DIR/previous-backup.app"
+        if ! /usr/bin/ditto "$NEW_APP" "$APP_PATH" || ! /usr/bin/codesign --verify --deep --strict "$APP_PATH"; then
+            echo "复制或校验新版应用失败，保留当前版本"
+            reopen_previous
+        fi
+
         LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-
-        if [ -d "$APP_PATH/Contents/PlugIns/PuarFinder.appex" ]; then
-            /usr/bin/pluginkit -r "$APP_PATH/Contents/PlugIns/PuarFinder.appex" >/dev/null 2>&1 || true
-            [ -x "$LSREGISTER" ] && "$LSREGISTER" -u "$APP_PATH" >/dev/null 2>&1 || true
+        FINDER_PLUGIN_ID="com.tiwei.puar.finder"
+        PLUGIN="$DESTINATION/Contents/PlugIns/PuarFinder.appex"
+        FINDER_WAS_ENABLED=0
+        if /usr/bin/pluginkit -m -i "$FINDER_PLUGIN_ID" 2>/dev/null | /usr/bin/grep -q '^+'; then
+            FINDER_WAS_ENABLED=1
         fi
+        unregister_app() {
+            if [ -d "$PLUGIN" ]; then
+                /usr/bin/pluginkit -e ignore -i "$FINDER_PLUGIN_ID" >/dev/null 2>&1 || true
+                /usr/bin/pkill -x PuarFinder >/dev/null 2>&1 || true
+                /usr/bin/pluginkit -r "$PLUGIN" >/dev/null 2>&1 || true
+            fi
+            [ -x "$LSREGISTER" ] && "$LSREGISTER" -u "$DESTINATION" >/dev/null 2>&1 || true
+        }
+        register_app() {
+            [ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$DESTINATION" >/dev/null 2>&1 || true
+            if [ -d "$PLUGIN" ]; then
+                /usr/bin/pluginkit -a "$PLUGIN" >/dev/null 2>&1 || true
+                if [ "$FINDER_WAS_ENABLED" -eq 1 ]; then
+                    /usr/bin/pluginkit -e use -i "$FINDER_PLUGIN_ID" >/dev/null 2>&1 || true
+                fi
+            fi
+        }
+        rollback() {
+            echo "更新失败，正在恢复旧版，备份位置：$BACKUP_APP"
+            if [ -e "$DESTINATION" ]; then
+                unregister_app
+                /bin/mv "$DESTINATION" "$WORK_DIR/failed.app" || exit 1
+            fi
+            /bin/mv "$BACKUP_APP" "$DESTINATION" || exit 1
+            register_app
+            reopen_previous
+        }
 
-        if [ -e "$APP_PATH" ]; then
-            /bin/mv "$APP_PATH" "$BACKUP_APP"
+        unregister_app
+        if ! /bin/mv "$DESTINATION" "$BACKUP_APP"; then
+            echo "无法备份当前应用，取消更新"
+            register_app
+            reopen_previous
         fi
-        if ! /usr/bin/ditto "$NEW_APP" "$APP_PATH"; then
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] 复制新版应用失败，回滚旧版"
-            /bin/rm -rf "$APP_PATH"
-            [ -e "$BACKUP_APP" ] && /bin/mv "$BACKUP_APP" "$APP_PATH"
-            exit 1
-        fi
-
-        /usr/bin/xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
-        [ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$APP_PATH" >/dev/null 2>&1 || true
-        if [ -d "$APP_PATH/Contents/PlugIns/PuarFinder.appex" ]; then
-            /usr/bin/pluginkit -a "$APP_PATH/Contents/PlugIns/PuarFinder.appex" >/dev/null 2>&1 || true
-        fi
-
-        /usr/bin/open -n "$APP_PATH"
-        /bin/rm -rf "\(tempRootPath)" "\(archivePath)"
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] 更新完成并已重新启动"
+        /bin/mv "$APP_PATH" "$DESTINATION" || rollback
+        register_app
+        /usr/bin/open -n "$DESTINATION" || rollback
+        /bin/rm -rf "$BACKUP_APP"
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] 已完成更新并请求启动新版"
         """
     }
 
@@ -402,59 +611,142 @@ final class AppUpdater: NSObject, ObservableObject {
 
     /// 从 GitHub Releases JSON 列表中挑选符合条件的最新版本与 macOS 资产包。
     nonisolated static func selectLatestRelease(from data: Data, includePrerelease: Bool) -> AppReleaseInfo? {
-        guard let rawList = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
-        var best: (SemanticVersion, AppReleaseInfo)?
-        for item in rawList {
-            if item["draft"] as? Bool == true { continue }
-            let isPre = item["prerelease"] as? Bool ?? false
-            if isPre && !includePrerelease { continue }
-            guard let tag = item["tag_name"] as? String,
-                  let parsed = SemanticVersion(tag),
-                  let htmlString = item["html_url"] as? String,
-                  let htmlURL = URL(string: htmlString) else { continue }
+        try? checkedRelease(from: data, includePrerelease: includePrerelease)
+    }
 
+    private nonisolated static func checkedRelease(from data: Data, includePrerelease: Bool) throws -> AppReleaseInfo? {
+        guard let rawList = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw UpdateIssue("无法读取 GitHub 版本列表，请稍后重试。")
+        }
+        var best: (SemanticVersion, AppReleaseInfo)?
+        var recognized = rawList.isEmpty
+        for item in rawList {
+            if item["draft"] as? Bool == true { recognized = true; continue }
+            guard let tag = item["tag_name"] as? String, let parsed = SemanticVersion(tag),
+                  let html = item["html_url"] as? String,
+                  let htmlURL = releaseURL(html, path: "tag/\(tag)") else { continue }
+            recognized = true
+            let isPre = item["prerelease"] as? Bool == true || !parsed.prerelease.isEmpty
+            if isPre && !includePrerelease { continue }
+            if let best, parsed <= best.0 { continue }
             let assets = item["assets"] as? [[String: Any]] ?? []
-            let matchedAsset = pickMacOSAsset(from: assets)
-            let versionText = tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag
+            let asset = pickMacOSAsset(from: assets, tag: tag)
+            let title = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let info = AppReleaseInfo(
                 tagName: tag,
-                version: versionText,
-                title: (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                    ? (item["name"] as! String) : tag,
+                version: tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag,
+                title: title.isEmpty ? tag : title,
                 notes: (item["body"] as? String) ?? "",
                 htmlURL: htmlURL,
                 publishedAt: (item["published_at"] as? String) ?? "",
                 isPrerelease: isPre,
-                assetName: matchedAsset?.name,
-                assetURL: matchedAsset?.url,
-                assetSize: matchedAsset?.size ?? 0
+                assetName: asset?.name,
+                assetURL: asset?.url,
+                assetSize: asset?.size ?? 0,
+                assetDigest: asset?.digest
             )
-            if let currentBest = best {
-                if parsed > currentBest.0 {
-                    best = (parsed, info)
-                }
-            } else {
-                best = (parsed, info)
-            }
+            best = (parsed, info)
         }
+        guard recognized else { throw UpdateIssue("无法识别 GitHub 返回的版本信息，请稍后重试。") }
         return best?.1
     }
 
-    private nonisolated static func pickMacOSAsset(from assets: [[String: Any]]) -> (name: String, url: URL, size: Int64)? {
-        let parsed: [(name: String, lower: String, url: URL, size: Int64)] = assets.compactMap { entry in
+    private nonisolated static func releaseURL(_ raw: String, path: String) -> URL? {
+        guard let url = URL(string: raw), url.scheme == "https", url.host == "github.com",
+              url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
+              url.path(percentEncoded: false) == "/\(repositorySlug)/releases/\(path)" else { return nil }
+        return url
+    }
+
+    private struct Asset {
+        let name: String
+        let url: URL
+        let size: Int64
+        let digest: String?
+    }
+
+    private nonisolated static func pickMacOSAsset(from assets: [[String: Any]], tag: String) -> Asset? {
+        var diskImage: Asset?
+        for entry in assets {
             guard let name = entry["name"] as? String,
                   let rawURL = entry["browser_download_url"] as? String,
-                  let url = URL(string: rawURL) else { return nil }
+                  let url = releaseURL(rawURL, path: "download/\(tag)/\(name)"),
+                  !name.contains("/"), !name.contains("\\"),
+                  (entry["state"] as? String ?? "uploaded") == "uploaded" else { continue }
+            let lower = name.lowercased()
+            let stem = (lower as NSString).deletingPathExtension
+            guard stem == "puar" || stem.hasPrefix("puar-macos") || stem.hasPrefix("puar_macos")
+                    || (stem.hasPrefix("puar-") && SemanticVersion(String(stem.dropFirst(5))) != nil),
+                  !["source", "源码", "dsym", "symbols", "debug"].contains(where: lower.contains) else { continue }
+            #if arch(arm64)
+            if (lower.contains("x86_64") || lower.contains("intel")) && !lower.contains("arm64") { continue }
+            #elseif arch(x86_64)
+            if lower.contains("arm64") && !lower.contains("x86_64") && !lower.contains("intel") { continue }
+            #endif
             let size = (entry["size"] as? NSNumber)?.int64Value ?? 0
-            return (name, name.lowercased(), url, size)
+            guard size >= 0 else { continue }
+            let asset = Asset(name: name, url: url, size: size, digest: entry["digest"] as? String)
+            if lower.hasSuffix(".zip") { return asset }
+            if lower.hasSuffix(".dmg"), diskImage == nil { diskImage = asset }
         }
-        if let zip = parsed.first(where: { $0.lower.hasSuffix(".zip") && ($0.lower.contains("macos") || $0.lower.contains("puar")) && !$0.lower.contains("source") }) {
-            return (zip.name, zip.url, zip.size)
+        return diskImage
+    }
+
+    /// 下载代理回调返回后系统会删除原文件。拿到独立副本后，在后台分块校验。
+    func completeDownload(task: URLSessionDownloadTask, response: URLResponse?, file: URL) async {
+        guard task === downloadTask, let release = activeDownloadRelease else {
+            try? FileManager.default.removeItem(at: file)
+            return
         }
-        if let dmg = parsed.first(where: { $0.lower.hasSuffix(".dmg") }) {
-            return (dmg.name, dmg.url, dmg.size)
+        do {
+            guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else {
+                throw UpdateIssue("无法验证下载来源，请重新下载。")
+            }
+            guard http.statusCode == 200 else { throw UpdateIssue("下载更新失败（HTTP \(http.statusCode)）。") }
+            try await Task.detached(priority: .userInitiated) {
+                try Self.validateArchive(file, release: release, expectedLength: http.expectedContentLength)
+            }.value
+            guard task === downloadTask else {
+                try? FileManager.default.removeItem(at: file)
+                return
+            }
+            endDownload()
+            state = .readyToInstall(release: release, downloadedFile: file)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            failDownload(task, message: error.localizedDescription)
         }
-        return nil
+    }
+
+    nonisolated static func validateArchive(_ file: URL, release: AppReleaseInfo, expectedLength: Int64 = -1) throws {
+        let attrs = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard attrs.isRegularFile == true, attrs.isSymbolicLink != true, let size = attrs.fileSize, size > 0,
+              release.assetSize <= 0 || size == release.assetSize,
+              expectedLength <= 0 || size == expectedLength else {
+            throw UpdateIssue("更新包大小与下载信息不符，请重新下载。")
+        }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let ext = file.pathExtension.lowercased()
+        guard ext == release.assetURL?.pathExtension.lowercased(), ext == "zip" || ext == "dmg" else {
+            throw UpdateIssue("不支持此更新包格式。")
+        }
+        if ext == "dmg", size >= 512 { try handle.seek(toOffset: UInt64(size - 512)) }
+        let signature = ext == "zip" ? Data([0x50, 0x4b, 0x03, 0x04]) : Data("koly".utf8)
+        guard (ext == "zip" || size >= 512), try handle.read(upToCount: 4) == signature else {
+            throw UpdateIssue("下载内容不是有效的安装包，请重新下载。")
+        }
+        // 旧版 GitHub 资产可能没有 digest，提供了就必须完整匹配。
+        guard let digest = release.assetDigest else { return }
+        try handle.seek(toOffset: 0)
+        var hash = SHA256()
+        while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            hash.update(data: chunk)
+        }
+        let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        guard "sha256:" + actual == digest.lowercased() else {
+            throw UpdateIssue("更新包校验未通过，请重新下载。")
+        }
     }
 }
 
@@ -463,8 +755,13 @@ extension AppUpdater: URLSessionDownloadDelegate {
                                 didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                                 totalBytesExpectedToWrite: Int64) {
         Task { @MainActor in
-            guard let release = self.activeDownloadRelease else { return }
+            guard downloadTask === self.downloadTask, let release = self.activeDownloadRelease,
+                  case .downloading(_, _, let received, _) = self.state, totalBytesWritten > received else { return }
             let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : release.assetSize
+            // 菜单栏和侧边栏也观察此状态。保留首尾进度，避免每个网络分块都触发重绘。
+            let now = ProcessInfo.processInfo.systemUptime
+            guard received == 0 || (total > 0 && totalBytesWritten >= total) || now - self.lastProgressUpdate >= 0.1 else { return }
+            self.lastProgressUpdate = now
             let progress = total > 0 ? min(1, max(0, Double(totalBytesWritten) / Double(total))) : 0
             self.state = .downloading(release: release, progress: progress, receivedBytes: totalBytesWritten, totalBytes: total)
         }
@@ -472,51 +769,24 @@ extension AppUpdater: URLSessionDownloadDelegate {
 
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didFinishDownloadingTo location: URL) {
-        let tempCopy = FileManager.default.temporaryDirectory
-            .appendingPathComponent("PuarUpdate-\(UUID().uuidString).tmp")
+        let ext = downloadTask.originalRequest?.url?.pathExtension.lowercased() == "dmg" ? "dmg" : "zip"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Puar-\(UUID().uuidString).\(ext)")
         do {
-            try FileManager.default.copyItem(at: location, to: tempCopy)
+            try FileManager.default.moveItem(at: location, to: file)
+            Task { @MainActor in
+                await self.completeDownload(task: downloadTask, response: downloadTask.response, file: file)
+            }
         } catch {
             Task { @MainActor in
-                self.activeDownloadRelease = nil
-                self.state = .failed("保存下载的更新包失败：\(error.localizedDescription)")
-            }
-            return
-        }
-
-        Task { @MainActor in
-            defer {
-                self.downloadTask = nil
-                self.downloadSession?.finishTasksAndInvalidate()
-                self.downloadSession = nil
-            }
-            guard let release = self.activeDownloadRelease else {
-                try? FileManager.default.removeItem(at: tempCopy)
-                return
-            }
-            self.activeDownloadRelease = nil
-            let fileName = release.assetName ?? "Puar-macOS.zip"
-            let finalURL = FileManager.default.temporaryDirectory.appendingPathComponent("Puar-\(release.version)-\(fileName)")
-            try? FileManager.default.removeItem(at: finalURL)
-            do {
-                try FileManager.default.moveItem(at: tempCopy, to: finalURL)
-                self.state = .readyToInstall(release: release, downloadedFile: finalURL)
-            } catch {
-                try? FileManager.default.removeItem(at: tempCopy)
-                self.state = .failed("整理更新包失败：\(error.localizedDescription)")
+                self.failDownload(downloadTask, message: "保存更新包失败：\(error.localizedDescription)")
             }
         }
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
-        if (error as? URLError)?.code == .cancelled { return }
         Task { @MainActor in
-            self.downloadTask = nil
-            self.downloadSession?.invalidateAndCancel()
-            self.downloadSession = nil
-            self.activeDownloadRelease = nil
-            self.state = .failed("下载更新失败：\(error.localizedDescription)")
+            self.failDownload(task, message: "下载更新失败：\(error.localizedDescription)")
         }
     }
 }

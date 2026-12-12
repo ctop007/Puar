@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 scenario="${1:-smoke}"
 case "$scenario" in
-  smoke) warm=2; duration=2; trials=1 ;;
+  smoke) export SHOUBIAN_CHECK_WINDOW=1; warm=2; duration=2; trials=1 ;;
   idle) warm=120; duration=600; trials=3 ;;
   idle-once) warm=120; duration=600; trials=1 ;;
   *) echo '用法: verify_release.sh [smoke|idle|idle-once]' >&2; exit 2 ;;

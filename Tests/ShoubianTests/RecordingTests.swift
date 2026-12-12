@@ -1,4 +1,5 @@
 import AVFoundation
+import AppKit
 import XCTest
 @testable import Shoubian
 
@@ -83,6 +84,51 @@ final class RecordingTests: XCTestCase {
             "系统音Hz": [440, 880], "麦克风Hz": [960], "暂停秒数": 4.7,
             "恢复": "末尾另附一个损坏的视频片段，导出保留两个有效片段"
         ])
+    }
+
+    @MainActor func testManualExportFailureCanRetryAndClearsTerminationWork() async throws {
+        _ = NSApplication.shared
+        let draft = RecordingDraft(id: UUID(), created: Date(), mode: .audio, systemSound: false, microphone: true)
+        try draft.create(in: root)
+        let unrelated = draft.directory(in: root).appendingPathComponent("note.txt")
+        try Data("keep".utf8).write(to: unrelated)
+        let sink = RecordingSink(directory: draft.directory(in: root))
+        sink.resume(8)
+        for i in 0..<6 {
+            let pts = 8 + Double(i) / 10
+            sink.append(try audio(at: pts, hz: 550, gain: 0.3), feed: .mic, now: pts)
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        sink.pause(8.6)
+        await sink.wait()
+        let recorder = RecordingController(root: root)
+        defer { recorder.shutdown() }
+        func waitForExport() async throws {
+            let deadline = ContinuousClock.now + .seconds(12)
+            while recorder.stage == .saving && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
+            XCTAssertFalse(recorder.hasActiveTerminationWork)
+        }
+        recorder.openDraft(draft)
+        recorder.saveDraft(to: root.appendingPathComponent("missing/audio.m4a"))
+        XCTAssertEqual(recorder.stage, .saving)
+        XCTAssertTrue(recorder.hasActiveTerminationWork)
+        XCTAssertFalse(recorder.canDisable)
+        try await waitForExport()
+        XCTAssertEqual(recorder.stage, .draft)
+        XCTAssertTrue(recorder.canDisable)
+        XCTAssertTrue(recorder.message?.contains("已保留") == true)
+        XCTAssertEqual(recorder.pending.first?.id, draft.id)
+        let url = root.appendingPathComponent("saved.m4a")
+        recorder.saveDraft(to: url)
+        try await waitForExport()
+        XCTAssertEqual(recorder.stage, .saved)
+        XCTAssertTrue(recorder.pending.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(try Data(contentsOf: unrelated), Data("keep".utf8))
+        let confirmation = try XCTUnwrap(NSApp.windows.first { $0.title == "录制已保存" && $0.isVisible })
+        XCTAssertFalse(confirmation.ignoresMouseEvents)
+        recorder.hide()
+        XCTAssertFalse(confirmation.isVisible)
     }
 
     func testAudioOnlyIsPlayableAndFailedSaveCanRetry() async throws {

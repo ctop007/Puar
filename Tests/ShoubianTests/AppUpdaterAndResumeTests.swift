@@ -15,8 +15,11 @@ final class AppUpdaterAndResumeTests: XCTestCase {
         )
         XCTAssertTrue(script.contains("kill -0 12345"))
         XCTAssertTrue(script.contains("\"$waited\" -ge 100"))
+        XCTAssertTrue(script.contains("pluginkit -e ignore"))
+        XCTAssertTrue(script.contains("pkill -x PuarFinder"))
         XCTAssertTrue(script.contains("pluginkit -r"))
         XCTAssertTrue(script.contains("pluginkit -a"))
+        XCTAssertTrue(script.contains("pluginkit -e use"))
         XCTAssertTrue(script.contains("BACKUP_APP"))
         XCTAssertTrue(script.contains("/usr/bin/ditto \"$NEW_APP\" \"$APP_PATH\""))
     }

@@ -64,14 +64,20 @@ enum ManagedWindow: Hashable {
     case external(AXUIElement)
     case local(NSWindow)
 
+    static func eligible(_ window: NSWindow) -> Bool {
+        window.isVisible && window.styleMask.contains(.titled) && !(window is NSPanel) &&
+            window.isMovable && !window.styleMask.contains(.fullScreen) && !window.isMiniaturized &&
+            window.attachedSheet == nil && window.sheetParent == nil && window.isOnActiveSpace
+    }
+
     static func focused(in app: NSRunningApplication) -> Self? {
+        guard !app.isTerminated, !app.isHidden else { return nil }
         if app == .current {
-            guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
-                  window.isVisible, window.styleMask.contains(.titled), !(window is NSPanel),
-                  !window.styleMask.contains(.fullScreen), !window.isMiniaturized else { return nil }
+            guard NSApp.modalWindow == nil, let window = NSApp.keyWindow ?? NSApp.mainWindow,
+                  eligible(window) else { return nil }
             return .local(window)
         }
-        guard AXIsProcessTrusted(), !app.isTerminated else { return nil }
+        guard AXIsProcessTrusted() else { return nil }
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.2)
         guard let raw = element.value(kAXFocusedWindowAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
@@ -90,10 +96,53 @@ enum ManagedWindow: Hashable {
         }
     }
 
+    var allowsResize: Bool {
+        switch self {
+        case .local(let window): window.styleMask.contains(.resizable)
+        case .external(let window): window.writable(kAXSizeAttribute)
+        }
+    }
+
+    func belongs(to app: NSRunningApplication) -> Bool {
+        switch self {
+        case .local: return app == .current
+        case .external(let window):
+            var pid: pid_t = 0
+            return AXUIElementGetPid(window, &pid) == .success && pid == app.processIdentifier
+        }
+    }
+
+    // 直接设置窗口外框会绕过内容区的最小尺寸。先补足所需空间，再按原布局贴边或居中。
+    func constrained(_ target: CGRect, within screens: [CGRect]) -> CGRect {
+        guard case .local(let window) = self, window.styleMask.contains(.resizable),
+              let index = WindowCommand.screenIndex(for: target, in: screens) else { return target }
+        let area = screens[index]
+        let minimum = window.minSize, maximum = window.maxSize
+        let width = max(minimum.width, min(maximum.width, target.width))
+        let height = max(minimum.height, min(maximum.height, target.height))
+        return Self.align(target, size: CGSize(width: width, height: height), within: area)
+    }
+
+    static func align(_ target: CGRect, size: CGSize, within area: CGRect) -> CGRect {
+        guard size != target.size else { return target }
+        func anchored(_ start: CGFloat, _ length: CGFloat, _ newLength: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat {
+            if newLength == length { return start }
+            let center = (start + (length - newLength) / 2).rounded()
+            let position = start <= lower ? lower : (start + length >= upper ? upper - newLength : center)
+            return max(lower, min(upper - newLength, position))
+        }
+        return CGRect(x: anchored(target.minX, target.width, size.width, area.minX, area.maxX),
+                      y: anchored(target.minY, target.height, size.height, area.minY, area.maxY),
+                      width: size.width, height: size.height)
+    }
+
     func apply(_ target: CGRect, from current: CGRect) -> Bool {
+        guard target.isWindowArea else { return false }
         switch self {
         case .local(let window):
-            guard target.size == current.size || window.styleMask.contains(.resizable) else { return false }
+            guard target.size == current.size || (window.styleMask.contains(.resizable) &&
+                  target.width >= window.minSize.width && target.height >= window.minSize.height &&
+                  target.width <= window.maxSize.width && target.height <= window.maxSize.height) else { return false }
             window.setFrame(WindowCoordinates.flip(target), display: true)
             return WindowCoordinates.flip(window.frame).matchesWindowFrame(target)
         case .external(let window):

@@ -8,51 +8,57 @@ struct ClipAppearanceSettings: View {
 
     var body: some View {
         PreferenceCard("面板外观") {
-            HStack(spacing: 12) {
-                ForEach(ClipPresentation.allCases, id: \.self) { style in
-                    let selected = controller.presentation == style
-                    let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
-                    Button {
-                        controller.setPresentation(style)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 9) {
-                            ClipDesktopPreview(style: style, edge: controller.edge)
-                                .frame(height: 96)
-                            HStack {
-                                Text(style.title).font(HandworkStyle.rowTitle)
-                                    .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
-                                Spacer()
-                                if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 9, weight: .bold)).foregroundStyle(HandworkStyle.onAccent)
-                                        .frame(width: 16, height: 16).background(HandworkStyle.accent, in: Circle())
-                                        .accessibilityHidden(true)
-                                } else {
-                                    Circle().strokeBorder(HandworkStyle.strokeStrong, lineWidth: 1)
-                                        .frame(width: 16, height: 16).accessibilityHidden(true)
+            PreferenceRow("显示样式") {
+                HStack(spacing: 10) {
+                    ForEach(ClipPresentation.allCases, id: \.self) { style in
+                        let selected = controller.presentation == style
+                        let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
+                        Button {
+                            controller.setPresentation(style)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ClipDesktopPreview(style: style, edge: controller.edge)
+                                    .frame(width: 126, height: 68)
+                                    .clipShape(HandworkStyle.shape(HandworkStyle.Radius.small))
+                                HStack(spacing: 4) {
+                                    Text(style.title).font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
+                                    Spacer(minLength: 4)
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 8.5, weight: .bold)).foregroundStyle(HandworkStyle.onAccent)
+                                            .frame(width: 14, height: 14).background(HandworkStyle.accent, in: Circle())
+                                            .accessibilityHidden(true)
+                                    } else {
+                                        Circle().strokeBorder(HandworkStyle.strokeStrong, lineWidth: 1)
+                                            .frame(width: 14, height: 14).accessibilityHidden(true)
+                                    }
                                 }
+                                .padding(.horizontal, 4)
+                                .padding(.bottom, 2)
                             }
-                            .padding(.horizontal, 10).padding(.bottom, 10)
+                            .padding(6)
+                            .frame(width: 138)
+                            .background(selected ? HandworkStyle.softAccent : HandworkStyle.surfaceElevated)
+                            .clipShape(shape)
+                            .overlay {
+                                shape.strokeBorder(selected ? HandworkStyle.accent : HandworkStyle.strokeStrong,
+                                                   lineWidth: selected ? 2 : HandworkStyle.hairline(scale))
+                                    .allowsHitTesting(false)
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .background(selected ? HandworkStyle.softAccent : HandworkStyle.surfaceElevated)
-                        .clipShape(shape)
-                        .overlay {
-                            shape.strokeBorder(selected ? HandworkStyle.accent : HandworkStyle.strokeStrong,
-                                               lineWidth: selected ? 2 : HandworkStyle.hairline(scale))
-                                .allowsHitTesting(false)
-                        }
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .help(style == .caret ? "在输入位置附近展开列表" : "在屏幕边缘展开卡片")
+                        .accessibilityLabel(style.title)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .help(style == .caret ? "Clipy 风格的输入框菜单" : "Paste 风格的卡片面板")
-                    .accessibilityLabel(style.title)
-                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
+                .padding(.vertical, 3)
             }
-            .padding(13)
             if controller.presentation == .caret {
                 PreferenceRule()
-                PreferenceRow("默认展示条数", detail: "控制跟随输入框面板的高度，按当前屏幕可用空间自动适配。") {
+                PreferenceRow("默认展示条数") {
                     Picker("默认展示条数", selection: Binding(
                         get: { controller.caretVisibleCount },
                         set: { controller.setPreference($0, key: ClipPref.caretVisibleCount) }
@@ -60,6 +66,42 @@ struct ClipAppearanceSettings: View {
                         ForEach(ClipPref.caretVisibleCountOptions, id: \.self) { Text("\($0) 条").tag($0) }
                     }
                     .labelsHidden().monospacedDigit().fixedSize()
+                }
+                PreferenceRule()
+                PreferenceRow("默认宽度") {
+                    HStack(spacing: 10) {
+                        Slider(
+                            value: Binding(
+                                get: { Double(controller.caretWidth) },
+                                set: { controller.setPreference(Int($0.rounded()), key: ClipPref.caretWidth) }
+                            ),
+                            in: Double(ClipPref.minCaretWidth)...Double(ClipPref.maxCaretWidth)
+                        )
+                        .frame(width: 150)
+                        .accessibilityLabel("默认宽度").accessibilityValue("\(Int(controller.caretWidth)) 点")
+                        Text("\(Int(controller.caretWidth)) pt")
+                            .font(HandworkStyle.bodyFont).monospacedDigit()
+                            .foregroundStyle(HandworkStyle.textSecondary)
+                            .frame(width: 52, alignment: .trailing)
+                    }
+                }
+                PreferenceRule()
+                PreferenceRow("最大高度") {
+                    HStack(spacing: 10) {
+                        Slider(
+                            value: Binding(
+                                get: { Double(controller.caretMaxHeight) },
+                                set: { controller.setPreference(Int($0.rounded()), key: ClipPref.caretMaxHeight) }
+                            ),
+                            in: Double(ClipPref.minCaretMaxHeight)...Double(ClipPref.maxCaretMaxHeight)
+                        )
+                        .frame(width: 150)
+                        .accessibilityLabel("最大高度").accessibilityValue("\(Int(controller.caretMaxHeight)) 点")
+                        Text("\(Int(controller.caretMaxHeight)) pt")
+                            .font(HandworkStyle.bodyFont).monospacedDigit()
+                            .foregroundStyle(HandworkStyle.textSecondary)
+                            .frame(width: 52, alignment: .trailing)
+                    }
                 }
             } else {
                 PreferenceRule()
@@ -71,6 +113,18 @@ struct ClipAppearanceSettings: View {
                     )
                     .frame(maxWidth: 246)
                 }
+            }
+            PreferenceRule()
+            PreferenceRow("片段分类筛选") {
+                HandworkSegmentedPicker(
+                    options: ClipSnippetFilterStyle.allCases.map { .init(value: $0, title: $0.title) },
+                    selection: Binding(
+                        get: { controller.snippetFilterStyle },
+                        set: { controller.setPreference($0.rawValue, key: ClipPref.snippetFilterStyle) }
+                    ),
+                    title: "片段分类筛选"
+                )
+                .frame(maxWidth: 196)
             }
             PreferenceRule()
             HStack(spacing: 10) {
@@ -86,6 +140,11 @@ struct ClipAppearanceSettings: View {
                     .help("设置剪贴板快捷键")
                 }
                 Spacer(minLength: 0)
+                if controller.presentation == .caret && controller.hasCustomCaretSize {
+                    Button("恢复尺寸", action: controller.resetCaretSize)
+                        .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                        .help("恢复展示条数、宽度与最大高度")
+                }
                 Button { controller.show() } label: {
                     Label("试用面板", systemImage: "macwindow")
                 }

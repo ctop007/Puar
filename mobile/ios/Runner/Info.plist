@@ -8,10 +8,18 @@
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
 	<string>Puar 快传</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描电脑端 Puar 快传二维码以建立局域网连接。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于选择相册中的图片和录屏视频发送到电脑。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_http._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在同一局域网内自动发现电脑并高速传输文件。</string>
 	<key>NSAppTransportSecurity</key>

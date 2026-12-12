@@ -113,6 +113,90 @@ final class TodoPriorityAndSortingTests: XCTestCase {
         XCTAssertEqual(hydrated.images?["pic-1"], png)
     }
 
+    func testMixedPlannedAndUnplannedItemsHaveOneStableOrder() {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let early = DeskItem(kind: .todo, title: "早", updated: base, scheduled: base)
+        let late = DeskItem(kind: .todo, title: "晚", updated: base.addingTimeInterval(2), scheduled: base.addingTimeInterval(60))
+        let loose = DeskItem(kind: .todo, title: "未安排", updated: base.addingTimeInterval(1))
+        for order in [[early, late, loose], [early, loose, late], [late, early, loose],
+                      [late, loose, early], [loose, early, late], [loose, late, early]] {
+            XCTAssertEqual(order.sorted(by: DeskItem.compareTodos), [early, late, loose])
+        }
+    }
+
+    @MainActor func testReorderInRecentAndFilteredListsKeepsHiddenTasksInOrder() throws {
+        let (root, db) = makeDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try OrganizerStore(url: db)
+        for i in 1...12 {
+            try store.save(DeskItem(kind: .todo, title: "待办 \(i)", updated: Date(timeIntervalSince1970: Double(i))))
+        }
+        let desk = OrganizerController(database: db)
+        desk.openStore()
+        let original = desk.pendingTodos
+        let visible = desk.recent
+        XCTAssertTrue(desk.moveTodo(id: visible[9].id, to: visible[0].id, in: visible))
+        var expected = original.map(\.id)
+        expected.insert(expected.remove(at: 9), at: 0)
+        XCTAssertEqual(desk.pendingTodos.map(\.id), expected)
+        let ordered = desk.pendingTodos
+        let filtered = [ordered[1], ordered[5], ordered[8]]
+        XCTAssertTrue(desk.moveTodo(id: filtered[0].id, to: filtered[2].id, in: filtered))
+        expected.insert(expected.remove(at: 1), at: 8)
+        XCTAssertEqual(desk.pendingTodos.map(\.id), expected)
+        XCTAssertEqual(try OrganizerStore(url: db).items().sorted(by: DeskItem.compareTodos).map(\.id), expected)
+    }
+
+    @MainActor func testReorderingFromOldWindowRollsBackEveryOtherRow() throws {
+        let (root, db) = makeDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try OrganizerStore(url: db)
+        for i in 1...4 {
+            try store.save(DeskItem(kind: .todo, title: "待办 \(i)", updated: Date(timeIntervalSince1970: Double(i))))
+        }
+        let desk = OrganizerController(database: db)
+        desk.openStore()
+        let stale = desk.pendingTodos
+        var external = stale[0]
+        external.priority = .high
+        external.updated = .now
+        try store.save(external, replacing: stale[0].updated)
+        // 冲突项在拖动后排到最后，其他行即使已经写入也必须回滚。
+        XCTAssertFalse(desk.moveTodo(id: external.id, to: stale[3].id, in: stale))
+        XCTAssertEqual(desk.message, DeskRevisionConflict().localizedDescription)
+        XCTAssertTrue(try store.items().allSatisfy { $0.sortOrder == nil })
+        XCTAssertEqual(desk.pendingTodos.first, external)
+        XCTAssertFalse(desk.moveTodo(id: external.id, to: stale[3].id, in: stale))
+        let current = desk.pendingTodos
+        try store.remove(current[2].id)
+        XCTAssertFalse(desk.moveTodo(id: current[3].id, to: current[2].id, in: current))
+        XCTAssertEqual(desk.pendingTodos.count, 3)
+        XCTAssertTrue(try store.items().allSatisfy { $0.sortOrder == nil })
+    }
+
+    @MainActor func testCrossDayReorderKeepsTimeAndSupportsUnscheduledDestination() throws {
+        let (root, db) = makeDatabaseURL()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let desk = OrganizerController(database: db)
+        let calendar = Calendar.current
+        let today = try XCTUnwrap(calendar.date(bySettingHour: 15, minute: 30, second: 0, of: .now))
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: today))
+        let first = DeskItem(kind: .todo, title: "整理", scheduled: today, priority: .high)
+        let second = DeskItem(kind: .todo, title: "交稿", scheduled: tomorrow.addingTimeInterval(-3600), priority: .medium)
+        let loose = DeskItem(kind: .todo, title: "归档")
+        for item in [first, second, loose] { XCTAssertTrue(desk.save(item)) }
+        var timeline = DeskDay.timeline(desk.pendingTodos, history: false).flatMap(\.items)
+        XCTAssertTrue(desk.moveTodo(id: first.id, to: second.id, in: timeline, syncSchedule: true))
+        timeline = DeskDay.timeline(desk.pendingTodos, history: false).flatMap(\.items)
+        XCTAssertEqual(timeline.map(\.id), [second.id, first.id, loose.id])
+        XCTAssertEqual(timeline[1].scheduled, tomorrow)
+        XCTAssertEqual(timeline[1].priority, .medium)
+        XCTAssertTrue(desk.moveTodo(id: first.id, to: loose.id, in: timeline, syncSchedule: true))
+        let moved = try XCTUnwrap(desk.items.first { $0.id == first.id })
+        XCTAssertNil(moved.scheduled)
+        XCTAssertEqual(moved.priority, .none)
+    }
+
     @MainActor func testRecentShowsUpToTenAndMenuScrollsWhenExceedingTen() async throws {
         _ = NSApplication.shared
         let (root, db) = makeDatabaseURL()
@@ -189,5 +273,10 @@ final class TodoPriorityAndSortingTests: XCTestCase {
         XCTAssertEqual(committed?.1, ids[2])
         XCTAssertNil(state.draggingID)
         XCTAssertNil(state.dropTargetID)
+        state.updateDrag(id: ids[0], translationY: 66, orderedIDs: ids)
+        state.pruneFrames(keeping: Set(ids.prefix(2)))
+        XCTAssertNil(state.draggingID)
+        XCTAssertNil(state.dropTargetID)
+        XCTAssertEqual(state.dragOffsetY, 0)
     }
 }

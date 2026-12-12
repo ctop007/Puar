@@ -312,12 +312,24 @@ enum AIProviderCatalog {
         return presets.first { $0.id == id }
     }
 
+    static func search(_ query: String, category: AIProviderCategory) -> [AIProviderPreset] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return presets.filter { preset in
+            guard category == .all || category == preset.category else { return false }
+            let values = [preset.id, preset.name, preset.shortName, preset.defaultModel] + preset.suggestedModels
+            return term.isEmpty || values.contains { $0.localizedCaseInsensitiveContains(term) }
+        }
+    }
+
     /// 优先按 presetID 匹配；兼容历史数据时按服务地址域名或名称自动识别品牌预设。
     static func match(provider: AIProvider) -> AIProviderPreset? {
         if let exact = preset(id: provider.presetID) { return exact }
-        let lowerURL = provider.baseURL.lowercased()
-        if let byHost = presets.first(where: { preset in
-            preset.hostKeywords.contains { lowerURL.contains($0) }
+        if let url = URL(string: provider.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+           let host = url.host?.lowercased(), let byHost = presets.first(where: { preset in
+            preset.hostKeywords.contains { keyword in
+                if let port = url.port, keyword == "\(host):\(port)" { return true }
+                return host == keyword || host.hasSuffix("." + keyword)
+            }
         }) {
             return byHost
         }

@@ -74,7 +74,14 @@ enum RegionAction: String {
         }
     }
     var hoverTip: String {
-        label + ([.copy, .finishAnnotation].contains(self) ? " (↩)" : "")
+        switch self {
+        case .copy, .finishAnnotation: label + " (↩)"
+        case .save: label + " (⌘S)"
+        case .undo: label + " (⌘Z)"
+        case .redo: label + " (⇧⌘Z)"
+        case .select: label + " · 方向键微调"
+        default: label
+        }
     }
 }
 
@@ -338,8 +345,10 @@ final class RegionToolButton: CaptureIconButton {
     func update(canvas: MarkCanvas?) {
         let active = item.tool != nil && item.tool == canvas?.tool
         state = active ? .on : .off
-        if item == .undo { isEnabled = canvas?.canUndo == true }
-        if item == .redo { isEnabled = canvas?.canRedo == true }
+        if canvas?.isRedacting == true { isEnabled = item == .cancel }
+        else if item == .undo { isEnabled = canvas?.canUndo == true }
+        else if item == .redo { isEnabled = canvas?.canRedo == true }
+        else { isEnabled = true }
         if active || isCompletion {
             contentTintColor = HandworkStyle.nsInkAccent
             restingFill = active ? HandworkStyle.nsSoftAccent : selectionColor.withAlphaComponent(0.11)
@@ -541,7 +550,7 @@ private final class StyleButton: NSButton {
             selectionColor.withAlphaComponent(0.34).setStroke()
             pill.lineWidth = pixel
             pill.stroke()
-            centeredText("一键打码", color: HandworkStyle.nsInkAccent, size: 11.5)
+            centeredText(title, color: HandworkStyle.nsInkAccent, size: 11.5)
         }
     }
 }
@@ -596,14 +605,20 @@ final class RegionStylePalette: RegionPlate {
     func update(_ canvas: MarkCanvas) {
         let style = canvas.style
         for case let button as StyleButton in subviews {
+            button.isEnabled = !canvas.isRedacting
             switch button.choice {
             case .width(let i): button.selected = style.width == AnnotationStyle.widths[i]
             case .color(let i): button.selected = style.color == AnnotationStyle.colors[i].1
             case .textBackground(let i): button.selected = style.textBackground == AnnotationStyle.textBackgrounds[i].1
             case .fill: button.selected = style.filled
             case .stamp(let text): button.selected = canvas.stamp == text
-            case .autoRedact: break
+            case .autoRedact:
+                button.isEnabled = true
+                button.title = canvas.isRedacting ? "取消打码" : "一键打码"
+                button.toolTip = button.title
+                button.setAccessibilityLabel(button.title)
             }
+            button.alphaValue = button.isEnabled ? 1 : 0.5
             button.state = button.selected ? .on : .off
             button.needsDisplay = true
         }

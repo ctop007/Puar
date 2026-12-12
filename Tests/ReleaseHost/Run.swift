@@ -49,12 +49,12 @@ struct HostError: LocalizedError {
             }
             let windowServerBefore = windowServerResidentMiB()
             let config = NSWorkspace.OpenConfiguration()
-            config.activates = false; config.createsNewApplicationInstance = true
+            config.activates = env["SHOUBIAN_CHECK_WINDOW"] == "1"; config.createsNewApplicationInstance = true
             // Keep the launch's Application Support files away from the user's saved work.
             let home = bundle.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixture-home")
             try FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
             config.environment = ["CFFIXED_USER_HOME":home.path]
-            config.arguments = ["-clipboard.history","NO","-relay.automatic","NO"]
+            config.arguments = ["-clipboard.history","NO","-relay.automatic","NO","-relay.resumeOnLaunch","NO"]
             let began = Date()
             let started = try await NSWorkspace.shared.openApplication(at:bundle,configuration:config)
             guard started.bundleURL?.resolvingSymlinksInPath() == bundle else { throw HostError(message:"实际应用路径不符") }
@@ -73,6 +73,25 @@ struct HostError: LocalizedError {
                 try await Task.sleep(for:.seconds(min(2,max(0,warmUntil - ProcessInfo.processInfo.systemUptime))))
             }
             try check("预热结束")
+            // 菜单栏初始化异常时进程仍然存活。前台冒烟测试必须看到本次启动的普通窗口。
+            if config.activates {
+                func hasWindow() -> Bool {
+                    let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+                    return windows?.contains { info in
+                        guard info["kCGWindowOwnerPID"] as? Int32 == pid,
+                              info["kCGWindowLayer"] as? Int == 0,
+                              let bounds = info["kCGWindowBounds"] as? [String: CGFloat] else { return false }
+                        return (bounds["Width"] ?? 0) >= 300 && (bounds["Height"] ?? 0) >= 200
+                    } == true
+                }
+                for _ in 0..<80 {
+                    if hasWindow() { break }
+                    try check("等待窗口")
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                guard hasWindow() else { throw HostError(message: "进程存在，但未显示主窗口或权限引导窗口") }
+                diagnostic("已确认可见窗口")
+            }
             diagnostic("第 \(trial) 轮 PID \(pid) 预热完成，开始正式采样")
             var services: Process?
             if trial == 1, let script = env["SHOUBIAN_IDLE_SERVICES"], let out = env["SHOUBIAN_IDLE_SERVICES_REPORT"] {

@@ -46,6 +46,28 @@ final class ProxyTunTests: XCTestCase {
         try ProxyController.validateCore(installedCore(), directory: dir)
     }
 
+    func testOnlyExactNoResolveTargetsOptOutOfHostReplacement() throws {
+        var library = RelayLibrary()
+        let pinned = try RelayRule(kind: .ipv4, value: "203.0.113.7", action: .proxy)
+        library.rules = [
+            pinned,
+            try RelayRule(kind: .ipv4, value: "203.0.113.0/24", action: .direct),
+            try RelayRule(kind: .ipv4, value: "203.0.113.8", action: .proxy, noResolve: false),
+            try RelayRule(kind: .ipv4, value: "198.18.1.2", action: .direct),
+            try RelayRule(kind: .ipv4, value: "198.19.1.2", action: .direct)
+        ]
+        library.appendedRules = [pinned, try RelayRule(kind: .ipv6, value: "2001:db8::9", action: .reject)]
+        let config = RelayCoreConfig(library: library, route: .rule, port: 17893, controller: 19843, token: "test", tun: true)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: config.data()) as? [String: Any])
+        let sniffer = try XCTUnwrap(payload["sniffer"] as? [String: Any])
+        let skipped = try XCTUnwrap(sniffer["skip-dst-address"] as? [String])
+        XCTAssertEqual(skipped.filter { $0 == "203.0.113.7/32" }.count, 1)
+        XCTAssertTrue(skipped.contains("2001:db8::9/128"))
+        XCTAssertFalse(skipped.contains("203.0.113.0/24"))
+        XCTAssertFalse(skipped.contains("203.0.113.8/32"))
+        XCTAssertFalse(skipped.contains { $0.hasPrefix("198.18.") || $0.hasPrefix("198.19.") })
+    }
+
     func testChinaCommonPresetPassesInstalledMihomoValidation() throws {
         var library = RelayLibrary()
         library.presetActions["cn-common"] = .direct
@@ -126,7 +148,8 @@ final class ProxyTunTests: XCTestCase {
         prefs.set("http://127.0.0.1:\(try XCTUnwrap(ports["origin"]))/health", forKey: "relay.probeURL")
 
         let sessionsDir = root.appendingPathComponent("sessions")
-        let model = ProxyController(defaults: prefs, sessionsRoot: sessionsDir, watchExecutable: watcher) { _ in }
+        let model = ProxyController(defaults: prefs, sessionsRoot: sessionsDir, watchExecutable: watcher,
+                                    saveLibrary: { _ in })
         defer { model.shutdown() }
         await model.accept(source)
         let deadID = source.nodes[0].id

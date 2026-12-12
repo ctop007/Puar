@@ -36,20 +36,17 @@ struct RelayRoutingSettings: View {
     @State private var expandedGroupIDs = Set<UUID>()
     @State private var hoveredGroupID: UUID?
     @State private var hoveredNodeKey: String?
+    @State private var suggestions: [(preset: RelayGroupQuickPreset, count: Int)] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var locked: Bool { model.applying || model.starting }
 
-    private var nodeMap: [String: RelayNode] {
-        Dictionary(model.library.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    }
-
     /// 过滤出订阅中已有匹配节点、且尚未创建的常用地区快捷分组。
-    private var suggestedRegionPresets: [(preset: RelayGroupQuickPreset, count: Int)] {
-        let nodes = model.library.nodes
+    private func suggestedRegionPresets(for library: RelayLibrary) -> [(preset: RelayGroupQuickPreset, count: Int)] {
+        let nodes = library.nodes
         guard !nodes.isEmpty else { return [] }
-        let existingNames = Set(model.library.groups.map(\.name))
-        let existingPatterns = Set(model.library.groups.compactMap(\.matchPattern))
+        let existingNames = Set(library.groups.map(\.name))
+        let existingPatterns = Set(library.groups.compactMap(\.matchPattern))
         return RelayGroupQuickPreset.all
             .filter(\.isRegion)
             .compactMap { preset in
@@ -66,6 +63,7 @@ struct RelayRoutingSettings: View {
             policySection
         }
         .onAppear { model.load() }
+        .onReceive(model.$library) { suggestions = suggestedRegionPresets(for: $0) }
         .sheet(item: $editor) { RelayGroupEditor(model: model, draft: $0) }
         .alert("删除「" + (deleting?.name ?? "") + "」？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("取消", role: .cancel) {}
@@ -84,8 +82,7 @@ struct RelayRoutingSettings: View {
     // MARK: - 节点组列表区块
 
     private var groupsSection: some View {
-        let map = nodeMap
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(showsHeading ? "智能路由 · 节点组" : "节点组")
                     .font(.system(size: 12, weight: .semibold))
@@ -94,16 +91,6 @@ struct RelayRoutingSettings: View {
                     .padding(.leading, 4)
                 HandworkBadge(text: "\(model.library.groups.count)", tone: .neutral)
                 Spacer(minLength: 4)
-                if model.library.sources.isEmpty {
-                    Button {
-                        model.page = "订阅"
-                        openSubscriptions?()
-                    } label: {
-                        Label("导入订阅…", systemImage: "tray.and.arrow.down")
-                    }
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                    .controlSize(.small)
-                }
                 Button {
                     editor = RelayNodeGroup(id: UUID(), name: "", nodeIDs: [])
                 } label: {
@@ -131,12 +118,12 @@ struct RelayRoutingSettings: View {
 
                     ForEach(Array(model.library.groups.enumerated()), id: \.element.id) { index, group in
                         if index > 0 { PreferenceRule() }
-                        groupRow(group, nodeMap: map)
+                        groupRow(group, nodeMap: model.nodesByID)
                     }
 
-                    if !suggestedRegionPresets.isEmpty {
+                    if !suggestions.isEmpty {
                         PreferenceRule()
-                        quickRegionBar
+                        quickRegionBar(suggestions)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -175,9 +162,7 @@ struct RelayRoutingSettings: View {
                             .foregroundStyle(HandworkStyle.textPrimary)
                             .lineLimit(1)
                             .help(group.name)
-                        if isActive {
-                            HandworkBadge(text: "使用中", tone: .accent, dot: true)
-                        }
+                        if model.queueDraft(for: group) != nil { HandworkBadge(text: "未保存", tone: .warning) }
                         if group.matchPattern != nil {
                             HandworkBadge(text: "自动匹配", tone: .info)
                         } else if group.followedSource != nil {
@@ -199,16 +184,7 @@ struct RelayRoutingSettings: View {
                     toggleExpanded(group.id)
                 }
 
-                // 右侧直达操作栏：启用 / 查看 / 编辑 / 删除全部平铺可见。
                 HStack(spacing: 6) {
-                    if !isActive {
-                        Button("启用") { model.selectGroup(group.id) }
-                            .buttonStyle(HandworkPrimaryButtonStyle())
-                            .controlSize(.small)
-                            .disabled(locked)
-                            .help("切换到「\(group.name)」")
-                    }
-
                     Button {
                         toggleExpanded(group.id)
                     } label: {
@@ -507,7 +483,7 @@ struct RelayRoutingSettings: View {
         .help(isActiveGroup ? "点击切换到「\(node.name)」" : node.name)
     }
 
-    private var quickRegionBar: some View {
+    private func quickRegionBar(_ suggestions: [(preset: RelayGroupQuickPreset, count: Int)]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
@@ -519,7 +495,7 @@ struct RelayRoutingSettings: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(suggestedRegionPresets, id: \.preset.id) { item in
+                    ForEach(suggestions, id: \.preset.id) { item in
                         Button {
                             let newGroup = RelayNodeGroup(
                                 id: UUID(),
@@ -645,7 +621,7 @@ struct RelayRoutingSettings: View {
 
     private func openEditor(for group: RelayNodeGroup) {
         var draft = group
-        if group.id == model.library.selectedGroupID, let draftQueue = model.draftQueue {
+        if let draftQueue = model.queueDraft(for: group) {
             draft.nodeIDs = draftQueue
         }
         editor = draft
@@ -661,7 +637,6 @@ struct RelayGroupEditor: View {
     @State private var lastPattern = ""
     @State private var saveError: String?
     @State private var activateOnSave: Bool
-    @State private var hoveredID: String?
     @Environment(\.dismiss) private var dismiss
 
     private let isNew: Bool
@@ -684,17 +659,12 @@ struct RelayGroupEditor: View {
         let result = Result { try draft.matchedNodeIDs(in: nodes) }
         let ids = (try? result.get()) ?? []
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(isNew ? "新建节点组" : "编辑节点组")
-                    .font(HandworkStyle.pageTitle)
-                    .foregroundStyle(HandworkStyle.textPrimary)
-                Text("支持手动挑选节点，或按地区/关键词自动匹配订阅节点；列表越靠前优先级越高。")
-                    .font(HandworkStyle.caption)
-                    .foregroundStyle(HandworkStyle.textSecondary)
-            }
+            Text(isNew ? "新建节点组" : "编辑节点组")
+                .font(HandworkStyle.pageTitle)
+                .foregroundStyle(HandworkStyle.textPrimary)
 
             HStack(spacing: 10) {
-                TextField("节点组名称，例如：新加坡组", text: $draft.name)
+                TextField("节点组名称", text: $draft.name)
                     .relayInput()
                 HandworkSegmentedPicker(
                     options: [
@@ -788,15 +758,12 @@ struct RelayGroupEditor: View {
     private func patternFields(_ pattern: Binding<String>, result: Result<[String], Error>, count: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                TextField("输入地区或关键词（多个用 | 分隔，支持正则），例如：日本|JP", text: pattern)
+                TextField("名称正则，例如 日本|JP", text: pattern)
                     .relayInput()
                 HandworkBadge(text: "命中 \(count) 个", tone: count > 0 ? .accent : .warning)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    Text("快捷添加：")
-                        .font(HandworkStyle.caption)
-                        .foregroundStyle(HandworkStyle.textSecondary)
                     ForEach(RelayGroupQuickPreset.all) { preset in
                         Button(preset.label) {
                             applyQuickPreset(preset, to: pattern)
@@ -837,8 +804,7 @@ struct RelayGroupEditor: View {
             VStack(alignment: .leading, spacing: 8) {
                 HandworkSectionHeader(
                     title: manual ? "已选节点与优先级" : "命中节点与优先级",
-                    count: ids.count,
-                    subtitle: ids.isEmpty ? nil : "排在越前面越优先使用"
+                    count: ids.count
                 )
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
@@ -846,8 +812,6 @@ struct RelayGroupEditor: View {
                             let node = map[id]
                             let name = node?.name ?? id
                             let isSelected = selected.contains(id)
-                            let isHovered = hoveredID == id
-                            let shape = HandworkStyle.shape(HandworkStyle.Radius.small)
                             HStack(spacing: 6) {
                                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                     .font(.system(size: 12))
@@ -917,16 +881,7 @@ struct RelayGroupEditor: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(isSelected ? HandworkStyle.softAccent : (isHovered ? HandworkStyle.canvas : Color.clear), in: shape)
-                            .overlay {
-                                if isSelected {
-                                    shape.strokeBorder(HandworkStyle.accent.opacity(0.45)).allowsHitTesting(false)
-                                }
-                            }
-                            .contentShape(shape)
-                            .onHover { hovering in
-                                hoveredID = hovering ? id : (hoveredID == id ? nil : hoveredID)
-                            }
+                            .modifier(RelaySelectionBackground(selected: isSelected))
                             .onTapGesture {
                                 if isSelected { selected.remove(id) } else { selected.insert(id) }
                             }

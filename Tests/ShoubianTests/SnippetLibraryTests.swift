@@ -17,6 +17,64 @@ final class SnippetLibraryTests: XCTestCase {
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw ClipStoreError.database }
     }
 
+    func testStaleEditorCannotOverwriteMoveOrResurrectSnippet() throws {
+        let editor = ClipRepository(url: database)
+        let other = ClipRepository(url: database)
+        let id = try editor.saveSnippet(text: "原文", name: "签名", group: "工作")
+        let original = try XCTUnwrap(editor.items(snippets: true).first)
+        try other.setSnippetEnabled(false, id: id, group: false)
+        try editor.saveSnippet(id: id, text: "已改", name: "签名", group: "工作", replacing: original)
+        let changed = try XCTUnwrap(other.items(snippets: true).first)
+        XCTAssertFalse(changed.snippetEnabled, "编辑正文不能重置隐藏开关")
+        XCTAssertThrowsError(try editor.removeSnippet(original))
+        XCTAssertThrowsError(try editor.saveSnippet(id: id, text: "旧稿", name: "签名", group: "新分组", replacing: original))
+        XCTAssertEqual(try other.snippetLibrary().groups.map(\.name), ["工作"])
+        let moved = try other.createSnippetGroup("个人")
+        try other.moveSnippet(id, to: moved)
+        XCTAssertThrowsError(try editor.saveSnippet(id: id, text: "新稿", name: "签名", group: "工作", replacing: changed))
+        let latest = try XCTUnwrap(other.items(snippets: true).first)
+        XCTAssertEqual(latest.group, "个人")
+        try other.removeSnippet(latest)
+        XCTAssertThrowsError(try editor.saveSnippet(id: id, text: "新稿", name: "签名", group: "工作", replacing: latest))
+        XCTAssertTrue(try other.items(snippets: true).isEmpty)
+    }
+
+    @MainActor func testDraftKeepsConflictingTextAndSavesCopyOnlyOnce() async throws {
+        let suite = "puar.snippets.tests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let board = NSPasteboard.withUniqueName()
+        let controller = ClipboardController(defaults: defaults, pasteboard: board, database: database)
+        defer { controller.shutdown(); board.releaseGlobally(); defaults.removePersistentDomain(forName: suite) }
+        let store = ClipRepository(url: database)
+        let id = try store.saveSnippet(text: "原文", name: "校样", group: "印刷")
+        let draft = SnippetEditorDraft(item: try XCTUnwrap(store.items(snippets: true).first), group: "常用")
+        XCTAssertFalse(draft.hasChanges)
+        draft.text = "我的草稿"
+        XCTAssertTrue(draft.hasChanges)
+        try store.saveSnippet(id: id, text: "另一版本", name: "校样", group: "印刷")
+        var finishes = 0
+        func submit() { draft.save(using: controller) { finishes += 1 } }
+        func settle() async {
+            await withCheckedContinuation { done in
+                controller.changeSnippets({ _ in () }) { _ in done.resume() }
+            }
+        }
+        submit()
+        XCTAssertTrue(draft.saving)
+        XCTAssertFalse(draft.canSave)
+        await settle()
+        XCTAssertTrue(draft.conflict)
+        XCTAssertEqual(finishes, 0)
+        XCTAssertEqual(draft.text, "我的草稿")
+        submit()
+        submit()
+        await settle()
+        XCTAssertEqual(finishes, 1)
+        XCTAssertNotEqual(try XCTUnwrap(draft.savedID), id)
+        XCTAssertFalse(draft.hasChanges)
+        XCTAssertEqual(try store.items(snippets: true).map(\.text), ["另一版本", "我的草稿"])
+    }
+
     func testClipyReadsLiveWALAndKeepsEmptyGroupsOrderAndHiddenItems() throws {
         let url = directory.appendingPathComponent("clipy.sqlite")
         let active = UUID(), empty = UUID(), hidden = UUID(), first = UUID(), second = UUID()

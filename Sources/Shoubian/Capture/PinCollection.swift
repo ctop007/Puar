@@ -7,6 +7,7 @@ final class PinCollection: ObservableObject {
     @Published private(set) var pins = [PinnedImage]()
     let pasteboard: NSPasteboard
     var didCopy: (() -> Void)?
+    var didSave: ((URL, CGRect) -> Void)?
     var showTextFeedback: ((CaptureTextCopy, CGRect) -> Void)?
     private let defaults: UserDefaults
     private let library: URL
@@ -32,6 +33,7 @@ final class PinCollection: ObservableObject {
     }
 
     func copy(_ pin: PinnedImage) -> Bool {
+        guard pin.canOutputImage() else { return false }
         guard CaptureController.copy(pin.bitmap, to: pasteboard) else {
             NSSound.beep()
             return false
@@ -114,18 +116,38 @@ final class PinCollection: ObservableObject {
         refresh()
     }
 
+    var confirmClosingPins: (_ total: Int, _ edited: Int) -> Bool = { total, edited in
+        let alert = NSAlert()
+        alert.messageText = "关闭全部 \(total) 张贴图？"
+        if edited > 0 { alert.informativeText = "其中 \(edited) 张贴图的标注尚未完成，关闭后会丢失。" }
+        alert.addButton(withTitle: edited > 0 ? "继续编辑" : "取消").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: edited > 0 ? "放弃标注并关闭" : "全部关闭").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    // 先统一征询，再由调用方关闭。后续退出检查被取消时不能提前销毁贴图。
+    func canClosePins(askWhenUnedited: Bool = false) -> Bool {
+        guard !pins.isEmpty else { return true }
+        if let blocked = pins.first(where: { $0.writing || $0.window.attachedSheet != nil || $0.editor?.window.attachedSheet != nil }) {
+            blocked.reveal()
+            (blocked.editor?.window ?? blocked.window).makeKeyAndOrderFront(nil)
+            return false
+        }
+        let drafts = pins.filter { $0.editor?.hasPendingChanges == true }
+        guard askWhenUnedited || !drafts.isEmpty else { return true }
+        guard confirmClosingPins(pins.count, drafts.count) else {
+            drafts.first?.annotate()
+            return false
+        }
+        return true
+    }
     func confirmCloseAll(from owner: NSWindow?) {
         guard let owner, owner.attachedSheet == nil, !pins.isEmpty else { return }
-        let current = pins
-        let alert = NSAlert()
-        alert.messageText = "关闭全部 \(current.count) 张贴图？"
-        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: "全部关闭").hasDestructiveAction = true
         NSApp.activate(ignoringOtherApps: true)
         owner.makeKeyAndOrderFront(nil)
-        alert.beginSheetModal(for: owner) { response in
-            if response == .alertSecondButtonReturn { current.forEach { $0.close() } }
-        }
+        let current = pins
+        guard canClosePins(askWhenUnedited: true) else { return }
+        current.forEach { $0.close() }
     }
     func show() {
         if manager == nil {
@@ -172,12 +194,17 @@ struct PinManager: View {
                 HandworkEmptyState(symbol: "pin", title: "暂无贴图", detail: "框选截图后选择“贴图”。")
                     .frame(maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 184), spacing: 12)], spacing: 12) {
-                        ForEach(collection.pins.map(PinGalleryItem.init)) { item in
-                            PinGalleryCard(item: item, copy: { collection.copy(item.pin) })
-                        }
-                    }.padding(14)
+                GeometryReader { geometry in
+                    let horizontal = geometry.size.height < 245 || (collection.pins.count == 1 && geometry.size.width < 600)
+                    let previewWidth = horizontal ? min(150, max(90, geometry.size.width * 0.28)) : nil
+                    let columns = horizontal ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 184), spacing: 12)]
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 12) {
+                            ForEach(collection.pins.map(PinGalleryItem.init)) { item in
+                                PinGalleryCard(item: item, previewWidth: previewWidth, copy: { collection.copy(item.pin) })
+                            }
+                        }.padding(horizontal ? 10 : 14)
+                    }
                 }
             }
             HandworkDivider()
@@ -207,6 +234,9 @@ private struct PinGalleryItem: Identifiable {
     let pixels: String
     let hidden: Bool
     let collapsed: Bool
+    let editing: Bool
+    let writing: Bool
+    var editTitle: String { editing ? "继续标注" : "标注" }
     let textExtraction: PinnedImage.TextExtraction
     var id: UUID { pin.id }
 
@@ -217,12 +247,15 @@ private struct PinGalleryItem: Identifiable {
         pixels = "\(pin.bitmap.width) × \(pin.bitmap.height) px"
         hidden = pin.hidden
         collapsed = pin.collapsed
+        editing = pin.editor != nil
+        writing = pin.writing
         textExtraction = pin.textExtraction
     }
 }
 
 private struct PinGalleryCard: View {
     let item: PinGalleryItem
+    let previewWidth: CGFloat?
     let copy: () -> Bool
     @State private var hovered = false
     @State private var copyFeedback: UUID?
@@ -231,8 +264,11 @@ private struct PinGalleryCard: View {
     var body: some View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
         HandworkCard(padding: 9, elevated: true) {
-            VStack(alignment: .leading, spacing: 8) {
-                shape.fill(LinearGradient(colors: [HandworkStyle.canvas, HandworkStyle.surface],
+            let layout = previewWidth == nil ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
+                Button(action: item.pin.reveal) {
+                    shape.fill(LinearGradient(colors: [HandworkStyle.canvas, HandworkStyle.surface],
                                           startPoint: .topLeading, endPoint: .bottomTrailing))
                     .aspectRatio(1.75, contentMode: .fit)
                     .overlay {
@@ -241,54 +277,16 @@ private struct PinGalleryCard: View {
                     }
                     .clipShape(shape)
                     .overlay { shape.strokeBorder(HandworkStyle.stroke, lineWidth: HandworkStyle.hairline(scale)) }
-                HStack(spacing: 5) {
-                    Text(verbatim: item.pin.name).font(HandworkStyle.cardTitle).monospacedDigit().lineLimit(1)
-                    Spacer(minLength: 0)
-                    if item.hidden { HandworkBadge(text: "已隐藏", icon: "eye.slash") }
-                    else if item.collapsed { HandworkBadge(text: "已折叠", icon: "rectangle.compress.vertical", tone: .warning) }
                 }
-                HStack(spacing: 4) {
-                    HandworkBadge(text: item.pixels)
-                    Spacer(minLength: 0)
-                    if let feedback = item.textExtraction.feedback {
-                        Text(verbatim: feedback).font(HandworkStyle.micro).lineLimit(1)
-                            .foregroundStyle(extracted ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                    } else if copyFeedback != nil {
-                        Text("已复制").font(HandworkStyle.micro).foregroundStyle(HandworkStyle.inkAccent)
-                            .accessibilityHidden(true)
-                    }
+                .buttonStyle(.plain)
+                .frame(width: previewWidth)
+                .accessibilityLabel("定位" + item.pin.name).help("在桌面显示" + item.pin.name)
+                .contextMenu {
+                    Button(item.editTitle, action: item.pin.annotate)
+                    Button("保存到贴图库", action: item.pin.saveToLibrary)
+                        .disabled(item.editing || item.writing)
                 }
-                HandworkDivider()
-                HStack(spacing: 3) {
-                    Button(action: item.pin.reveal) {
-                        ViewThatFits(in: .horizontal) {
-                            Label("定位", systemImage: "scope").fixedSize()
-                            Image(systemName: "scope")
-                        }
-                    }
-                    .buttonStyle(HandworkSecondaryButtonStyle()).accessibilityLabel("定位").help("定位")
-                    Button(item.hidden || item.collapsed ? "展开" : "折叠") {
-                        if item.hidden || item.collapsed { item.pin.reveal() } else { item.pin.collapse() }
-                    }.buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
-                    Spacer(minLength: 0)
-                    extractButton
-                    Button {
-                        copyFeedback = copy() ? UUID() : nil
-                    } label: {
-                        Image(systemName: copyFeedback == nil ? "doc.on.doc" : "checkmark")
-                            .foregroundStyle(copyFeedback == nil ? HandworkStyle.textSecondary : HandworkStyle.inkAccent)
-                    }
-                    .buttonStyle(HandworkGhostIconButtonStyle())
-                    .background(copyFeedback == nil ? .clear : HandworkStyle.softAccent,
-                                in: HandworkStyle.shape(HandworkStyle.Radius.button))
-                    .help(copyFeedback == nil ? "复制图片" : "已复制")
-                    .accessibilityLabel("复制图片").accessibilityValue(copyFeedback == nil ? "" : "已复制")
-                    Button(role: .destructive, action: item.pin.close) {
-                        Image(systemName: "xmark").foregroundStyle(HandworkStyle.dangerInk)
-                    }
-                    .buttonStyle(HandworkGhostIconButtonStyle())
-                    .accessibilityLabel("关闭" + item.pin.name).help("关闭" + item.pin.name)
-                }.controlSize(.small)
+                details
             }
         }
         .overlay {
@@ -301,6 +299,63 @@ private struct PinGalleryCard: View {
             guard copyFeedback != nil else { return }
             do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
             copyFeedback = nil
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Text(verbatim: item.pin.name).font(HandworkStyle.cardTitle).monospacedDigit().lineLimit(1)
+                Spacer(minLength: 0)
+                if item.writing { HandworkBadge(text: "保存中", icon: "arrow.down.circle") }
+                else if item.editing { HandworkBadge(text: "标注中", icon: "pencil.tip") }
+                else if item.hidden { HandworkBadge(text: "已隐藏", icon: "eye.slash") }
+                else if item.collapsed { HandworkBadge(text: "已折叠", icon: "rectangle.compress.vertical", tone: .warning) }
+            }
+            HStack(spacing: 4) {
+                HandworkBadge(text: item.pixels)
+                Spacer(minLength: 0)
+                if let feedback = item.textExtraction.feedback {
+                    Text(verbatim: feedback).font(HandworkStyle.micro).lineLimit(1)
+                        .foregroundStyle(extracted ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                } else if copyFeedback != nil {
+                    Text("已复制").font(HandworkStyle.micro).foregroundStyle(HandworkStyle.inkAccent)
+                        .accessibilityHidden(true)
+                }
+            }
+            HandworkDivider()
+            HStack(spacing: 3) {
+                Button(action: item.pin.annotate) {
+                    ViewThatFits(in: .horizontal) {
+                        Label(item.editTitle, systemImage: "pencil.tip").fixedSize()
+                        Image(systemName: "pencil.tip")
+                    }
+                }
+                .buttonStyle(HandworkSecondaryButtonStyle()).accessibilityLabel(item.editTitle).help(item.editTitle)
+                Button(item.hidden || item.collapsed ? "展开" : "折叠") {
+                    if item.hidden || item.collapsed { item.pin.reveal() } else { item.pin.collapse() }
+                }.buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
+                Spacer(minLength: 0)
+                extractButton
+                Button {
+                    copyFeedback = copy() ? UUID() : nil
+                } label: {
+                    Image(systemName: copyFeedback == nil ? "doc.on.doc" : "checkmark")
+                        .foregroundStyle(copyFeedback == nil ? HandworkStyle.textSecondary : HandworkStyle.inkAccent)
+                }
+                .buttonStyle(HandworkGhostIconButtonStyle())
+                .background(copyFeedback == nil ? .clear : HandworkStyle.softAccent,
+                            in: HandworkStyle.shape(HandworkStyle.Radius.button))
+                .disabled(item.editing)
+                .help(item.editing ? "完成标注后可复制图片" : (copyFeedback == nil ? "复制图片" : "已复制"))
+                .accessibilityLabel("复制图片").accessibilityValue(copyFeedback == nil ? "" : "已复制")
+                Button(role: .destructive, action: item.pin.requestClose) {
+                    Image(systemName: "xmark").foregroundStyle(HandworkStyle.dangerInk)
+                }
+                .buttonStyle(HandworkGhostIconButtonStyle())
+                .disabled(item.writing)
+                .accessibilityLabel("关闭" + item.pin.name).help("关闭" + item.pin.name)
+            }.controlSize(.small)
         }
     }
 
@@ -325,7 +380,8 @@ private struct PinGalleryCard: View {
         }
         .buttonStyle(HandworkGhostIconButtonStyle())
         .background(extracted ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(HandworkStyle.Radius.button))
-        .disabled(recognizing)
-        .help(feedback ?? "提取文字").accessibilityLabel("提取文字").accessibilityValue(feedback ?? "")
+        .disabled(recognizing || item.editing)
+        .help(item.editing ? "完成标注后可提取文字" : (feedback ?? "提取文字"))
+        .accessibilityLabel("提取文字").accessibilityValue(feedback ?? "")
     }
 }

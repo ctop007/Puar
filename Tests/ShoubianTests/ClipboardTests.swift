@@ -378,7 +378,7 @@ final class ClipboardTests: XCTestCase {
         let window = try XCTUnwrap(NSApp.windows.first { $0.title == "快捷剪贴板" && $0.isVisible })
         let table = try XCTUnwrap(window.contentView?.subviews.first { $0 is NSStackView }
             .flatMap { root -> NSTableView? in
-                func find(_ v: NSView) -> NSTableView? {
+                @MainActor func find(_ v: NSView) -> NSTableView? {
                     if let t = v as? NSTableView { return t }
                     return v.subviews.lazy.compactMap(find).first
                 }
@@ -422,5 +422,166 @@ final class ClipboardTests: XCTestCase {
         XCTAssertEqual(table.selectedRow, 1)
         XCTAssertEqual(preview.title, "图片预览")
         XCTAssertEqual(preview.itemID, controller.history[1].id)
+    }
+
+    func testLegacyPreferencesMigrationCopiesClipboardSettingsWithoutOverwritingNewKeys() throws {
+        let legacyDomain = "shoubian.legacy.source.\(UUID().uuidString)"
+        let targetDomain = "shoubian.legacy.target.\(UUID().uuidString)"
+        let target = try XCTUnwrap(UserDefaults(suiteName: targetDomain))
+        defer {
+            target.removePersistentDomain(forName: legacyDomain)
+            target.removePersistentDomain(forName: targetDomain)
+        }
+        target.setPersistentDomain([
+            ClipPref.history: true,
+            ClipPref.paste: true,
+            ClipPref.presentation: ClipPresentation.shelf.rawValue,
+            ClipPref.edge: ClipPanelEdge.bottom.rawValue,
+            "recording.saveFolder": "/tmp/recordings",
+            "NSWindow Frame Settings": "0 0 100 100",
+            "AppleLanguages": ["zh-Hans"]
+        ], forName: legacyDomain)
+        // 新域已显式保存的键不应被旧域覆盖；仅注册的默认值则应允许迁入旧值。
+        target.set(ClipPresentation.caret.rawValue, forKey: ClipPref.presentation)
+        ClipPref.register(target)
+
+        let migrated = LegacyPreferencesMigration.migrateIfNeeded(
+            target: target,
+            targetDomain: targetDomain,
+            sourceDomain: legacyDomain
+        )
+        XCTAssertEqual(migrated, 4)
+        XCTAssertTrue(target.bool(forKey: ClipPref.history))
+        XCTAssertTrue(target.bool(forKey: ClipPref.paste))
+        XCTAssertEqual(target.string(forKey: ClipPref.edge), ClipPanelEdge.bottom.rawValue)
+        XCTAssertEqual(target.string(forKey: ClipPref.presentation), ClipPresentation.caret.rawValue)
+        XCTAssertEqual(target.string(forKey: "recording.saveFolder"), "/tmp/recordings")
+        let persisted = try XCTUnwrap(target.persistentDomain(forName: targetDomain))
+        XCTAssertNil(persisted["NSWindow Frame Settings"])
+        XCTAssertNil(persisted["AppleLanguages"])
+
+        // 再次调用应保持幂等，不再覆盖用户后续手动关闭的设置。
+        target.set(false, forKey: ClipPref.history)
+        XCTAssertEqual(
+            LegacyPreferencesMigration.migrateIfNeeded(target: target, targetDomain: targetDomain, sourceDomain: legacyDomain),
+            0
+        )
+        XCTAssertFalse(target.bool(forKey: ClipPref.history))
+    }
+
+    @MainActor
+    func testShowRecoversStaleSuspendAndCapturesLatestCopyImmediately() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let db = folder.appendingPathComponent("clips.sqlite")
+        let domain = "shoubian.resume.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        defaults.set(true, forKey: ClipPref.history)
+        let controller = ClipboardController(defaults: defaults, pasteboard: board, database: db)
+        defer { controller.shutdown() }
+
+        // 模拟休眠与息屏同时挂起，但仅收到一次 didWake 通知时仍应恢复监听。
+        controller.suspend("sleep", value: true)
+        controller.suspend("display", value: true)
+        controller.suspend("lock", value: true)
+        controller.suspend("sleep", value: false)
+
+        board.clearContents()
+        board.setString("唤醒后立刻复制的内容", forType: .string)
+        let screen = try XCTUnwrap(ClipScreen.connected.first)
+        let anchor = ClipAnchor(rect: CGRect(x: screen.visible.midX, y: screen.visible.midY, width: 1, height: 16),
+                                screen: screen, atCaret: true)
+        controller.show(invocation: ClipInvocation(app: nil, element: nil, range: nil, anchor: anchor, canTargetPaste: false))
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while controller.history.first?.text != "唤醒后立刻复制的内容" && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(controller.history.first?.text, "唤醒后立刻复制的内容")
+    }
+
+    @MainActor
+    func testSlimScrollerLeavesOtherWindowsAndNativeViewsUntouched() async {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let native = NSScrollView()
+        native.hasVerticalScroller = true
+        native.scrollerStyle = .legacy
+        let original = native.verticalScroller
+        let custom = NSScrollView()
+        custom.hasVerticalScroller = true
+        HandworkSlimScrollInstaller.apply(to: custom)
+        let installed = custom.verticalScroller
+        HandworkSlimScrollInstaller.apply(to: custom)
+        window.contentView?.addSubview(NSView())
+        window.contentView?.addSubview(native)
+        window.contentView?.addSubview(custom)
+        XCTAssertTrue(custom.verticalScroller === installed)
+        XCTAssertTrue(native.verticalScroller === original)
+        XCTAssertEqual(native.scrollerStyle, .legacy)
+        XCTAssertFalse(NSView.instancesRespond(to: NSSelectorFromString("handwork_viewDidMoveToWindow")))
+    }
+
+    @MainActor
+    func testCaretPanelHonorsConfiguredWidthMaxHeightSnippetFilterAndSlimScroller() async throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let db = folder.appendingPathComponent("clips.sqlite")
+        let domain = "shoubian.caret.custom.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let board = NSPasteboard.withUniqueName()
+        defer {
+            board.releaseGlobally()
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let store = ClipRepository(url: db)
+        let start = Date()
+        for index in 1...25 {
+            try store.record("条目 \(index)", source: "测试", now: start.addingTimeInterval(Double(index)), days: 7, limit: 100)
+        }
+        let controller = ClipboardController(defaults: defaults, pasteboard: board, database: db)
+        defer { controller.shutdown() }
+        let screen = ClipScreen(frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                visible: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                quartz: CGRect(x: 0, y: 0, width: 1440, height: 900))
+        let anchor = try XCTUnwrap(ClipAnchor.resolve(caret: nil, selectionLength: nil, pointer: CGPoint(x: 720, y: 450), screens: [screen]))
+        controller.show(invocation: ClipInvocation(app: nil, element: nil, range: nil, anchor: anchor, canTargetPaste: false))
+        let window = try XCTUnwrap(NSApp.windows.first { $0.title == "快捷剪贴板" && $0.isVisible })
+        let deadline = ContinuousClock.now + .seconds(3)
+        while controller.history.count != 25 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        // 验证自定义默认宽度与最大高度立即作用于跟随输入框面板。
+        controller.setPreference(500, key: ClipPref.caretWidth)
+        controller.setPreference(420, key: ClipPref.caretMaxHeight)
+        XCTAssertEqual(window.frame.width, 500, accuracy: 1)
+        XCTAssertLessThanOrEqual(window.frame.height, 420.5)
+
+        // 验证片段筛选样式可在顶部标签与侧边图标之间切换。
+        XCTAssertEqual(controller.snippetFilterStyle, .topTabs)
+        controller.setPreference(ClipSnippetFilterStyle.sideIcons.rawValue, key: ClipPref.snippetFilterStyle)
+        XCTAssertEqual(controller.snippetFilterStyle, .sideIcons)
+        XCTAssertEqual(SnippetGroupIcon.symbol(for: "AI相关"), "sparkles")
+        XCTAssertEqual(SnippetGroupIcon.symbol(for: "密码相关"), "key.fill")
+        XCTAssertEqual(SnippetGroupIcon.symbol(for: "服务器命令相关"), "terminal.fill")
+
+        // 验证纤细滚动条安装器将滚动视图设为悬浮无轨细条。
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        scroll.hasVerticalScroller = true
+        HandworkSlimScrollInstaller.apply(to: scroll)
+        XCTAssertEqual(scroll.scrollerStyle, .overlay)
+        XCTAssertTrue(scroll.verticalScroller is HandworkSlimScroller)
+        XCTAssertEqual(HandworkSlimScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay), 8)
     }
 }

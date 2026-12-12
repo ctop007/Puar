@@ -150,10 +150,14 @@ extension ClipRepository {
     }
 
     @discardableResult
-    func saveSnippet(id: UUID? = nil, text: String, name: String, group: String) throws -> UUID {
+    func saveSnippet(id: UUID? = nil, text: String, name: String, group: String, replacing original: ClipItem? = nil) throws -> UUID {
         try SnippetArchive.validate(text: text)
         _ = try open(create: true)
         return try transaction {
+            if let original {
+                guard id == original.id else { throw SnippetError.changed }
+                try checkSnippet(original)
+            }
             let trimmed = group.trimmingCharacters(in: .whitespacesAndNewlines)
             let target = try ensureGroup(named: trimmed.isEmpty ? "常用" : trimmed)
             let id = id ?? UUID()
@@ -165,6 +169,24 @@ extension ClipRepository {
                 try insertSnippet(.init(id: id, name: name, text: text, enabled: true), into: target)
             }
             return id
+        }
+    }
+
+    // 在写事务中核对编辑器打开时的正文和分组，允许并发排序与调整显示状态。
+    private func checkSnippet(_ original: ClipItem) throws {
+        guard let group = original.snippetGroupID,
+              try firstString("""
+                SELECT c.id FROM clips c JOIN snippet_groups g ON c.snippetGroup=g.id
+                WHERE c.kind='snippet' AND c.id=? AND c.text=? AND c.name=? AND g.id=? AND g.name=?
+                """, [original.id.uuidString, original.text, original.name, group.uuidString, original.group]) != nil
+        else { throw SnippetError.changed }
+    }
+
+    func removeSnippet(_ original: ClipItem) throws {
+        guard try open(create: false) else { throw SnippetError.changed }
+        try transaction {
+            try checkSnippet(original)
+            try removeSnippet(original.id)
         }
     }
 
