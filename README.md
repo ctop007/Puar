@@ -21,6 +21,11 @@
   <a href="#参考与致谢">参考与致谢</a>
 </p>
 
+<p align="center">
+  欢迎用微信扫码加入 <strong>Puar 项目讨论群</strong>，分享用法、反馈问题、聊聊新想法。<br>
+  <img src="docs/images/puar-wechat-group.png" alt="Puar 项目讨论群微信二维码，12 月 22 日前有效" width="280">
+</p>
+
 ---
 
 ## 为什么选择 Puar
