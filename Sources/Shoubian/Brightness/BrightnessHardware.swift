@@ -33,10 +33,17 @@ enum BrightnessHardware {
 
         static func ddc(_ device: DDCBrightness, maximum: Int) -> Self {
             Self { fraction in
-                guard device.set(Int((fraction * Double(maximum)).rounded())) else { return nil }
-                usleep(100_000)
-                guard let level = device.readLevel() else { return nil }
-                return Double(level.current) / Double(level.maximum)
+                let target = Int((fraction * Double(maximum)).rounded())
+                guard device.set(target) else { return nil }
+                // 部分屏幕应用亮度较慢，第一次可能读到上一次的值。
+                var last: Double?
+                for delay: useconds_t in [50_000, 120_000] {
+                    usleep(delay)
+                    guard let level = device.readLevel() else { continue }
+                    last = Double(level.current) / Double(level.maximum)
+                    if level.current == target { break }
+                }
+                return last
             }
         }
     }
@@ -157,8 +164,8 @@ final class DDCBrightness: @unchecked Sendable {
 
     fileprivate func set(_ level: Int) -> Bool {
         let bytes: [UInt8] = [0x84, 3, 0x10, UInt8(level >> 8), UInt8(level & 255)]
-        _ = send(bytes)
+        let first = send(bytes)
         usleep(10_000)
-        return send(bytes)
+        return send(bytes) || first
     }
 }

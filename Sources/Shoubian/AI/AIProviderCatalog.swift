@@ -25,8 +25,6 @@ struct AIProviderPreset: Identifiable, Equatable {
     let keyPlaceholder: String
     let consoleURL: URL?
     let hostKeywords: [String]
-    let primaryColorRGB: UInt32
-    let secondaryColorRGB: UInt32
 
     func makeProvider() -> AIProvider {
         AIProvider(
@@ -39,8 +37,6 @@ struct AIProviderPreset: Identifiable, Equatable {
         )
     }
 
-    var primaryColor: Color { Color(nsColor: AccentPalette.color(primaryColorRGB)) }
-    var secondaryColor: Color { Color(nsColor: AccentPalette.color(secondaryColorRGB)) }
 }
 
 /// 主流官方 AI 服务目录，参考 Magpie 与 CC Switch 的一键接入体验。
@@ -60,9 +56,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "sk-proj-...",
             consoleURL: URL(string: "https://platform.openai.com/api-keys"),
-            hostKeywords: ["api.openai.com"],
-            primaryColorRGB: 0x10A37F,
-            secondaryColorRGB: 0x0A7A5F
+            hostKeywords: ["api.openai.com"]
         ),
         AIProviderPreset(
             id: "anthropic",
@@ -77,9 +71,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "sk-ant-...",
             consoleURL: URL(string: "https://console.anthropic.com/settings/keys"),
-            hostKeywords: ["api.anthropic.com"],
-            primaryColorRGB: 0xD97757,
-            secondaryColorRGB: 0xB8593B
+            hostKeywords: ["api.anthropic.com"]
         ),
         AIProviderPreset(
             id: "gemini",
@@ -94,9 +86,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "AIzaSy...",
             consoleURL: URL(string: "https://aistudio.google.com/apikey"),
-            hostKeywords: ["generativelanguage.googleapis.com"],
-            primaryColorRGB: 0x4285F4,
-            secondaryColorRGB: 0x8E54E9
+            hostKeywords: ["generativelanguage.googleapis.com"]
         ),
         AIProviderPreset(
             id: "xai",
@@ -111,9 +101,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "xai-...",
             consoleURL: URL(string: "https://console.x.ai"),
-            hostKeywords: ["api.x.ai"],
-            primaryColorRGB: 0x1F242B,
-            secondaryColorRGB: 0x3D4654
+            hostKeywords: ["api.x.ai"]
         ),
         // 国内官方
         AIProviderPreset(
@@ -129,9 +117,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "sk-...",
             consoleURL: URL(string: "https://platform.deepseek.com/api_keys"),
-            hostKeywords: ["api.deepseek.com"],
-            primaryColorRGB: 0x4D6BFE,
-            secondaryColorRGB: 0x2F4BE0
+            hostKeywords: ["api.deepseek.com"]
         ),
         AIProviderPreset(
             id: "qwen",
@@ -146,9 +132,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "sk-...",
             consoleURL: URL(string: "https://bailian.console.aliyun.com"),
-            hostKeywords: ["dashscope.aliyuncs.com"],
-            primaryColorRGB: 0x624BFF,
-            secondaryColorRGB: 0x8A5CFF
+            hostKeywords: ["dashscope.aliyuncs.com"]
         ),
         AIProviderPreset(
             id: "zhipu",
@@ -163,9 +147,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "填写智谱 API Key",
             consoleURL: URL(string: "https://open.bigmodel.cn/usercenter/apikeys"),
-            hostKeywords: ["open.bigmodel.cn"],
-            primaryColorRGB: 0x2B59FF,
-            secondaryColorRGB: 0x1D4ED8
+            hostKeywords: ["open.bigmodel.cn"]
         ),
         AIProviderPreset(
             id: "moonshot",
@@ -180,9 +162,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "sk-...",
             consoleURL: URL(string: "https://platform.moonshot.cn/console/api-keys"),
-            hostKeywords: ["api.moonshot.cn"],
-            primaryColorRGB: 0x252B3B,
-            secondaryColorRGB: 0x4F46E5
+            hostKeywords: ["api.moonshot.cn"]
         ),
         AIProviderPreset(
             id: "volcengine",
@@ -197,9 +177,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "填写火山方舟 API Key",
             consoleURL: URL(string: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"),
-            hostKeywords: ["volces.com"],
-            primaryColorRGB: 0x2563EB,
-            secondaryColorRGB: 0x06B6D4
+            hostKeywords: ["volces.com"]
         ),
         AIProviderPreset(
             id: "minimax",
@@ -214,9 +192,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "填写 MiniMax API Key",
             consoleURL: URL(string: "https://platform.minimaxi.com"),
-            hostKeywords: ["minimaxi.com", "minimax.chat"],
-            primaryColorRGB: 0xE11D48,
-            secondaryColorRGB: 0xF97316
+            hostKeywords: ["minimaxi.com", "minimax.chat"]
         ),
         // 聚合与高速推理平台
         AIProviderPreset(
@@ -232,9 +208,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "sk-or-v1-...",
             consoleURL: URL(string: "https://openrouter.ai/keys"),
-            hostKeywords: ["openrouter.ai"],
-            primaryColorRGB: 0x6366F1,
-            secondaryColorRGB: 0x4338CA
+            hostKeywords: ["openrouter.ai"]
         ),
         AIProviderPreset(
             id: "siliconflow",
@@ -249,9 +223,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "sk-...",
             consoleURL: URL(string: "https://cloud.siliconflow.cn/account/ak"),
-            hostKeywords: ["siliconflow.cn"],
-            primaryColorRGB: 0x7C3AED,
-            secondaryColorRGB: 0x5B21B6
+            hostKeywords: ["siliconflow.cn"]
         ),
         AIProviderPreset(
             id: "groq",
@@ -266,9 +238,7 @@ enum AIProviderCatalog {
             requiresKey: true,
             keyPlaceholder: "gsk_...",
             consoleURL: URL(string: "https://console.groq.com/keys"),
-            hostKeywords: ["api.groq.com"],
-            primaryColorRGB: 0xF55036,
-            secondaryColorRGB: 0xD9381E
+            hostKeywords: ["api.groq.com"]
         ),
         // 本机模型
         AIProviderPreset(
@@ -284,9 +254,7 @@ enum AIProviderCatalog {
             requiresKey: false,
             keyPlaceholder: "本机服务无需密钥",
             consoleURL: URL(string: "https://ollama.com"),
-            hostKeywords: ["127.0.0.1:11434", "localhost:11434"],
-            primaryColorRGB: 0x0F766E,
-            secondaryColorRGB: 0x115E59
+            hostKeywords: ["127.0.0.1:11434", "localhost:11434"]
         ),
         AIProviderPreset(
             id: "lmstudio",
@@ -301,9 +269,7 @@ enum AIProviderCatalog {
             requiresKey: false,
             keyPlaceholder: "本机服务无需密钥",
             consoleURL: URL(string: "https://lmstudio.ai"),
-            hostKeywords: ["127.0.0.1:1234", "localhost:1234"],
-            primaryColorRGB: 0x4F46E5,
-            secondaryColorRGB: 0x3730A3
+            hostKeywords: ["127.0.0.1:1234", "localhost:1234"]
         )
     ]
 
@@ -346,121 +312,36 @@ enum AIProviderCatalog {
     }
 }
 
-/// 矢量品牌图标徽章，无外部图片资源依赖，深浅色模式下均锐利清晰。
+
+/// 预设品牌图标随应用分发，配置页面离线也可显示。
 struct AIProviderIconView: View {
     let preset: AIProviderPreset?
-    var fallbackProtocol: AIProtocol = .chat
     var size: CGFloat = 32
 
-    private var gradientColors: [Color] {
-        if let preset {
-            return [preset.primaryColor, preset.secondaryColor]
+    private static let images: [String: NSImage] = {
+        var images: [String: NSImage] = [:]
+        for preset in AIProviderCatalog.presets {
+            guard let url = Bundle.main.url(forResource: preset.id, withExtension: "png", subdirectory: "AIProviders"),
+                  let image = NSImage(contentsOf: url) else { continue }
+            images[preset.id] = image
         }
-        switch fallbackProtocol {
-        case .chat: return [Color(nsColor: AccentPalette.color(0x0B8762)), Color(nsColor: AccentPalette.color(0x066549))]
-        case .responses: return [Color(nsColor: AccentPalette.color(0x2563EB)), Color(nsColor: AccentPalette.color(0x1D4ED8))]
-        case .anthropic: return [Color(nsColor: AccentPalette.color(0xD97757)), Color(nsColor: AccentPalette.color(0xB8593B))]
-        case .gemini: return [Color(nsColor: AccentPalette.color(0x4285F4)), Color(nsColor: AccentPalette.color(0x8E54E9))]
-        }
-    }
+        return images
+    }()
 
     var body: some View {
-        let shape = HandworkStyle.shape(size * 0.28)
-        ZStack {
-            shape.fill(LinearGradient(colors: gradientColors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            shape.strokeBorder(.white.opacity(0.22), lineWidth: 0.75)
-            glyph
-                .foregroundStyle(.white)
+        Group {
+            if let preset, let image = Self.images[preset.id] {
+                Image(nsImage: image)
+                    .resizable().interpolation(.high).scaledToFit()
+                    .background(.white)
+                    .clipShape(HandworkStyle.shape(size * 0.22))
+            } else {
+                Image(systemName: "server.rack")
+                    .font(.system(size: size * 0.55))
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private var glyph: some View {
-        switch preset?.id {
-        case "openai":
-            OpenAIGlyph().frame(width: size * 0.56, height: size * 0.56)
-        case "anthropic":
-            AnthropicGlyph().frame(width: size * 0.54, height: size * 0.50)
-        case "gemini":
-            FourPointStar().fill(.white).frame(width: size * 0.54, height: size * 0.54)
-        case "deepseek":
-            Image(systemName: "water.waves").font(.system(size: size * 0.46, weight: .bold))
-        case "qwen":
-            Image(systemName: "sparkles").font(.system(size: size * 0.48, weight: .semibold))
-        case "zhipu":
-            Text("Z").font(.system(size: size * 0.52, weight: .black, design: .rounded))
-        case "moonshot":
-            Image(systemName: "moon.stars.fill").font(.system(size: size * 0.46, weight: .semibold))
-        case "volcengine":
-            Image(systemName: "flame.fill").font(.system(size: size * 0.46, weight: .semibold))
-        case "minimax":
-            Image(systemName: "waveform.circle.fill").font(.system(size: size * 0.50, weight: .semibold))
-        case "openrouter":
-            Image(systemName: "arrow.triangle.branch").font(.system(size: size * 0.46, weight: .bold))
-        case "siliconflow":
-            Image(systemName: "hexagon.fill").font(.system(size: size * 0.46, weight: .semibold))
-        case "groq":
-            Image(systemName: "bolt.fill").font(.system(size: size * 0.48, weight: .bold))
-        case "xai":
-            Text("𝕏").font(.system(size: size * 0.52, weight: .bold))
-        case "ollama":
-            Image(systemName: "terminal.fill").font(.system(size: size * 0.44, weight: .semibold))
-        case "lmstudio":
-            Image(systemName: "cpu.fill").font(.system(size: size * 0.46, weight: .semibold))
-        default:
-            Image(systemName: "server.rack").font(.system(size: size * 0.44, weight: .semibold))
-        }
-    }
-}
-
-/// 仿 OpenAI 标志的六瓣几何花结。
-private struct OpenAIGlyph: View {
-    var body: some View {
-        ZStack {
-            ForEach(0..<6, id: \.self) { index in
-                Capsule()
-                    .strokeBorder(.white, lineWidth: 1.55)
-                    .frame(width: 7.5, height: 13.5)
-                    .offset(y: -3.2)
-                    .rotationEffect(.degrees(Double(index) * 60))
-            }
-        }
-        .scaleEffect(0.86)
-    }
-}
-
-/// 仿 Anthropic 的双斜线几何字标。
-private struct AnthropicGlyph: View {
-    var body: some View {
-        Canvas { context, size in
-            var left = Path()
-            left.move(to: CGPoint(x: size.width * 0.34, y: size.height * 0.14))
-            left.addLine(to: CGPoint(x: size.width * 0.08, y: size.height * 0.86))
-            left.move(to: CGPoint(x: size.width * 0.34, y: size.height * 0.14))
-            left.addLine(to: CGPoint(x: size.width * 0.58, y: size.height * 0.86))
-            left.move(to: CGPoint(x: size.width * 0.18, y: size.height * 0.62))
-            left.addLine(to: CGPoint(x: size.width * 0.48, y: size.height * 0.62))
-            left.move(to: CGPoint(x: size.width * 0.64, y: size.height * 0.14))
-            left.addLine(to: CGPoint(x: size.width * 0.90, y: size.height * 0.86))
-            context.stroke(left, with: .color(.white), style: StrokeStyle(lineWidth: max(1.6, size.width * 0.12), lineCap: .round, lineJoin: .round))
-        }
-    }
-}
-
-/// 仿 Gemini 的四角星芒形状。
-private struct FourPointStar: Shape {
-    func path(in rect: CGRect) -> Path {
-        let cx = rect.midX, cy = rect.midY
-        let rx = rect.width / 2, ry = rect.height / 2
-        let inner: CGFloat = 0.22
-        var path = Path()
-        path.move(to: CGPoint(x: cx, y: rect.minY))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: cy), control: CGPoint(x: cx + rx * inner, y: cy - ry * inner))
-        path.addQuadCurve(to: CGPoint(x: cx, y: rect.maxY), control: CGPoint(x: cx + rx * inner, y: cy + ry * inner))
-        path.addQuadCurve(to: CGPoint(x: rect.minX, y: cy), control: CGPoint(x: cx - rx * inner, y: cy + ry * inner))
-        path.addQuadCurve(to: CGPoint(x: cx, y: rect.minY), control: CGPoint(x: cx - rx * inner, y: cy - ry * inner))
-        path.closeSubpath()
-        return path
     }
 }

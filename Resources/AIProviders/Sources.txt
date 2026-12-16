@@ -1,0 +1,15 @@
+openai https://openai.com/apple-icon.png
+anthropic https://claude.ai/apple-touch-icon.png
+gemini https://www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.png
+xai https://www.google.com/s2/favicons?domain=grok.com&sz=128
+deepseek https://www.deepseek.com/favicon.ico
+qwen https://img.alicdn.com/imgextra/i2/O1CN01taBbMS1CfyJoOt0lB_!!6000000000109-2-tps-80-80.png
+zhipu https://chatglm.cn/favicon.ico
+moonshot https://www.kimi.com/pwa-192.png
+volcengine https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao/doubao_avatar_red_favicon_v2.png
+minimax https://www.minimax.io/favicon.ico
+openrouter https://openrouter.ai/favicon/glyph.png
+siliconflow https://siliconflow.cn/favicon.ico
+groq https://groq.com/apple-touch-icon.png
+ollama https://ollama.com/public/apple-touch-icon.png
+lmstudio https://lmstudio.ai/assets/marketing/logo-192x192.png

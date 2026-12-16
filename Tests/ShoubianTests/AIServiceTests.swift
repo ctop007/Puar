@@ -1,7 +1,18 @@
+import AppKit
 import XCTest
 @testable import Shoubian
 
 final class AIServiceTests: XCTestCase {
+    func testBundledBrandAssetsCoverEveryPreset() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Resources/AIProviders")
+        for preset in AIProviderCatalog.presets {
+            let image = try XCTUnwrap(NSImage(contentsOf: root.appendingPathComponent(preset.id + ".png")), preset.id)
+            XCTAssertTrue(image.isValid, preset.id)
+        }
+    }
+
     private func provider(_ name: String, _ format: AIProtocol = .chat) -> AIProvider {
         AIProvider(name: name, format: format, baseURL: "https://example.invalid/v1", model: "fixture")
     }

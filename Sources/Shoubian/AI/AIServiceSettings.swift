@@ -116,7 +116,7 @@ struct AIServiceSettings: View {
         let probe = probeResults[provider.id]
 
         return HStack(spacing: 12) {
-            AIProviderIconView(preset: preset, fallbackProtocol: provider.format, size: 34)
+            AIProviderIconView(preset: preset, size: 34)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -322,7 +322,7 @@ private struct PresetCatalogCard: View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.card)
         Button(action: action) {
             HStack(spacing: 9) {
-                AIProviderIconView(preset: preset, fallbackProtocol: preset.format, size: 30)
+                AIProviderIconView(preset: preset, size: 30)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(preset.shortName).font(HandworkStyle.rowTitle)
                         .foregroundStyle(HandworkStyle.textPrimary).lineLimit(1)
@@ -467,7 +467,7 @@ struct AIProviderEditor: View {
     private var editorHeader: some View {
         let isOfficial = draft.usesOfficialEndpoint && !isCustomMode
         return HStack(spacing: 12) {
-            AIProviderIconView(preset: preset, fallbackProtocol: draft.format, size: 40)
+            AIProviderIconView(preset: preset, size: 40)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text((isCustomMode ? nil : preset?.name) ?? (isEditingExisting ? "编辑自定义 AI 服务" : "添加自定义 AI 服务"))

@@ -66,10 +66,13 @@ struct MenuBrightnessRow: View {
             Image(systemName: CGDisplayIsBuiltin(row.id) != 0 ? "laptopcomputer" : "display")
                 .frame(width: 17).foregroundStyle(HandworkStyle.textSecondary)
                 .accessibilityHidden(true)
+            if row.mode == .software {
+                Text("软件").font(.caption2).foregroundStyle(HandworkStyle.warningInk)
+            }
             Text(verbatim: row.name)
                 .font(.system(size: 11.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
                 .frame(idealWidth: 100, maxWidth: 100, alignment: .leading)
-                .help(row.name)
+                .help(row.mode == .software ? "\(row.name) · 软件调暗" : row.name)
             if row.adjustmentRange != nil, let range {
                 BrightnessTrack(value: row.value, range: range, label: row.name + "亮度", set: set, compact: true)
                 if row.failed {
@@ -109,9 +112,21 @@ private struct BrightnessCard: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(verbatim: row.name).font(HandworkStyle.cardTitle)
-                            .lineLimit(1).truncationMode(.middle).help(row.name)
+                            .lineLimit(1).truncationMode(.middle).help(row.mode == .software ? "\(row.name) · 软件调暗" : row.name)
                         switch row.mode {
-                        case .hardware: HandworkBadge(text: row.usesSoftwareShade ? "背光 + 软件调暗" : "硬件背光", tone: .accent)
+                        case .hardware:
+                            if row.supportsExtendedRange {
+                                Menu {
+                                    Toggle("低于背光下限时软件调暗", isOn: Binding(
+                                        get: { row.extendsHardwareRange }, set: row.setExtendedRange))
+                                        .disabled(!row.canChangeRange)
+                                } label: {
+                                    Text(row.extendsHardwareRange ? "背光 + 软件调暗" : "硬件背光")
+                                }
+                                .fixedSize().controlSize(.small)
+                            } else {
+                                HandworkBadge(text: "硬件背光", tone: .accent)
+                            }
                         case .software: HandworkBadge(text: "软件调暗", tone: .warning)
                         default: EmptyView()
                         }

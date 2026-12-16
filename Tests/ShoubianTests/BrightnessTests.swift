@@ -98,6 +98,35 @@ final class BrightnessTests: XCTestCase {
         XCTAssertEqual(row.value, 0.65)
     }
 
+    @MainActor func testExternalDefaultsToDirectHardwareEvenAtZero() async {
+        let row = BrightnessRow(id: 305, uuid: nil, name: "外接屏", isExternal: true) { _ in
+            XCTFail("硬件模式不应创建遮罩")
+            return nil
+        }
+        row.configure((.init { $0 }, 0.53))
+        XCTAssertEqual(row.value, 0.53)
+        for target in [0.5, 0.1, 0, 1] {
+            row.set(target)
+            await drainHardwareWrites()
+            XCTAssertEqual(row.value, target)
+            XCTAssertFalse(row.failed)
+            XCTAssertFalse(row.usesSoftwareShade)
+        }
+    }
+
+    @MainActor func testIgnoredMinimumWriteDoesNotHideFailureBehindShade() async {
+        let row = BrightnessRow(id: 306, uuid: nil, name: "外接屏", isExternal: true)
+        row.configure((.init { _ in 0.53 }, 0.53))
+        row.setExtendedRange(true)
+        row.set(0.1)
+        await drainHardwareWrites()
+        XCTAssertFalse(row.usesSoftwareShade)
+        XCTAssertTrue(row.failed)
+        XCTAssertEqual(row.retryValue, 0.1)
+        row.setExtendedRange(false)
+        XCTAssertEqual(row.value, 0.53)
+    }
+
     @MainActor func testExternalDisplayContinuesDimmingBelowItsHardwareMinimum() async throws {
         _ = NSApplication.shared
         let frame = CGRect(x: -100_000, y: -100_000, width: 40, height: 40)
@@ -108,12 +137,13 @@ final class BrightnessTests: XCTestCase {
         let control = BrightnessHardware.Control { fraction in
             if fraction == 0 {
                 minimumWrite.fulfill()
-                return 0.08
+                return 0
             }
             XCTAssertEqual(fraction, 1)
             return fraction
         }
         row.configure((control, 0.5))
+        row.setExtendedRange(true)
         XCTAssertEqual(row.value, 0.6, accuracy: 0.0001)
         row.set(0.2)
         await drainHardwareWrites()
@@ -131,7 +161,7 @@ final class BrightnessTests: XCTestCase {
         XCTAssertEqual(row.value, 0)
         XCTAssertFalse(row.failed)
 
-        row.configure((control, 0.08))
+        row.configure((control, 0))
         XCTAssertEqual(row.value, 0)
         XCTAssertTrue(shade.isVisible)
         row.set(1)
@@ -168,11 +198,12 @@ final class BrightnessTests: XCTestCase {
         let ready = DispatchSemaphore(value: 0)
         first.configure((.init { target in
             XCTAssertEqual(target, 0)
-            return ready.wait(timeout: .now()) == .success ? 0.05 : .nan
+            return ready.wait(timeout: .now()) == .success ? 0 : .nan
         }, 0.5))
+        first.setExtendedRange(true)
         second.configure((.init { $0 }, 0.42))
         model.set(0, for: first)
-        XCTAssertTrue(first.usesSoftwareShade)
+        XCTAssertFalse(first.usesSoftwareShade)
         await drainHardwareWrites()
         XCTAssertFalse(first.usesSoftwareShade)
         XCTAssertEqual(first.value, 0.60, accuracy: 0.001)

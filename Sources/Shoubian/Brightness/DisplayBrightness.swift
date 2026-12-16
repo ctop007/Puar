@@ -21,7 +21,17 @@ final class BrightnessRow: ObservableObject, Identifiable {
         case .loading, .unavailable: nil
         }
     }
-    private let extendsHardwareRange: Bool
+    let supportsExtendedRange: Bool
+    @Published private(set) var extendsHardwareRange = false
+    private var rangeKey: String? { uuid.map { "brightness.extended.\($0)" } }
+    var canChangeRange: Bool { supportsExtendedRange && mode == .hardware && write == nil }
+
+    func setExtendedRange(_ enabled: Bool) {
+        guard canChangeRange, enabled != extendsHardwareRange, let control else { return }
+        extendsHardwareRange = enabled
+        if let rangeKey { UserDefaults.standard.set(enabled, forKey: rangeKey) }
+        configure((control, confirmedHardwareBrightness))
+    }
     private var control: BrightnessHardware.Control?
     private var shade: NSWindow?
     private let softwareFrame: @MainActor (CGDirectDisplayID) -> CGRect?
@@ -42,8 +52,11 @@ final class BrightnessRow: ObservableObject, Identifiable {
         self.uuid = uuid
         self.name = name
         self.allowsSoftwareDimming = allowsSoftwareDimming
-        self.extendsHardwareRange = isExternal && allowsSoftwareDimming
+        self.supportsExtendedRange = isExternal && allowsSoftwareDimming
         self.softwareFrame = softwareFrame
+        if supportsExtendedRange, let rangeKey {
+            extendsHardwareRange = UserDefaults.standard.bool(forKey: rangeKey)
+        }
     }
 
     func configure(_ hardware: (BrightnessHardware.Control, Double)?) {
@@ -56,7 +69,7 @@ final class BrightnessRow: ObservableObject, Identifiable {
                 && (fraction == 0 || (hardwareAtMinimum && fraction == confirmedHardwareBrightness))
             confirmedHardwareBrightness = fraction
             mode = .hardware
-            if extendsHardwareRange, let softwareBrightness {
+            if hardwareAtMinimum, let softwareBrightness {
                 value = Self.softwareCutoff * softwareBrightness
             } else {
                 removeShade()
@@ -79,10 +92,7 @@ final class BrightnessRow: ObservableObject, Identifiable {
         failed = false
         switch mode {
         case .hardware:
-            if extendsHardwareRange && !setShade(target / Self.softwareCutoff) {
-                markFailed(target)
-                return
-            }
+            if target >= Self.softwareCutoff { removeShade() }
             value = target
             pending = target
             flush()
@@ -138,12 +148,27 @@ final class BrightnessRow: ObservableObject, Identifiable {
         return Self.softwareCutoff + fraction * (1 - Self.softwareCutoff)
     }
 
+    // 只有确认背光已降至下限，才允许额外压暗画面。
+    private func applyLowRange(_ next: Double) {
+        guard setShade(next / Self.softwareCutoff) else {
+            removeShade()
+            value = Self.softwareCutoff
+            markFailed(next)
+            return
+        }
+        value = next
+        failed = false
+    }
+
     private func flush() {
         guard write == nil, let next = pending, let control else { return }
         pending = nil
         // 外接屏先把背光降到底，再用滑块底部 20% 调暗画面。
         let target = extendsHardwareRange ? max(0, (next - Self.softwareCutoff) / (1 - Self.softwareCutoff)) : next
-        if extendsHardwareRange && target == 0 && hardwareAtMinimum { return }
+        if extendsHardwareRange && target == 0 && hardwareAtMinimum {
+            applyLowRange(next)
+            return
+        }
         let id = UUID()
         let work = DispatchWorkItem { [weak self] in
             let actual = control.apply(target).flatMap { (0...1).contains($0) ? $0 : nil }
@@ -151,15 +176,14 @@ final class BrightnessRow: ObservableObject, Identifiable {
                 guard let self, self.write?.id == id else { return }
                 self.write = nil
                 if let actual { self.confirmedHardwareBrightness = actual }
-                self.hardwareAtMinimum = self.extendsHardwareRange && target == 0 && actual != nil
+                self.hardwareAtMinimum = self.extendsHardwareRange && target == 0 && (actual ?? 1) <= 0.015
                 if self.pending != nil {
                     self.flush()
-                } else if self.extendsHardwareRange && target == 0 && actual != nil {
-                    // 部分显示器会回报高于零的背光下限，低段仍按软件调暗的刻度显示。
-                    self.failed = self.retryValue != nil
+                } else if self.hardwareAtMinimum {
+                    self.applyLowRange(next)
                 } else {
                     // 未确认背光下限时撤掉遮罩，避免失败后屏幕仍接近全黑。
-                    if self.extendsHardwareRange && actual == nil { self.removeShade() }
+                    self.removeShade()
                     self.value = self.sliderValue(forHardware: self.confirmedHardwareBrightness)
                     if self.retryValue == nil && (actual == nil || abs(self.confirmedHardwareBrightness - target) > 0.015) {
                         self.markFailed(next)

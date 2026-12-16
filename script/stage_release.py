@@ -80,6 +80,7 @@ with (dist / ".build.lock").open("w") as lock, tempfile.TemporaryDirectory(dir=d
     shutil.copyfile(root / "Resources/AppIcon.icns", resources / "AppIcon.icns")
     shutil.copyfile(root / "Resources/Assets.car", resources / "Assets.car")
     shutil.copyfile(root / "Resources/m1ddc-LICENSE.txt", resources / "m1ddc-LICENSE.txt")
+    shutil.copytree(root / "Resources/AIProviders", resources / "AIProviders")
     for localization in ("zh-Hans.lproj", "en.lproj"):
         shutil.copytree(root / "Resources" / localization, resources / localization)
     identity = signing_identity([folder / name for name in (app.name, "手作.app")
