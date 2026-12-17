@@ -71,7 +71,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   String _clientId = '';
   String _clientName = '我的手机';
-  String _appVersion = '1.8.0';
+  String _appVersion = '1.8.7';
   bool _loaded = false;
   bool _backgroundPreference = false;
   String? _backgroundNotice;

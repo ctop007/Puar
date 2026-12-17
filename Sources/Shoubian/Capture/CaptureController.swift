@@ -213,10 +213,14 @@ final class CaptureController: NSObject {
         }
         return false
     }
+    weak var menuToDismiss: NSMenu?
+
     func startCapture(onCancel: (() -> Void)? = nil) { select(.capture, onCancel: onCancel) }
     func startRegionOCR(onCancel: (() -> Void)? = nil) { select(.ocr, onCancel: onCancel) }
     func startRegionTranslation(onCancel: (() -> Void)? = nil) { select(.translation, onCancel: onCancel) }
     private func select(_ tool: TransientTool, onCancel: (() -> Void)?) {
+        let menu = menuToDismiss
+        menuToDismiss = nil
         guard canLeaveEditors() else { onCancel?(); return }
         startObserving(); dismissTransient()
         dismissStatus()
@@ -226,13 +230,33 @@ final class CaptureController: NSObject {
         }
         transientTool = tool
         let session = epoch, frame = screen.frame
+        // 菜单可能运行在嵌套事件循环中，主队列要等菜单关闭才继续。
+        // 先在后台冻结屏幕，再通过公共运行循环关闭原菜单，保留下拉内容。
+        let frozen = menu.map { menu in
+            let ids = tool == .capture ? NSScreen.screens.compactMap(\.captureDisplayID) : [id]
+            let dismiss: @MainActor @Sendable () -> Void = { [weak menu, weak self] in
+                guard self?.epoch == session else { return }
+                menu?.cancelTrackingWithoutAnimation()
+            }
+            return Task.detached {
+                let images = await Self.snapshots(ids)
+                RunLoop.main.perform(inModes: [.common]) {
+                    MainActor.assumeIsolated { dismiss() }
+                }
+                return images
+            }
+        }
         task = Task {
             do {
+                let images = await frozen?.value
+                guard session == epoch, !Task.isCancelled else { return }
                 if tool == .capture {
-                    try await showDesktopSelectors(primary: screen, session: session, onCancel: onCancel)
+                    try await showDesktopSelectors(primary: screen, session: session, frozen: images, onCancel: onCancel)
                     return
                 }
-                let image = try await ScreenSnapshot.take(id)
+                let image: CGImage
+                if let cached = images?[id] { image = cached }
+                else { image = try await ScreenSnapshot.take(id) }
                 guard epoch == session, !Task.isCancelled,
                       NSScreen.screens.contains(where:{ $0.captureDisplayID == id && $0.frame == frame }) else { return }
                 showSelector(on: screen, frame: frame, image: image, tool: tool, onCancel: onCancel)
@@ -246,12 +270,8 @@ final class CaptureController: NSObject {
     }
     private static var screenAtPointer: NSScreen? { NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main }
 
-    private func showDesktopSelectors(primary: NSScreen, session: UUID, onCancel: (() -> Void)?) async throws {
-        // 先取得所有显示器的底图，再展示任何一个面板，避免相邻屏幕捕获到选区界面。
-        let windows = CaptureWindowFrames.visible()
-        let screens = NSScreen.screens
-        let ids = screens.compactMap(\.captureDisplayID)
-        let images = await withTaskGroup(of: (CGDirectDisplayID, CGImage?).self) { group in
+    nonisolated private static func snapshots(_ ids: [CGDirectDisplayID]) async -> [CGDirectDisplayID: CGImage] {
+        await withTaskGroup(of: (CGDirectDisplayID, CGImage?).self) { group in
             for id in ids {
                 group.addTask { (id, try? await ScreenSnapshot.take(id)) }
             }
@@ -259,6 +279,16 @@ final class CaptureController: NSObject {
             for await (id, image) in group { result[id] = image }
             return result
         }
+    }
+
+    private func showDesktopSelectors(primary: NSScreen, session: UUID, frozen: [CGDirectDisplayID: CGImage]?, onCancel: (() -> Void)?) async throws {
+        // 先取得所有显示器的底图，再展示任何一个面板，避免相邻屏幕捕获到选区界面。
+        let windows = CaptureWindowFrames.visible()
+        let screens = NSScreen.screens
+        let ids = screens.compactMap(\.captureDisplayID)
+        let images: [CGDirectDisplayID: CGImage]
+        if let frozen { images = frozen }
+        else { images = await Self.snapshots(ids) }
         guard epoch == session, !Task.isCancelled else { return }
         guard let primaryID = primary.captureDisplayID, images[primaryID] != nil else { throw CocoaError(.fileReadUnknown) }
         let currentScreens = NSScreen.screens

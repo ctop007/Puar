@@ -1598,9 +1598,16 @@ enum TransferWebApp {
               if (saved) closeDialog("renameModal", "btnRename");
             }
           });
+          function notifyDisconnect() {
+            if (state.token) fetch("/api/disconnect", {
+              method: "POST", keepalive: true, headers: { Authorization: "Bearer " + state.token }
+            }).catch(() => {});
+          }
+          window.addEventListener("pagehide", notifyDisconnect);
           $("btnDisconnect").addEventListener("click", () => {
             if (hasUnsentWork() &&
                 !window.confirm("断开后将清空未完成的发送和文字草稿，仍要断开吗？")) return;
+            notifyDisconnect();
             state.tasks = [];
             $("sharedTextInput").value = "";
             enterPairView();

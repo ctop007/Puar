@@ -246,7 +246,7 @@ struct MenuContent: View {
     }
 
     @ViewBuilder private var toolsView: some View {
-        let tools = toolboxActions.filter(app.enabled)
+        let tools = toolboxActions.filter { $0 != .transfer && app.enabled($0) }
         let hasWindows = app.enabled(.window(.left))
         if !tools.isEmpty || hasWindows {
             VStack(spacing: 0) {
@@ -271,6 +271,23 @@ struct MenuContent: View {
             .padding(3)
             .modifier(MenuCard())
         }
+        if app.enabled(.transfer) {
+            MenuHoverButton { invoke(.transfer) } label: { hovered in
+                HStack(spacing: 7) {
+                    Image(systemName: ToolAction.transfer.symbol).foregroundStyle(HandworkStyle.inkAccent)
+                    Text("局域网快传").font(.system(size: 12.5, weight: .medium)).fixedSize()
+                    Spacer(minLength: 2)
+                    if app.transferActive, let controller = app.existingTransfer {
+                        TransferConnectionLabel(model: controller, resized: model.resizeToContent)
+                    } else {
+                        Text("未开启").font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
+                    }
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 34)
+                .modifier(MenuCard(fill: hovered ? HandworkStyle.softAccent : HandworkStyle.surface))
+            }
+        }
         if app.enabled(.proxy) {
             MenuHoverButton { model.begin("网络代理") } label: { hovered in
                 HStack(spacing: 7) {
@@ -289,7 +306,7 @@ struct MenuContent: View {
                 .modifier(MenuCard(fill: hovered ? HandworkStyle.softAccent : HandworkStyle.surface))
             }.accessibilityLabel("网络代理").help("代理状态与控制")
         }
-        if tools.isEmpty && !hasWindows && !app.enabled(.brightness) && !app.enabled(.proxy) {
+        if tools.isEmpty && !hasWindows && !app.enabled(.brightness) && !app.enabled(.proxy) && !app.enabled(.transfer) {
             HandworkEmptyState(symbol: "square.grid.2x2", title: "暂无已启用的工具", actionTitle: "管理模块") {
                 model.close(restore: false)
                 app.showSettings(page: "模块")

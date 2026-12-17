@@ -54,6 +54,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private var editorDraft: SnippetEditorDraft?
     private var editorSession: UUID?
     private var invocation: ClipInvocation?
+    private var pendingTarget: Task<ClipInvocation, Never>?
     private var generation = UUID()
     private var copyRequest = UUID()
     private let storage: ClipStorageQueue
@@ -375,17 +376,35 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             self.show(invocation: trigger)
         }
         guard AXIsProcessTrusted() else { present(fallback); return }
-        // 辅助功能查询超时时也能打开面板，最先返回的结果决定本次会话和粘贴目标。
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120)) { present(fallback) }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let trigger = ClipInvocation.capture(app: app, pointer: pointer, screens: screens) ?? fallback
-            DispatchQueue.main.async { present(trigger) }
+        // 光标几何查询可能很慢，先显示面板。快速确认时仍使用同一次查询的输入框。
+        let lookup = Task.detached(priority: .userInitiated) {
+            ClipInvocation.capture(app: app, pointer: pointer, screens: screens) ?? fallback
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self, self.generation == request else { return }
+            present(fallback)
+            if self.generation != request { self.pendingTarget = lookup }
+        }
+        Task { [weak self] in
+            let trigger = await lookup.value
+            guard let self else { return }
+            if self.generation == request {
+                present(trigger)
+            } else if self.pendingTarget == lookup {
+                self.pendingTarget = nil
+                if trigger.canTargetPaste {
+                    self.invocation = trigger
+                    self.popup?.reload()
+                }
+            }
         }
     }
 
     func show(invocation trigger: ClipInvocation) {
         generation = UUID()
         popup?.endSession()
+        pendingTarget = nil
         invocation = trigger
         // 用户正在前台主动呼出面板，说明屏幕已解锁且处于活跃会话，清理可能残留的挂起标记。
         if !suspended.isEmpty {
@@ -420,6 +439,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         panel?.endSession()
         popup = nil
         invocation = nil
+        pendingTarget = nil
         generation = UUID()
         idlePopup = nil
         if let panel, featureEnabled, !stopped, suspended.isEmpty {
@@ -444,7 +464,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
 
     func accept(_ item: ClipItem, copyOnly: Bool = false) {
         let trigger = invocation
-        let wantsPaste = !copyOnly && canOfferPaste
+        let wantsPaste = !copyOnly && directPaste && (pendingTarget != nil || trigger?.canTargetPaste == true)
         if !item.isImage {
             if copyText(item.text) {
                 promoteHistoryItemIfNeeded(item)
@@ -460,20 +480,37 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func finishAccept(trigger: ClipInvocation?, wantsPaste: Bool) {
+        let lookup = pendingTarget
         let copiedChange = change
         dismiss(returnFocus: true)
         guard wantsPaste, let trigger, let app = trigger.app else { return }
         let session = generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
-            guard let self, self.generation == session, self.directPaste, self.pasteboard.changeCount == copiedChange,
-                  trigger.validPasteTarget(), let source = CGEventSource(stateID: .combinedSessionState),
-                  let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
-                  let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return }
-            // 仅向已核实的目标进程发送按键，避免切换应用时误粘贴。
-            down.flags = .maskCommand
-            up.flags = .maskCommand
-            down.postToPid(app.processIdentifier)
-            up.postToPid(app.processIdentifier)
+        Task { [weak self] in
+            let deadline = ContinuousClock.now + .milliseconds(800)
+            let target = await lookup?.value ?? trigger
+            guard target.canTargetPaste else { return }
+            while ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(40))
+                guard let self, !self.stopped, self.featureEnabled, self.generation == session,
+                      self.directPaste, self.pasteboard.changeCount == copiedChange, !app.isTerminated else { return }
+                let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                if front == nil || (front == getpid() && front != app.processIdentifier) { continue }
+                guard front == app.processIdentifier else { return }
+                // 仅等待焦点归还，绝不重复发送粘贴命令。
+                let valid = await Task.detached(priority: .userInitiated) { target.validPasteTarget() }.value
+                guard valid else { continue }
+                guard ContinuousClock.now < deadline, self.generation == session, !self.stopped, self.featureEnabled, self.directPaste,
+                      self.pasteboard.changeCount == copiedChange, app.isActive,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+                      !IsSecureEventInputEnabled(), let source = CGEventSource(stateID: .privateState),
+                      let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+                      let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else { return }
+                for event in [down, up] {
+                    event.flags = .maskCommand
+                    event.postToPid(app.processIdentifier)
+                }
+                return
+            }
         }
     }
 

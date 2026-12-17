@@ -491,14 +491,12 @@ final class RegionSelector: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         backdrop?.draw(in: bounds)
-        // 首帧与桌面一致，只有出现选区后才压暗选区以外的区域。录屏仍使用实时背景。
-        if isRecordingRange || (!direct && !selection.isEmpty) {
-            let shade = NSBezierPath(rect: bounds)
-            if !selection.isEmpty { shade.appendRect(selection) }
-            shade.windingRule = .evenOdd
-            NSColor.black.withAlphaComponent(0.52).setFill()
-            shade.fill()
-        }
+        // 蒙层只绘制在交互窗口，截图、取色和录屏继续使用原始像素。
+        let shade = NSBezierPath(rect: bounds)
+        if !selection.isEmpty { shade.appendRect(selection) }
+        shade.windingRule = .evenOdd
+        NSColor.black.withAlphaComponent(selection.isEmpty ? 0.30 : 0.48).setFill()
+        shade.fill()
     }
 
     private func drawSelection() {

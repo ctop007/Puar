@@ -423,6 +423,21 @@ class TransferClient {
     );
   }
 
+  Future<void> disconnect(SavedComputer computer) async {
+    try {
+      await _requestJson(
+        method: 'POST',
+        host: computer.lastHost,
+        port: computer.port,
+        path: '/api/disconnect',
+        headers: {'Authorization': 'Bearer ${computer.token}'},
+        timeout: const Duration(seconds: 2),
+      );
+    } catch (_) {
+      // 旧版电脑和断网场景由心跳超时清理。
+    }
+  }
+
   /// 查询电脑端待发往手机的文件队列，同时向电脑上报手机当前在线。
   Future<List<IncomingComputerFile>> fetchOutbox({
     String? expectedDeviceId,

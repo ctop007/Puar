@@ -87,6 +87,15 @@ final class TransferDeliveryTests: XCTestCase {
         try await rename("新名称", token: first.token, deviceID: "another", expected: 409)
         try await rename(" \n ", token: first.token, expected: 400)
         XCTAssertEqual(controller.trustedDevices, initial)
+        // 在历史设备管理中改名不代表正在收件，先验证离线，再模拟手机进入快传页。
+        try await rename("离线改名", token: first.token, expected: 200)
+        try await waitUntil { controller.outgoingTransfers.first?.deliveredTo == "离线改名" }
+        XCTAssertFalse(controller.hasActiveConnectedPhone)
+        var poll = URLRequest(url: try XCTUnwrap(URL(string: "/api/outbox", relativeTo: url)))
+        poll.setValue("Bearer " + first.token, forHTTPHeaderField: "Authorization")
+        let (_, response) = try await session.data(for: poll)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        try await waitUntil { controller.activePhoneName == "离线改名" }
         try await rename("工作室手机", token: first.token, expected: 200)
         try await waitUntil {
             controller.activePhoneName == "工作室手机" && controller.outgoingTransfers.first?.deliveredTo == "工作室手机"
@@ -206,7 +215,57 @@ final class TransferDeliveryTests: XCTestCase {
     }
 
     @MainActor
-    func testMultipleDevicesRequireARecipientAndMissingSourceCanRetry() async throws {
+    func testOnlyConnectedPhonesReceiveIndependentCopiesAndDisconnectImmediately() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = makeController(root)
+        defer { controller.shutdown() }
+        let file = root.appendingPathComponent("群发.txt")
+        try Data("hello".utf8).write(to: file)
+        XCTAssertEqual(controller.enqueueOutgoingFiles([file]), 1)
+        XCTAssertFalse(controller.lastBatchAssigned)
+        try await waitUntil { controller.running }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        func request(_ path: String, _ device: TransferTrustedDevice) async throws -> Data {
+            var req = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(controller.actualPort)/api/" + path)))
+            req.setValue("Bearer " + device.token, forHTTPHeaderField: "Authorization")
+            if path == "disconnect" { req.httpMethod = "POST" }
+            let (data, response) = try await session.data(for: req)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        _ = try await request("ping", second)
+        _ = try await request("outbox", first)
+        XCTAssertEqual(controller.enqueueOutgoingFiles([file]), 1)
+        XCTAssertTrue(controller.lastBatchAssigned)
+        XCTAssertTrue(controller.needsRecipientSelection, "旧文件仍待分配，但不能阻止新文件直发")
+        XCTAssertEqual(controller.outgoingTransfers.map(\.recipientID), [first.id, nil])
+        _ = try await request("outbox", second)
+        XCTAssertEqual(controller.enqueueOutgoingFiles([file, file]), 1)
+        XCTAssertEqual(controller.connectedNames, "工作手机、个人手机")
+        let copies = controller.outgoingTransfers.prefix(2)
+        XCTAssertEqual(Set(copies.map(\.id)).count, 2)
+        XCTAssertEqual(copies.map(\.recipientID), [first.id, second.id])
+        for (item, phone) in zip(copies, [first, second]) {
+            let bytes = try await request("outbox/download?id=" + item.id.uuidString, phone)
+            XCTAssertEqual(bytes, Data("hello".utf8))
+        }
+        _ = try await request("disconnect", first)
+        try await waitUntil { controller.activePhones.map(\.id) == [self.second.id] }
+        XCTAssertEqual(controller.enqueueOutgoingFiles([file]), 1)
+        XCTAssertEqual(controller.outgoingTransfers.count, 5)
+        XCTAssertEqual(controller.outgoingTransfers.first?.recipientID, second.id)
+        XCTAssertEqual(controller.trustedDevices.count, 2)
+        try await Task.sleep(for: .seconds(5.2))
+        XCTAssertEqual(controller.enqueueOutgoingFiles([file]), 1)
+        XCTAssertFalse(controller.lastBatchAssigned)
+        XCTAssertNil(controller.outgoingTransfers.first?.recipientID)
+        XCTAssertTrue(controller.activePhones.isEmpty)
+    }
+
+    @MainActor
+    func testOfflineDevicesRequireARecipientAndMissingSourceCanRetry() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let controller = makeController(root)

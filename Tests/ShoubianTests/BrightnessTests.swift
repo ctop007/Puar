@@ -98,10 +98,9 @@ final class BrightnessTests: XCTestCase {
         XCTAssertEqual(row.value, 0.65)
     }
 
-    @MainActor func testExternalDefaultsToDirectHardwareEvenAtZero() async {
+    @MainActor func testExternalControlsHardwareAndBlackoutRequiresExplicitZero() async {
         let row = BrightnessRow(id: 305, uuid: nil, name: "外接屏", isExternal: true) { _ in
-            XCTFail("硬件模式不应创建遮罩")
-            return nil
+            CGRect(x: -110_000, y: -110_000, width: 40, height: 40)
         }
         row.configure((.init { $0 }, 0.53))
         XCTAssertEqual(row.value, 0.53)
@@ -110,8 +109,17 @@ final class BrightnessTests: XCTestCase {
             await drainHardwareWrites()
             XCTAssertEqual(row.value, target)
             XCTAssertFalse(row.failed)
-            XCTAssertFalse(row.usesSoftwareShade)
+            XCTAssertEqual(row.isBlackedOut, target == 0)
         }
+        row.configure((.init { $0 }, 0))
+        XCTAssertFalse(row.isBlackedOut)
+        row.set(0)
+        await drainHardwareWrites()
+        XCTAssertTrue(row.isBlackedOut)
+        row.restoreFromBlackout()
+        await drainHardwareWrites()
+        XCTAssertGreaterThan(row.value, 0)
+        XCTAssertFalse(row.usesSoftwareShade)
     }
 
     @MainActor func testIgnoredMinimumWriteDoesNotHideFailureBehindShade() async {
@@ -151,13 +159,13 @@ final class BrightnessTests: XCTestCase {
         XCTAssertFalse(row.failed)
 
         row.set(0.1)
-        let shade = try XCTUnwrap(NSApp.windows.first { $0.frame == frame && $0.ignoresMouseEvents })
-        XCTAssertEqual(shade.alphaValue, 0.495, accuracy: 0.0001)
+        let shade = try XCTUnwrap(NSApp.windows.first { $0.frame == frame })
+        XCTAssertEqual(shade.alphaValue, 0.5, accuracy: 0.0001)
         XCTAssertLessThan(shade.level.rawValue, NSWindow.Level.popUpMenu.rawValue)
         row.set(0)
         await drainHardwareWrites()
         await fulfillment(of: [minimumWrite], timeout: 1)
-        XCTAssertEqual(shade.alphaValue, 0.99, accuracy: 0.0001)
+        XCTAssertEqual(shade.alphaValue, 1, accuracy: 0.0001)
         XCTAssertEqual(row.value, 0)
         XCTAssertFalse(row.failed)
 
@@ -179,8 +187,8 @@ final class BrightnessTests: XCTestCase {
         XCTAssertEqual(row.adjustmentRange, 0...1)
         row.set(0)
 
-        let shade = try XCTUnwrap(NSApp.windows.first { $0.frame == frame && $0.ignoresMouseEvents })
-        XCTAssertEqual(shade.alphaValue, 0.99, accuracy: 0.0001)
+        let shade = try XCTUnwrap(NSApp.windows.first { $0.frame == frame })
+        XCTAssertEqual(shade.alphaValue, 1, accuracy: 0.0001)
         row.configure(nil)
         XCTAssertEqual(row.value, 0)
         XCTAssertTrue(shade.isVisible)
@@ -188,7 +196,7 @@ final class BrightnessTests: XCTestCase {
         XCTAssertFalse(shade.isVisible)
     }
 
-    @MainActor func testUnconfirmedMinimumRemovesShadeAndRetryAffectsOnlyThatDisplay() async throws {
+    @MainActor func testUnconfirmedMinimumStillBlacksOutAndRetryAffectsOnlyThatDisplay() async throws {
         _ = NSApplication.shared
         let frame = CGRect(x: -104_000, y: -104_000, width: 42, height: 42)
         let first = BrightnessRow(id: 401, uuid: nil, name: "外接屏", isExternal: true) { _ in frame }
@@ -205,8 +213,8 @@ final class BrightnessTests: XCTestCase {
         model.set(0, for: first)
         XCTAssertFalse(first.usesSoftwareShade)
         await drainHardwareWrites()
-        XCTAssertFalse(first.usesSoftwareShade)
-        XCTAssertEqual(first.value, 0.60, accuracy: 0.001)
+        XCTAssertTrue(first.isBlackedOut)
+        XCTAssertEqual(first.value, 0)
         XCTAssertTrue(first.failed)
         XCTAssertEqual(first.retryValue, 0)
         model.syncEnabled = true

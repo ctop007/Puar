@@ -19,6 +19,13 @@ class _OfflineDiscovery extends DiscoveryService {
 }
 
 class _FakeComputer extends TransferClient {
+  int disconnects = 0;
+
+  @override
+  Future<void> disconnect(SavedComputer computer) async {
+    disconnects++;
+  }
+
   int downloads = 0;
   int receipts = 0;
   int saves = 0;
@@ -192,6 +199,14 @@ void _smallDisplay(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('退出快传页面通知电脑断开当前手机', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final client = _FakeComputer();
+    await tester.pumpWidget(MaterialApp(home: _page(client)));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(client.disconnects, 1);
+  });
+
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets('小屏设置可改本机名称，空白不生效，返回后保留修改', (tester) async {

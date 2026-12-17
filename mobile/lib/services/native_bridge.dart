@@ -85,7 +85,7 @@ class NativeBridge {
         }
       } catch (_) {}
     }
-    return const AppVersionInfo(versionName: '1.8.0', versionCode: 21);
+    return const AppVersionInfo(versionName: '1.8.7', versionCode: 28);
   }
 
   Future<void> beginTransfer() async {

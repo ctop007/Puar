@@ -12,6 +12,11 @@ struct WorkspaceHome: View {
                 VStack(alignment: .leading, spacing: 15) {
                     featuredTools(width: geometry.size.width, compact: geometry.size.height < 445)
                     HomeQuickTools(app: app, pins: app.capture.pins)
+                    if app.enabled(.transfer), app.transferActive, let controller = app.existingTransfer {
+                        Button { app.showWorkspace(.transfer) } label: {
+                            TransferConnectionLabel(model: controller)
+                        }.buttonStyle(.plain)
+                    }
                     if app.enabled(.todo) {
                         HomeOrganizerCards(desk: desk, app: app, sideBySide: geometry.size.width >= 630)
                     }
@@ -696,5 +701,24 @@ private struct CaptureLandscape: View {
             }
         }
         context.stroke(corners, with: .color(HandworkStyle.inkAccent), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+    }
+}
+
+struct TransferConnectionLabel: View {
+    @ObservedObject var model: TransferController
+    var resized: (() -> Void)?
+
+    var body: some View {
+        Group {
+            if !model.activePhones.isEmpty {
+                Text(verbatim: "已连接 " + model.connectedNames)
+                    .foregroundStyle(HandworkStyle.inkAccent)
+            } else if resized != nil {
+                Text("等待连接").foregroundStyle(HandworkStyle.textSecondary)
+            }
+        }
+        .font(HandworkStyle.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .onChange(of: model.connectedNames) { resized?() }
     }
 }

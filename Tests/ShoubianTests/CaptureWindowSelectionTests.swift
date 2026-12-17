@@ -49,6 +49,34 @@ final class CaptureWindowSelectionTests: XCTestCase {
         }
     }
 
+    func testScreenshotAndRecordingDimFirstFrameAndLeaveSelectionClear() throws {
+        for recording in [false, true] {
+            let (window, screenshot) = fixture()
+            defer { window.close() }
+            let view = recording ? RegionSelector(frame: screenshot.bounds, backdrop: nil, scale: 2, direct: true) : screenshot
+            window.contentView = view
+            func sample() throws -> NSBitmapImageRep {
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 450,
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                NSGraphicsContext.saveGraphicsState()
+                defer { NSGraphicsContext.restoreGraphicsState() }
+                NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+                NSColor.white.setFill()
+                view.bounds.fill()
+                view.draw(view.bounds)
+                return bitmap
+            }
+            let initial = try sample()
+            let brightness = try XCTUnwrap(initial.colorAt(x: 320, y: 225)).redComponent
+            XCTAssertEqual(brightness, 0.70, accuracy: 0.03)
+            try send(.leftMouseDown, at: CGPoint(x: 200, y: 100), to: view)
+            try send(.leftMouseDragged, at: CGPoint(x: 440, y: 350), to: view)
+            let selected = try sample()
+            XCTAssertEqual(try XCTUnwrap(selected.colorAt(x: 320, y: 225)).redComponent, 1, accuracy: 0.01)
+            XCTAssertLessThan(try XCTUnwrap(selected.colorAt(x: 10, y: 10)).redComponent, brightness)
+        }
+    }
+
     func testHoverChangesWithFrontWindowAndClickCommitsToToolbarAndCopy() throws {
         let (window, view) = fixture()
         defer { window.close() }

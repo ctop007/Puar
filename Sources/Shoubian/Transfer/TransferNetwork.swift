@@ -328,6 +328,7 @@ enum TransferUploadDecision {
 protocol TransferServerDelegate: AnyObject {
     func serverSnapshot() -> TransferServerSnapshot
     func handlePairRequest(_ request: TransferPairRequest) -> Result<TransferTrustedDevice, TransferServerAuthError>
+    func disconnect(token: String) -> Bool
     func validateToken(_ token: String) -> TransferTrustedDevice?
     func renameDevice(token: String, name: String) -> TransferTrustedDevice?
     func uploadDecision(for device: TransferTrustedDevice, key: TransferUploadKey?, bytes: Int64,
@@ -637,6 +638,12 @@ private final class HTTPConnectionSession {
             readFixedBody(initial: initialBody, expectedLength: length) { [weak self] bodyData in
                 self?.handleDeviceName(headers: headers, bodyData: bodyData)
             }
+        case ("POST", "/api/disconnect"):
+            guard let token = bearerToken(from: headers), delegate?.disconnect(token: token) == true else {
+                sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+                return
+            }
+            sendJSON(status: 200, body: ["ok": true])
         case ("GET", "/api/outbox"):
             handleOutboxList(headers: headers)
         case ("GET", "/api/outbox/download"):

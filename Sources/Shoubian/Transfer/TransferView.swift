@@ -105,8 +105,7 @@ struct WorkspaceTransfer: View {
     private var connectionStatus: String {
         if model.starting { return "正在开启快传…" }
         guard model.running else { return "快传已关闭" }
-        if let name = model.activePhoneName { return "已连接 " + name }
-        if model.activePhones.count > 1 { return "已连接 \(model.activePhones.count) 台设备" }
+        if !model.activePhones.isEmpty { return "已连接 " + model.connectedNames }
         return model.localAddresses.isEmpty ? "未连接局域网" : "等待手机连接"
     }
 
@@ -123,7 +122,7 @@ struct WorkspaceTransfer: View {
                     Text(verbatim: connectionStatus)
                         .font(HandworkStyle.cardTitle)
                         .foregroundStyle(HandworkStyle.textPrimary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .help(connectionStatus)
 
                     Spacer(minLength: 6)
@@ -477,7 +476,7 @@ struct WorkspaceTransfer: View {
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                         .help(displayName)
-                                    Text(model.activePhones.contains(where: { $0.id == device.id }) ? "在线" : "最近连接 \(TransferFormatter.relativeTime(device.lastSeenAt))")
+                                    Text(model.activePhones.contains(where: { $0.id == device.id }) ? "已连接" : "最近连接 \(TransferFormatter.relativeTime(device.lastSeenAt))")
                                         .font(HandworkStyle.micro)
                                         .foregroundStyle(HandworkStyle.textSecondary)
                                 }

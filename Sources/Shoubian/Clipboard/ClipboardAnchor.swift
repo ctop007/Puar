@@ -115,7 +115,10 @@ enum ClipAX {
         let role = attribute(element, kAXRoleAttribute) as? String
         guard [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole].contains(role) else { return false }
         var writable = DarwinBoolean(false)
-        return AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success && writable.boolValue
+        // 网页编辑器有时只允许替换选中的文字，没有可写的完整 AXValue。
+        return [kAXValueAttribute, kAXSelectedTextAttribute].contains { attribute in
+            AXUIElementIsAttributeSettable(element, attribute as CFString, &writable) == .success && writable.boolValue
+        }
     }
 
     static func caret(_ element: AXUIElement, range: CFRange) -> CGRect? {
@@ -184,16 +187,19 @@ struct ClipInvocation {
     static func capture(app: NSRunningApplication?, pointer: CGPoint, screens: [ClipScreen]) -> Self? {
         let element = app.flatMap { ClipAX.focus(pid: $0.processIdentifier) }
         let range = element.flatMap(ClipAX.selection)
-        let editable = range != nil && element.map(ClipAX.editable) == true
+        let editable = element.map { !ClipAX.secure($0) && ClipAX.editable($0) } == true
         let rect = editable ? element.flatMap { el in range.flatMap { ClipAX.caret(el, range: $0) } } : nil
         guard let anchor = ClipAnchor.resolve(caret: rect, selectionLength: range?.length, pointer: pointer, screens: screens) else { return nil }
         return Self(app: app, element: element, range: range, anchor: anchor, canTargetPaste: editable && canSendPaste)
     }
 
     func validPasteTarget() -> Bool {
-        guard canTargetPaste, Self.canSendPaste, let app, !app.isTerminated, app.isActive, let element, let range,
-              let now = ClipAX.focus(pid: app.processIdentifier), CFEqual(element, now), ClipAX.editable(now),
-              let current = ClipAX.selection(now) else { return false }
+        guard canTargetPaste, Self.canSendPaste, let app, !app.isTerminated, app.isActive, let element,
+              let now = ClipAX.focus(pid: app.processIdentifier), CFEqual(element, now),
+              !ClipAX.secure(now), ClipAX.editable(now) else { return false }
+        // 部分输入框只暴露编辑能力，不提供光标范围。已知范围时仍必须精确匹配。
+        guard let range else { return true }
+        guard let current = ClipAX.selection(now) else { return false }
         return current.location == range.location && current.length == range.length
     }
 }

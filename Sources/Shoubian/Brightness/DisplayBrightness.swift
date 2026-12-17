@@ -1,10 +1,18 @@
 import AppKit
 import Combine
 
+private final class BlackoutWindow: NSPanel {
+    var restore: (() -> Void)?
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown { restore?(); return }
+        super.sendEvent(event)
+    }
+}
+
 @MainActor
 final class BrightnessRow: ObservableObject, Identifiable {
     private static let softwareCutoff = 0.20
-    private static let maximumShadeOpacity = 0.99
+    private var restoreLevel = 0.5
 
     let id: CGDirectDisplayID
     let uuid: String?
@@ -33,7 +41,7 @@ final class BrightnessRow: ObservableObject, Identifiable {
         configure((control, confirmedHardwareBrightness))
     }
     private var control: BrightnessHardware.Control?
-    private var shade: NSWindow?
+    private var shade: BlackoutWindow?
     private let softwareFrame: @MainActor (CGDirectDisplayID) -> CGRect?
     private var pending: Double?
     private var write: (id: UUID, work: DispatchWorkItem)?
@@ -42,6 +50,17 @@ final class BrightnessRow: ObservableObject, Identifiable {
     private(set) var retryValue: Double?
     private(set) var revision = 0
     var usesSoftwareShade: Bool { shade != nil }
+    var isBlackedOut: Bool { shade?.isOpaque == true }
+
+    func restoreFromBlackout() {
+        guard isBlackedOut else { return }
+        removeShade()
+        set(restoreLevel)
+    }
+
+    func needsAdjustment(_ target: Double) -> Bool {
+        value != target || failed || (target == 0 && allowsSoftwareDimming && !isBlackedOut)
+    }
 
     init(id: CGDirectDisplayID, uuid: String?, name: String, isExternal: Bool = false, allowsSoftwareDimming: Bool = true,
          softwareFrame: @escaping @MainActor (CGDirectDisplayID) -> CGRect? = { id in
@@ -67,9 +86,12 @@ final class BrightnessRow: ObservableObject, Identifiable {
             self.control = control
             hardwareAtMinimum = extendsHardwareRange
                 && (fraction == 0 || (hardwareAtMinimum && fraction == confirmedHardwareBrightness))
+            let preserveBlackout = isBlackedOut && confirmedHardwareBrightness == fraction
             confirmedHardwareBrightness = fraction
             mode = .hardware
-            if hardwareAtMinimum, let softwareBrightness {
+            if preserveBlackout {
+                value = 0
+            } else if hardwareAtMinimum, let softwareBrightness {
                 value = Self.softwareCutoff * softwareBrightness
             } else {
                 removeShade()
@@ -87,6 +109,8 @@ final class BrightnessRow: ObservableObject, Identifiable {
         guard fraction.isFinite else { return }
         let target = min(1, max(0, fraction))
         guard adjustmentRange != nil else { return }
+        if target == 0 && value > 0 { restoreLevel = max(value, 0.25) }
+        if target > 0 && isBlackedOut { removeShade() }
         revision += 1
         retryValue = nil
         failed = false
@@ -113,32 +137,35 @@ final class BrightnessRow: ObservableObject, Identifiable {
     }
 
     private var softwareBrightness: Double? {
-        shade.map { 1 - $0.alphaValue / Self.maximumShadeOpacity }
+        shade.map { 1 - $0.alphaValue }
     }
 
     private func setShade(_ fraction: Double) -> Bool {
         if fraction >= 1 { removeShade(); return true }
         guard let frame = softwareFrame(id), !frame.isEmpty, !frame.isInfinite else { return false }
-        let window: NSWindow
+        let window: BlackoutWindow
         if let shade {
             window = shade
         } else {
-            window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+            window = BlackoutWindow(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
             window.isReleasedWhenClosed = false
             window.canHide = false
-            window.ignoresMouseEvents = true
+            window.hidesOnDeactivate = false
+            window.restore = { [weak self] in self?.restoreFromBlackout() }
             window.hasShadow = false
-            window.isOpaque = false
             window.backgroundColor = .black
-            // 工具箱在调暗层上方，滑到最低也能直接调回来。
-            window.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 1)
             window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             window.sharingType = .none
             window.setAccessibilityElement(false)
             shade = window
         }
         if window.frame != frame { window.setFrame(frame, display: true) }
-        window.alphaValue = (1 - fraction) * Self.maximumShadeOpacity
+        // 仅在用户主动拉到零时覆盖菜单栏与工具箱。点击黑屏即可恢复，避免误点底下的窗口。
+        let blackout = fraction <= 0
+        window.ignoresMouseEvents = !blackout
+        window.isOpaque = blackout
+        window.level = NSWindow.Level(rawValue: blackout ? NSWindow.Level.screenSaver.rawValue + 1 : NSWindow.Level.popUpMenu.rawValue - 1)
+        window.alphaValue = 1 - fraction
         if !window.isVisible { window.orderFrontRegardless() }
         return true
     }
@@ -179,11 +206,15 @@ final class BrightnessRow: ObservableObject, Identifiable {
                 self.hardwareAtMinimum = self.extendsHardwareRange && target == 0 && (actual ?? 1) <= 0.015
                 if self.pending != nil {
                     self.flush()
+                } else if next == 0, self.allowsSoftwareDimming, self.setShade(0) {
+                    // 即使读回失败或背光有下限，明确选择零仍应全黑，同时保留硬件失败状态。
+                    self.value = 0
+                    if (actual ?? 1) > 0.015 { self.markFailed(next) }
                 } else if self.hardwareAtMinimum {
                     self.applyLowRange(next)
                 } else {
-                    // 未确认背光下限时撤掉遮罩，避免失败后屏幕仍接近全黑。
                     self.removeShade()
+                    if next == 0 && self.allowsSoftwareDimming { self.markFailed(next) }
                     self.value = self.sliderValue(forHardware: self.confirmedHardwareBrightness)
                     if self.retryValue == nil && (actual == nil || abs(self.confirmedHardwareBrightness - target) > 0.015) {
                         self.markFailed(next)
@@ -229,7 +260,7 @@ final class DisplayBrightness: ObservableObject {
     func setAll(_ fraction: Double) {
         guard fraction.isFinite else { return }
         let target = min(1, max(synchronizedRange.lowerBound, fraction))
-        for row in rows where row.adjustmentRange != nil && (row.value != target || row.failed) {
+        for row in rows where row.adjustmentRange != nil && row.needsAdjustment(target) {
             row.set(target)
         }
     }
@@ -237,7 +268,7 @@ final class DisplayBrightness: ObservableObject {
     func set(_ fraction: Double, for row: BrightnessRow) {
         guard rows.contains(where: { $0 === row }), row.adjustmentRange != nil else { return }
         if syncEnabled { setAll(fraction) }
-        else if row.value != fraction || row.failed { row.set(fraction) }
+        else if row.needsAdjustment(fraction) { row.set(fraction) }
     }
 
     init(rows: [BrightnessRow] = []) {

@@ -87,6 +87,7 @@ class _TransferPageState extends State<TransferPage> {
     _leaving = true;
     _lookup.cancel();
     _outboxPollTimer?.cancel();
+    if (!_revoked && !_offline) unawaited(widget.transferClient.disconnect(_computer));
     _sharedSub?.cancel();
     _transfer?.cancel();
     for (final task in _tasks.where((e) => e.isShareCopy && e.status != UploadStatus.completed)) {

@@ -158,7 +158,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         clip.openSnippetLibrary = { [weak self] in self?.showWorkspace(.clipboard) }
         capture.resumeWorkspaceTranslation = { [weak self] in self?.showWorkspace(.translation) }
         capture.openPreferences = { [weak self] in self?.showSettings(page: "翻译") }
-        shortcuts.invoke = { [weak self] a in self?.invoke(a) }
+        shortcuts.observeMenus()
+        shortcuts.invoke = { [weak self] action in
+            guard let self else { return }
+            if let menu = self.shortcuts.trackingMenu {
+                if action == .capture || action == .regionTranslation || action == .regionOCR {
+                    self.capture.menuToDismiss = menu
+                } else {
+                    menu.cancelTrackingWithoutAnimation()
+                }
+            }
+            self.invoke(action)
+        }
         windows.enabled = enabled(.window(.left))
         windows.onIgnoredChange = { [weak self] in self?.refreshWindowBindings() }
         let center = NSWorkspace.shared.notificationCenter
@@ -499,7 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let controller = workspaceTransfer
         let added = controller.enqueueOutgoingFiles(urls)
         // 如果当前没有活跃连接的手机，或未能识别可发文件，自动弹出快传连接页面方便用户扫码或点选连接。
-        if !controller.hasActiveConnectedPhone || controller.needsRecipientSelection || added == 0 {
+        if !controller.lastBatchAssigned || added == 0 {
             showWorkspace(.transfer)
         }
     }

@@ -107,6 +107,51 @@ final class Shortcuts: ObservableObject {
         else { invoke?(action) }
     }
     private var pressedToggleActions = Set<ToolAction>()
+    private(set) weak var trackingMenu: NSMenu?
+    private var trackingTimer: Timer?
+    private var trackingObservers: [NSObjectProtocol] = []
+
+    // AppKit 跟踪菜单时会延后分派 Carbon 快捷键。只在此期间取出热键事件，
+    // 交回原注册目标处理，普通输入、菜单导航和快捷键录制仍沿用原路径。
+    func observeMenus() {
+        guard trackingObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        trackingObservers.append(center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let menu = note.object as? NSMenu, self.trackingMenu == nil else { return }
+                self.trackingMenu = menu
+                self.trackingTimer?.invalidate()
+                let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.drainMenuHotKeys() }
+                }
+                self.trackingTimer = timer
+                RunLoop.main.add(timer, forMode: .eventTracking)
+            }
+        })
+        trackingObservers.append(center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let menu = note.object as? NSMenu, menu === self.trackingMenu else { return }
+                self.endTracking()
+            }
+        })
+    }
+
+    private func endTracking() {
+        trackingMenu = nil
+        trackingTimer?.invalidate()
+        trackingTimer = nil
+    }
+
+    private func drainMenuHotKeys() {
+        var types = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
+        var event: EventRef?
+        guard ReceiveNextEvent(2, &types, 0, true, &event) == noErr, let event else { return }
+        defer { ReleaseEvent(event) }
+        SendEventToEventTarget(event, GetApplicationEventTarget())
+    }
+
     private var events: EventHandlerRef?
     private var refs: [ToolAction:EventHotKeyRef] = [:]
     private let defaults: UserDefaults
@@ -229,5 +274,12 @@ final class Shortcuts: ObservableObject {
         for action in ToolAction.allCases { defaults.removeObject(forKey:"key." + action.rawValue) }
         return true
     }
-    func shutdown() { for a in ToolAction.allCases { unregister(a) }; if let events { RemoveEventHandler(events) }; events = nil }
+    func shutdown() {
+        endTracking()
+        trackingObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        trackingObservers.removeAll()
+        for a in ToolAction.allCases { unregister(a) }
+        if let events { RemoveEventHandler(events) }
+        events = nil
+    }
 }

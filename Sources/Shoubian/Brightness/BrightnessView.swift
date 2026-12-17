@@ -232,6 +232,7 @@ private struct BrightnessTrack: View {
                 })
         }
         .frame(height: trackHeight)
+        .help("调到 0% 全黑，点击屏幕恢复")
         .onHover { hovered = $0 }
         .focusable(true, interactions: .edit).focused($focused).focusEffectDisabled()
         .onKeyPress(.leftArrow) { adjust(value + (reversed ? 0.01 : -0.01)); return .handled }

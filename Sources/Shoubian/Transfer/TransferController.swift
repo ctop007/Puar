@@ -71,8 +71,40 @@ final class TransferAuthBridge: TransferServerDelegate {
     var onlineDevices: [TransferTrustedDevice] {
         lock.lock()
         defer { lock.unlock() }
-        let cutoff = Date().addingTimeInterval(-12)
+        return onlineDevicesLocked()
+    }
+
+    private func onlineDevicesLocked() -> [TransferTrustedDevice] {
+        // 客户端每 1.5 秒轮询收件箱，允许连续丢失两次心跳。
+        let cutoff = Date().addingTimeInterval(-5)
         return config.trustedDevices.filter { (onlineSince[$0.id] ?? .distantPast) >= cutoff }
+    }
+
+    func disconnect(token: String) -> Bool {
+        lock.lock()
+        guard let device = config.trustedDevices.first(where: { $0.token == token }) else {
+            lock.unlock()
+            return false
+        }
+        onlineSince.removeValue(forKey: device.id)
+        lock.unlock()
+        onPhoneHeartbeat?(device)
+        return true
+    }
+
+    // 在同一把锁内确定接收者并入队。每台手机独立下载、签收和重试。
+    func enqueue(_ files: [OutgoingTransferItem]) -> (queue: [OutgoingTransferItem], assigned: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let recipients = onlineDevicesLocked()
+        let items = recipients.isEmpty ? files : files.flatMap { file in
+            recipients.map { device in
+                OutgoingTransferItem(fileName: file.fileName, filePath: file.filePath, size: file.size,
+                                     recipientID: device.id, deliveredTo: device.name)
+            }
+        }
+        outbox.insert(contentsOf: items, at: 0)
+        return (outbox, !recipients.isEmpty)
     }
 
     var isTransferring: Bool {
@@ -203,9 +235,11 @@ final class TransferAuthBridge: TransferServerDelegate {
                 trusted = created
             }
             config.trustedDevices = devices
+            onlineSince[trusted.id] = now
             let refreshed = updateRecipientNameLocked(trusted)
             lock.unlock()
             onTrustedDevicesChanged?()
+            onPhoneHeartbeat?(trusted)
             if refreshed { onOutgoingChanged?() }
             return .success(trusted)
         }
@@ -224,7 +258,6 @@ final class TransferAuthBridge: TransferServerDelegate {
         config.trustedDevices[index].name = cleaned
         config.trustedDevices[index].lastSeenAt = now
         let device = config.trustedDevices[index]
-        onlineSince[device.id] = now
         let refreshed = updateRecipientNameLocked(device)
         lock.unlock()
         onTrustedDevicesChanged?()
@@ -256,18 +289,19 @@ final class TransferAuthBridge: TransferServerDelegate {
             device.lastSeenAt = Date()
             config.trustedDevices[index] = device
         }
-        onlineSince[device.id] = Date()
         lock.unlock()
         if shouldTouch { onTrustedDevicesChanged?() }
-        onPhoneHeartbeat?(device)
         return device
     }
 
     func outboxItems(for device: TransferTrustedDevice) -> [OutgoingTransferItem] {
         lock.lock()
-        defer { lock.unlock() }
-        guard config.trustedDevices.contains(where: { $0.id == device.id }) else { return [] }
-        return outbox.filter { $0.isVisible(to: device) }
+        guard config.trustedDevices.contains(where: { $0.id == device.id }) else { lock.unlock(); return [] }
+        onlineSince[device.id] = Date()
+        let items = outbox.filter { $0.isVisible(to: device) }
+        lock.unlock()
+        onPhoneHeartbeat?(device)
+        return items
     }
 
     func outboxDownloadTarget(id: UUID, for device: TransferTrustedDevice, attempt: UUID) -> OutgoingTransferItem? {
@@ -426,6 +460,7 @@ final class TransferController: ObservableObject {
     @Published private(set) var activeTransfers: [ActiveTransfer] = []
     @Published private(set) var outgoingTransfers: [OutgoingTransferItem] = []
     @Published private(set) var activePhones: [TransferTrustedDevice] = []
+    var connectedNames: String { activePhones.map { $0.displayName(among: trustedDevices) }.joined(separator: "、") }
     var activePhoneName: String? { activePhones.count == 1 ? activePhones[0].displayName(among: trustedDevices) : nil }
     @Published private(set) var qrImage: NSImage?
     @Published private(set) var qrPayloadString: String = ""
@@ -438,7 +473,7 @@ final class TransferController: ObservableObject {
 
     var onRunningStateChange: ((Bool) -> Void)?
 
-    /// 当前是否有手机处于活跃连接状态（12 秒内有通信心跳）。
+    private(set) var lastBatchAssigned = false
     var hasActiveConnectedPhone: Bool { !bridge.onlineDevices.isEmpty }
     var hasTransfersInProgress: Bool { bridge.isTransferring }
     var hasPendingTransfers: Bool { bridge.hasPendingTransfers }
@@ -579,23 +614,23 @@ final class TransferController: ObservableObject {
     /// 将电脑端文件加入发往手机的队列，并自动确保服务已开启。
     @discardableResult
     func enqueueOutgoingFiles(_ urls: [URL]) -> Int {
-        // 多台设备共用电脑时，最近有心跳的手机未必是用户要发送给的那一台。
-        let candidates = bridge.devices
+        lastBatchAssigned = false
         var added: [OutgoingTransferItem] = []
         var paths = Set<String>()
         for url in urls where url.isFileURL && paths.insert(url.standardizedFileURL.path).inserted {
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                   values.isRegularFile == true, let size = values.fileSize,
                   FileManager.default.isReadableFile(atPath: url.path) else { continue }
-            var item = OutgoingTransferItem(fileName: url.lastPathComponent, filePath: url.path, size: Int64(size))
-            item.assign(to: candidates.count == 1 ? candidates.first : nil)
-            added.append(item)
+            added.append(OutgoingTransferItem(fileName: url.lastPathComponent, filePath: url.path, size: Int64(size)))
         }
         guard !added.isEmpty else {
             errorMessage = "没有可发送的文件，请选择可读取的普通文件。"
             return 0
         }
-        outgoingTransfers = bridge.editOutbox { $0.insert(contentsOf: added, at: 0) }
+        let batch = bridge.enqueue(added)
+        lastBatchAssigned = batch.assigned
+        outgoingTransfers = batch.queue
+        refreshActivePhones()
         if !running && !starting { start() }
         if added.count < urls.count {
             errorMessage = "已加入 \(added.count) 个文件，跳过 \(urls.count - added.count) 项重复、文件夹或不可读取的项目。"
@@ -927,7 +962,7 @@ final class TransferController: ObservableObject {
 
     private func ensureHeartbeatWatchdog() {
         guard heartbeatWatchdog == nil else { return }
-        heartbeatWatchdog = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+        heartbeatWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.refreshActivePhones()
