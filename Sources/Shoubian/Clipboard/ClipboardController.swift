@@ -447,7 +447,10 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             let dismissed = generation
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                 guard self?.generation == dismissed else { return }
+                self?.idlePopup?.endSession()
                 self?.idlePopup = nil
+                ClipThumbnailCache.removeAll()
+                MemoryRelief.releaseUnusedHeap()
             }
         }
         if returnFocus { returnTo(trigger) }

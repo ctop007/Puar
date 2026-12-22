@@ -1252,6 +1252,12 @@ DOMAIN-SUFFIX,znyj365.com
 DOMAIN-SUFFIX,zto.com
 DOMAIN-SUFFIX,qianwen.com
 DOMAIN-SUFFIX,lingguang.com
+DOMAIN-SUFFIX,bigmodel.cn
+DOMAIN-SUFFIX,volces.com
+DOMAIN-SUFFIX,minimaxi.com
+DOMAIN-SUFFIX,minimax.chat
+DOMAIN-SUFFIX,siliconflow.cn
+DOMAIN-SUFFIX,moonshot.cn
 DOMAIN,cn.bing.com
 """#
 }

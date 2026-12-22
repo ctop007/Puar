@@ -382,4 +382,64 @@ final class ScreenshotWorkflowTests: XCTestCase {
         XCTAssertThrowsError(try reopened.imageData(for: item.id))
         XCTAssertEqual(try reopened.items(snippets: true).first?.text, "已有片段")
     }
+
+    func testClipRepositoryMigratesInlinePNGToSeparatedImageTable() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("legacy-v3.sqlite")
+        let source = try paper()
+        let tiff = try XCTUnwrap(NSBitmapImageRep(cgImage: source).tiffRepresentation)
+        let clipImage = try XCTUnwrap(ClipImage(data: tiff))
+        let imageID = UUID()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        let schema = """
+            CREATE TABLE clips(id TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, date REAL NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL, png BLOB, thumbnail BLOB, imageHash TEXT);
+            CREATE INDEX clips_kind_date ON clips(kind, date DESC);
+            CREATE TABLE snippet_groups(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE, position INTEGER NOT NULL, enabled INTEGER NOT NULL);
+            CREATE TABLE snippet_group_aliases(id TEXT PRIMARY KEY NOT NULL, groupID TEXT NOT NULL REFERENCES snippet_groups(id) ON DELETE CASCADE);
+            ALTER TABLE clips ADD COLUMN snippetGroup TEXT REFERENCES snippet_groups(id);
+            ALTER TABLE clips ADD COLUMN snippetPosition INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE clips ADD COLUMN snippetEnabled INTEGER NOT NULL DEFAULT 1;
+            CREATE INDEX clips_snippet_order ON clips(snippetGroup,snippetPosition) WHERE kind='snippet';
+            PRAGMA user_version = 3;
+            """
+        XCTAssertEqual(sqlite3_exec(db, schema, nil, nil, nil), SQLITE_OK)
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO clips(id,kind,text,source,date,name,category,imageHash,png,thumbnail) VALUES(?,'history','','预览',?,'图片','','hash',?,?)", -1, &stmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_bind_text(stmt, 1, imageID.uuidString, -1, transient), SQLITE_OK)
+        XCTAssertEqual(sqlite3_bind_double(stmt, 2, Date().timeIntervalSince1970), SQLITE_OK)
+        clipImage.png.withUnsafeBytes { _ = sqlite3_bind_blob(stmt, 3, $0.baseAddress, Int32(clipImage.png.count), transient) }
+        clipImage.thumbnail.withUnsafeBytes { _ = sqlite3_bind_blob(stmt, 4, $0.baseAddress, Int32(clipImage.thumbnail.count), transient) }
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+        sqlite3_finalize(stmt)
+        sqlite3_close(db)
+
+        let repo = ClipRepository(url: url)
+        XCTAssertEqual(try repo.imageData(for: imageID), clipImage.png)
+        // 验证主表 png 已迁移清空且 user_version 已升级到 4。
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        var versionStmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &versionStmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(versionStmt), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(versionStmt, 0), 4)
+        sqlite3_finalize(versionStmt)
+
+        var checkStmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT png IS NULL FROM clips WHERE id='\(imageID.uuidString)'", -1, &checkStmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(checkStmt), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(checkStmt, 0), 1)
+        sqlite3_finalize(checkStmt)
+
+        // 验证删除记录后 clip_images 会级联/清理移除对应原图。
+        try repo.deleteHistory(imageID)
+        var countStmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM clip_images", -1, &countStmt, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(countStmt), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(countStmt, 0), 0)
+        sqlite3_finalize(countStmt)
+    }
 }

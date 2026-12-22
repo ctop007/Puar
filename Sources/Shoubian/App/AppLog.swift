@@ -3,6 +3,13 @@ import Foundation
 import Network
 import OSLog
 
+enum MemoryRelief {
+    /// 通知系统分配器回收空闲的脏内存页，降低大图操作或关窗后的驻留与交换占用。
+    static func releaseUnusedHeap() {
+        malloc_zone_pressure_relief(nil, 0)
+    }
+}
+
 /// 日志级别，同时用于控制本地落盘日志与代理核心日志详细程度。
 enum AppLogLevel: String, CaseIterable, Codable, Sendable {
     case debug = "debug"

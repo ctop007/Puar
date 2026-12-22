@@ -200,6 +200,39 @@ final class CaptureTests: XCTestCase {
     }
 
     @MainActor
+    func testVisionRecognizesTightSmallAndKoreanImages() async throws {
+        func renderTight(_ text: String, fontSize: CGFloat, dark: Bool) throws -> CGImage {
+            let font = NSFont.systemFont(ofSize: fontSize)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: dark ? NSColor.white : NSColor.black]
+            let size = (text as NSString).size(withAttributes: attrs)
+            let width = max(8, Int(ceil(size.width)))
+            let height = max(8, Int(ceil(size.height)))
+            let cg = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            cg.setFillColor(dark ? CGColor(gray: 0.12, alpha: 1) : CGColor(gray: 1, alpha: 1))
+            cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            let previous = NSGraphicsContext.current
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: false)
+            (text as NSString).draw(at: .zero, withAttributes: attrs)
+            NSGraphicsContext.current = previous
+            return try XCTUnwrap(cg.makeImage())
+        }
+        let smallDark = try renderTight("Settings", fontSize: 11, dark: true)
+        let smallBlocks = try await CaptureOCR.recognize(smallDark)
+        XCTAssertTrue(smallBlocks.map(\.text).joined(separator: " ").localizedCaseInsensitiveContains("settings"))
+        for block in smallBlocks {
+            XCTAssertGreaterThanOrEqual(block.rect.minX, 0)
+            XCTAssertGreaterThanOrEqual(block.rect.minY, 0)
+            XCTAssertLessThanOrEqual(block.rect.maxX, 1)
+            XCTAssertLessThanOrEqual(block.rect.maxY, 1)
+        }
+        let korean = try renderTight("한국어 번역 테스트", fontSize: 18, dark: false)
+        let koreanBlocks = try await CaptureOCR.recognize(korean)
+        XCTAssertTrue(koreanBlocks.map(\.text).joined().contains("한국어"))
+    }
+
+    @MainActor
     func testVisionRecognizesGeneratedImage() async throws {
         let image = try Self.fixtureImage()
         let blocks = try await CaptureOCR.recognize(image)

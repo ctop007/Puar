@@ -64,6 +64,43 @@ final class FinderAssistantTests: XCTestCase {
         XCTAssertNil(FinderStore.requestID(URL(fileURLWithPath: "/tmp/request")))
     }
 
+    @MainActor func testFinderIconPixelsFollowAppearanceAfterBitmapTransfer() throws {
+        _ = NSApplication.shared
+        let file = try folder().appendingPathComponent("demo.mp4")
+        let selection = try XCTUnwrap(FinderSelection(items: [file], target: nil, isContainer: false))
+        for style in [NSAppearance.Name.darkAqua, .aqua, .darkAqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: style))
+            let menu = FinderMenu.make(for: selection, preferences: FinderPreferences(applications: []),
+                                       appearance: appearance) { title, _ in
+                NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            }
+            let items = try XCTUnwrap(menu).items
+            XCTAssertEqual(items.count, 5)
+            for item in items + items.flatMap({ $0.submenu?.items ?? [] }) {
+                let icon = try XCTUnwrap(item.image, item.title)
+                XCTAssertEqual(icon.size, NSSize(width: 16, height: 16))
+                XCTAssertFalse(icon.isTemplate)
+                // 模拟接收方只拿到像素，检查可见笔画以及透明背景。
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(icon.tiffRepresentation)))
+                XCTAssertEqual(bitmap.colorAt(x: 0, y: 0)?.alphaComponent, 0)
+                var visible = 0
+                var brightness: CGFloat = 0
+                for y in 0..<bitmap.pixelsHigh {
+                    for x in 0..<bitmap.pixelsWide {
+                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                              color.alphaComponent > 0.5 else { continue }
+                        visible += 1
+                        brightness += color.brightnessComponent
+                    }
+                }
+                XCTAssertGreaterThan(visible, 0, item.title)
+                let mean = brightness / CGFloat(max(visible, 1))
+                if style == .darkAqua { XCTAssertGreaterThan(mean, 0.8, item.title) }
+                else { XCTAssertLessThan(mean, 0.2, item.title) }
+            }
+        }
+    }
+
     @MainActor func testPinnedApplicationsAndTogglesReachNativeMenu() throws {
         _ = NSApplication.shared
         let app = try XCTUnwrap(FinderApplication(url: URL(fileURLWithPath: "/System/Applications/TextEdit.app")))
@@ -75,14 +112,6 @@ final class FinderAssistantTests: XCTestCase {
             }
         }
         XCTAssertEqual(menu()?.items.prefix(3).map(\.title), ["拷贝路径", "复制文件名", "用 \(app.name) 打开"])
-        // 验证访达菜单中的系统符号图标使用模板位图，确保深色主题下自动着色。
-        let initialMenu = try XCTUnwrap(menu())
-        for title in ["拷贝路径", "复制文件名", "指定软件打开…", "新建文件"] {
-            if let icon = initialMenu.item(withTitle: title)?.image {
-                XCTAssertTrue(icon.isTemplate, "\(title) 图标应为模板图")
-                XCTAssertEqual(icon.size, NSSize(width: 16, height: 16))
-            }
-        }
         prefs.applications[0].pinned = false
         prefs.copyNames = false
         prefs.templates = [.markdown]

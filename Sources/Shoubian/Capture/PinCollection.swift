@@ -12,6 +12,7 @@ final class PinCollection: ObservableObject {
     private let defaults: UserDefaults
     private let library: URL
     private var manager: NSWindow?
+    private var managerCloseObserver: NSObjectProtocol?
     private var strips = [NSPanel]()
     private var next = 1
     private var session = UUID()
@@ -154,6 +155,16 @@ final class PinCollection: ObservableObject {
             let window = NSWindow(contentRect:CGRect(x:0,y:0,width:425,height:330),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
             window.title = "贴图"; window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: PinManager(collection: self, owner: { [weak window] in window }))
+            managerCloseObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window, self.manager === window else { return }
+                    if let observer = self.managerCloseObserver { NotificationCenter.default.removeObserver(observer) }
+                    self.managerCloseObserver = nil
+                    window.contentView = nil
+                    self.manager = nil
+                    MemoryRelief.releaseUnusedHeap()
+                }
+            }
             window.center(); manager = window
         }
         NSApp.activate(ignoringOtherApps:true); manager?.makeKeyAndOrderFront(nil)
@@ -162,6 +173,7 @@ final class PinCollection: ObservableObject {
     func shutdown() {
         session = UUID()
         pins.forEach { $0.close() }
+        if let observer = managerCloseObserver { NotificationCenter.default.removeObserver(observer); managerCloseObserver = nil }
         manager?.contentView = nil; manager?.close(); manager = nil
         strips.forEach { $0.close() }; strips.removeAll()
     }

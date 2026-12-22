@@ -129,18 +129,20 @@ final class ClipRepository {
         do {
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             sqlite3_busy_timeout(handle, 1000)
+            try? execute("PRAGMA cache_size = -1024")
             try execute("PRAGMA foreign_keys = ON")
             try withStatement("PRAGMA secure_delete = ON") { stmt in
                 guard sqlite3_step(stmt) == SQLITE_ROW, sqlite3_column_int(stmt, 0) == 1,
                       sqlite3_step(stmt) == SQLITE_DONE else { throw ClipStoreError.database }
             }
+            var shouldVacuumAfterOpen = false
             try transaction {
                 var version = 0
                 try withStatement("PRAGMA user_version") { stmt in
                     guard sqlite3_step(stmt) == SQLITE_ROW else { throw ClipStoreError.database }
                     version = Int(sqlite3_column_int(stmt, 0))
                 }
-                guard version <= 3 else { throw ClipStoreError.database }
+                guard version <= 4 else { throw ClipStoreError.database }
                 if version < 2 {
                     try execute("CREATE TABLE IF NOT EXISTS clips(id TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, source TEXT NOT NULL, date REAL NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL)")
                     try execute("CREATE INDEX IF NOT EXISTS clips_kind_date ON clips(kind, date DESC)")
@@ -150,6 +152,17 @@ final class ClipRepository {
                     try execute("PRAGMA user_version = 2")
                 }
                 if version < 3 { try migrateSnippetGroups() }
+                if version < 4 {
+                    try execute("CREATE TABLE IF NOT EXISTS clip_images(id TEXT PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, png BLOB NOT NULL)")
+                    try execute("INSERT OR REPLACE INTO clip_images(id, png) SELECT id, png FROM clips WHERE png IS NOT NULL")
+                    let migratedRows = Int(sqlite3_changes(db))
+                    try execute("UPDATE clips SET png = NULL WHERE png IS NOT NULL")
+                    try execute("PRAGMA user_version = 4")
+                    shouldVacuumAfterOpen = migratedRows > 0
+                }
+            }
+            if shouldVacuumAfterOpen || shouldCompactDatabase(minFreelistPages: 1024, requireRatio: false) {
+                try? execute("VACUUM")
             }
         } catch {
             sqlite3_close(handle)
@@ -178,11 +191,34 @@ final class ClipRepository {
     func imageData(for id: UUID) throws -> Data {
         guard try open(create: false) else { throw ClipStoreError.database }
         var data: Data?
-        try withStatement("SELECT png FROM clips WHERE id=? AND kind='history'", values: [id.uuidString]) { stmt in
+        try withStatement("SELECT i.png FROM clip_images i JOIN clips c ON c.id=i.id WHERE c.id=? AND c.kind='history'", values: [id.uuidString]) { stmt in
             if sqlite3_step(stmt) == SQLITE_ROW { data = blob(stmt, column: 0) }
+        }
+        if data == nil {
+            try withStatement("SELECT png FROM clips WHERE id=? AND kind='history'", values: [id.uuidString]) { stmt in
+                if sqlite3_step(stmt) == SQLITE_ROW { data = blob(stmt, column: 0) }
+            }
         }
         guard let data else { throw ClipStoreError.database }
         return data
+    }
+
+    private func shouldCompactDatabase(minFreelistPages: Int, requireRatio: Bool) -> Bool {
+        var freelist = 0
+        var pages = 0
+        try? withStatement("PRAGMA freelist_count") { stmt in
+            if sqlite3_step(stmt) == SQLITE_ROW { freelist = Int(sqlite3_column_int(stmt, 0)) }
+        }
+        guard freelist > minFreelistPages else { return false }
+        guard requireRatio else { return true }
+        try? withStatement("PRAGMA page_count") { stmt in
+            if sqlite3_step(stmt) == SQLITE_ROW { pages = Int(sqlite3_column_int(stmt, 0)) }
+        }
+        return freelist * 3 > pages
+    }
+
+    private func removeOrphanImages() throws {
+        try execute("DELETE FROM clip_images WHERE id NOT IN (SELECT id FROM clips)")
     }
 
     func execute(_ sql: String, _ values: [String] = []) throws {
@@ -206,6 +242,10 @@ final class ClipRepository {
         let expiredCount = Int(sqlite3_changes(db))
         try execute("DELETE FROM clips WHERE id IN (SELECT id FROM clips WHERE kind='history' ORDER BY date DESC, rowid DESC LIMIT -1 OFFSET ?)", [String(max(1, limit))])
         let overflowCount = Int(sqlite3_changes(db))
+        try removeOrphanImages()
+        if sqlite3_get_autocommit(db) != 0, shouldCompactDatabase(minFreelistPages: 4096, requireRatio: true) {
+            try? execute("VACUUM")
+        }
         return expiredCount + overflowCount
     }
 
@@ -261,18 +301,26 @@ final class ClipRepository {
             if let duplicate {
                 try execute("UPDATE clips SET date=?, source=? WHERE id=?", [date, source, duplicate])
             } else {
-                let sql = "INSERT INTO clips(id,kind,text,source,date,name,category,imageHash,png,thumbnail) VALUES(?,'history',?,?,?,?,'',?,?,?)"
-                try withStatement(sql, values: [UUID().uuidString, text, source, date, image?.title ?? ""]) { stmt in
+                let recordID = UUID().uuidString
+                let sql = "INSERT INTO clips(id,kind,text,source,date,name,category,imageHash,png,thumbnail) VALUES(?,'history',?,?,?,?,'',?,NULL,?)"
+                try withStatement(sql, values: [recordID, text, source, date, image?.title ?? ""]) { stmt in
                     if let image {
                         guard sqlite3_bind_text(stmt, 6, image.digest, -1, Self.transient) == SQLITE_OK else { throw ClipStoreError.database }
-                        for (column, data) in [(Int32(7), image.png), (8, image.thumbnail)] {
-                            let status = data.withUnsafeBytes {
-                                sqlite3_bind_blob(stmt, column, $0.baseAddress, Int32(data.count), Self.transient)
-                            }
-                            guard status == SQLITE_OK else { throw ClipStoreError.database }
+                        let status = image.thumbnail.withUnsafeBytes {
+                            sqlite3_bind_blob(stmt, 7, $0.baseAddress, Int32(image.thumbnail.count), Self.transient)
                         }
+                        guard status == SQLITE_OK else { throw ClipStoreError.database }
                     }
                     guard sqlite3_step(stmt) == SQLITE_DONE else { throw ClipStoreError.database }
+                }
+                if let image {
+                    try withStatement("INSERT OR REPLACE INTO clip_images(id, png) VALUES(?, ?)", values: [recordID]) { stmt in
+                        let status = image.png.withUnsafeBytes {
+                            sqlite3_bind_blob(stmt, 2, $0.baseAddress, Int32(image.png.count), Self.transient)
+                        }
+                        guard status == SQLITE_OK else { throw ClipStoreError.database }
+                        guard sqlite3_step(stmt) == SQLITE_DONE else { throw ClipStoreError.database }
+                    }
                 }
             }
             try prune(days: days, limit: limit, now: now)
@@ -280,11 +328,13 @@ final class ClipRepository {
                 try execute("""
                     DELETE FROM clips WHERE id IN (
                         SELECT id FROM (
-                            SELECT id, SUM(length(png)) OVER (ORDER BY date DESC, rowid DESC) AS bytes
-                            FROM clips WHERE kind='history' AND imageHash IS NOT NULL
+                            SELECT c.id, SUM(COALESCE(length(i.png), length(c.png), 0)) OVER (ORDER BY c.date DESC, c.rowid DESC) AS bytes
+                            FROM clips c LEFT JOIN clip_images i ON i.id = c.id
+                            WHERE c.kind='history' AND c.imageHash IS NOT NULL
                         ) WHERE bytes > CAST(? AS INTEGER)
                     )
                     """, [String(ClipImage.historyBytes)])
+                try removeOrphanImages()
             }
         }
     }
@@ -313,9 +363,13 @@ final class ClipRepository {
         guard !recordIDs.isEmpty, try open(create: false) else { return }
         let placeholders = Array(repeating: "?", count: recordIDs.count).joined(separator: ",")
         try execute("DELETE FROM clips WHERE kind='history' AND id IN (\(placeholders))", recordIDs.map(\.uuidString))
+        try removeOrphanImages()
     }
     func clearHistory() throws {
-        if try open(create: false) { try execute("DELETE FROM clips WHERE kind='history'") }
+        if try open(create: false) {
+            try execute("DELETE FROM clips WHERE kind='history'")
+            try removeOrphanImages()
+        }
     }
 }
 

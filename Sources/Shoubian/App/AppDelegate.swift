@@ -546,7 +546,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender !== workspaceWindow || workspacePage != .organizer || organizer.canLeaveWorkspace()
+        if sender === settingsWindow { return AIServiceStore.shared.canLeaveEditors() }
+        return sender !== workspaceWindow || workspacePage != .organizer || organizer.canLeaveWorkspace()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -554,12 +555,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             workspaceWindow = nil
             workspacePage = .home
             workspacePalettePresented = false
+            window.contentView = nil
+            window.delegate = nil
+            MemoryRelief.releaseUnusedHeap()
+        } else if let window = notification.object as? NSWindow, window === settingsWindow {
+            settingsWindow = nil
+            window.contentView = nil
+            window.delegate = nil
+            MemoryRelief.releaseUnusedHeap()
         } else if let window = notification.object as? NSWindow, window === onboardingWindow {
             let shouldOpenWorkspace = openWorkspaceAfterOnboarding
             openWorkspaceAfterOnboarding = false
             onboardingWindow = nil
+            window.contentView = nil
+            window.delegate = nil
             if shouldOpenWorkspace && workspaceWindow == nil {
                 showWorkspace()
+            } else {
+                MemoryRelief.releaseUnusedHeap()
             }
         }
     }
@@ -622,6 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if settingsWindow == nil {
             let window = makeWorkspaceWindow(title: PuarBrand.name + " 设置", size: NSSize(width: 840, height: 620),
                                              minimum: NSSize(width: 610, height: 390), autosave: "HandworkSettings")
+            window.delegate = self
             window.contentView = NSHostingView(rootView: SettingsView(app: self, keys: shortcuts))
             settingsWindow = window
         }

@@ -375,6 +375,119 @@ struct RelayAPI {
         }
         return result
     }
+    /// 轻量读取累计上下行字节数：无连接明细界面时跳过整包活跃连接数组的 JSON 反序列化，大幅降低堆碎片与 CPU 占用。
+    func requestTrafficTotals(deadline: TimeInterval = 6) async throws -> (upload: Int64, download: Int64) {
+        var c = URLComponents()
+        c.scheme = "http"; c.host = "127.0.0.1"; c.port = port; c.path = "/connections"
+        var request = URLRequest(url: c.url!)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = deadline
+        request.httpMethod = "GET"
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let (bytes, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw RelayError("本机核心未返回有效响应。") }
+        guard (200..<300).contains(http.statusCode) else {
+            let result = (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]) ?? [:]
+            let rawMessage = (result["message"] as? String) ?? ""
+            let message = rawMessage.lowercased()
+            throw RelayHTTPError(status: http.statusCode,
+                                 timeout: message.contains("timeout") || message.contains("deadline exceeded"),
+                                 detail: rawMessage)
+        }
+        if let upload = Self.extractTopLevelInt64(named: "uploadTotal", in: bytes),
+           let download = Self.extractTopLevelInt64(named: "downloadTotal", in: bytes) {
+            return (upload, download)
+        }
+        let stats = (try? JSONSerialization.jsonObject(with: bytes) as? [String: Any]) ?? [:]
+        guard let upload = stats["uploadTotal"] as? NSNumber, let download = stats["downloadTotal"] as? NSNumber else {
+            throw RelayError("核心未提供流量统计")
+        }
+        return (upload.int64Value, download.int64Value)
+    }
+    /// 直接从 UTF-8 字节扫描顶层整数字段值，避免为后台网速轮询分配连接字典树。
+    static func extractTopLevelInt64(named key: String, in data: Data) -> Int64? {
+        let needle = Array(("\"" + key + "\"").utf8)
+        return data.withUnsafeBytes { raw -> Int64? in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            guard count >= needle.count + 2 else { return nil }
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var i = 0
+            while i < count {
+                let b = bytes[i]
+                if inString {
+                    if escaped {
+                        escaped = false
+                        i += 1
+                        continue
+                    }
+                    if b == 0x5C {
+                        escaped = true
+                        i += 1
+                        continue
+                    }
+                    if b == 0x22 { inString = false }
+                    i += 1
+                    continue
+                }
+                if b == 0x7B || b == 0x5B {
+                    depth += 1
+                    i += 1
+                    continue
+                }
+                if b == 0x7D || b == 0x5D {
+                    depth -= 1
+                    i += 1
+                    continue
+                }
+                if b == 0x22 {
+                    if depth == 1, i + needle.count <= count {
+                        var matched = true
+                        for j in 0..<needle.count where bytes[i + j] != needle[j] {
+                            matched = false
+                            break
+                        }
+                        if matched {
+                            var cursor = i + needle.count
+                            while cursor < count, bytes[cursor] == 0x20 || bytes[cursor] == 0x09 || bytes[cursor] == 0x0A || bytes[cursor] == 0x0D {
+                                cursor += 1
+                            }
+                            if cursor < count, bytes[cursor] == 0x3A {
+                                cursor += 1
+                                while cursor < count, bytes[cursor] == 0x20 || bytes[cursor] == 0x09 || bytes[cursor] == 0x0A || bytes[cursor] == 0x0D {
+                                    cursor += 1
+                                }
+                                var negative = false
+                                if cursor < count, bytes[cursor] == 0x2D {
+                                    negative = true
+                                    cursor += 1
+                                }
+                                var digits = 0
+                                var value: Int64 = 0
+                                while cursor < count, bytes[cursor] >= 0x30 && bytes[cursor] <= 0x39 {
+                                    let digit = Int64(bytes[cursor] - 0x30)
+                                    let (mul, o1) = value.multipliedReportingOverflow(by: 10)
+                                    let (sum, o2) = mul.addingReportingOverflow(digit)
+                                    if o1 || o2 { return nil }
+                                    value = sum
+                                    digits += 1
+                                    cursor += 1
+                                }
+                                if digits > 0 { return negative ? -value : value }
+                            }
+                        }
+                    }
+                    inString = true
+                    i += 1
+                    continue
+                }
+                i += 1
+            }
+            return nil
+        }
+    }
     func measure(id: String, url: String, timeout: Int) async -> RelayProbeOutcome {
         do {
             let value = try await request("/proxies/n-" + id + "/delay", query: [

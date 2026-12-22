@@ -52,7 +52,22 @@ struct CaptureLanguage: RawRepresentable, Identifiable, Hashable, CaseIterable {
 
     static func detect(_ text: String) -> Self {
         guard let code = NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue else { return .automatic }
-        if code == "zh" { return .chinese }
-        return Self(rawValue: code) ?? Self(rawValue: String(code.prefix(while: { $0 != "-" }))) ?? .automatic
+        let detected: Self
+        if code == "zh" { detected = .chinese }
+        else { detected = Self(rawValue: code) ?? Self(rawValue: String(code.prefix(while: { $0 != "-" }))) ?? .automatic }
+        // 中英混排且英文占比显著时，若用户默认目标为中文，优先判为英文避免反向翻译或跳过。
+        if detected == .chinese || detected.rawValue == "zh-Hant" {
+            let preferred = UserDefaults.standard.string(forKey: "capture.translation.target") ?? CaptureLanguage.chinese.rawValue
+            if preferred == CaptureLanguage.chinese.rawValue || preferred == "zh-Hant" {
+                let nonWhitespaceCount = text.filter { !$0.isWhitespace && !$0.isNewline }.count
+                let latinCount = text.unicodeScalars.filter { (0x41...0x5A).contains($0.value) || (0x61...0x7A).contains($0.value) }.count
+                let englishWords = (try? NSRegularExpression(pattern: #"[A-Za-z]{2,}"#))?
+                    .numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text)) ?? 0
+                if nonWhitespaceCount > 0, englishWords >= 3, Double(latinCount) / Double(nonWhitespaceCount) >= 0.25 {
+                    return .english
+                }
+            }
+        }
+        return detected
     }
 }

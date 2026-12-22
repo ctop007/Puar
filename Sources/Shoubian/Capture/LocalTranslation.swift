@@ -37,7 +37,7 @@ final class TranslationModel: ObservableObject {
     private let translationTimeout: Duration
 
     // 系统首次准备多语言识别模型可能超过 30 秒，用户仍可随时关闭选区。
-    init(recognitionTimeout: Duration = .seconds(60), translationTimeout: Duration = .seconds(120),
+    init(recognitionTimeout: Duration = .seconds(75), translationTimeout: Duration = .seconds(120),
          configuration: @escaping @MainActor () -> AIConfiguration = { AIServiceStore.shared.configuration },
          makeService: @escaping (AIProvider) throws -> AIServiceClient = { try AIServiceClient(provider: $0) },
          client: DeepSeekClient.Factory? = nil) {
@@ -133,7 +133,10 @@ final class TranslationModel: ObservableObject {
         start(.working, timeout: translationTimeout * attempts, timeoutMessage: "翻译服务响应超时，请重试。", finishPartial: completion) { [self] in
             if let client {
                 let service = try await client()
-                let blocks = try await service.translate(input, source: source, target: target)
+                let blocks = try await service.translate(input, source: source, target: target) { [weak self] partial in
+                    guard let self, self.phase == .working else { return }
+                    self.output = partial
+                }
                 try Task.checkCancellation()
                 showResult(blocks)
             } else {
@@ -163,7 +166,10 @@ final class TranslationModel: ObservableObject {
                     phase = .ready
                 } else {
                     let winner = try await AIServiceRouter.firstAvailable(in: queue) { provider in
-                        try await Self.translate(input, with: provider, source: source, target: target, makeService: makeService)
+                        try await Self.translate(input, with: provider, source: source, target: target, makeService: makeService) { [weak self] partial in
+                            guard let self, self.phase == .working else { return }
+                            self.output = partial
+                        }
                     }
                     try Task.checkCancellation()
                     results = [ServiceResult(id: winner.provider.id, name: winner.provider.name, blocks: winner.value)]
@@ -176,9 +182,10 @@ final class TranslationModel: ObservableObject {
 
     nonisolated private static func translate(_ input: [OCRBlock], with provider: AIProvider,
                                               source: CaptureLanguage, target: CaptureLanguage,
-                                              makeService: (AIProvider) throws -> AIServiceClient) async throws -> [OCRBlock] {
+                                              makeService: (AIProvider) throws -> AIServiceClient,
+                                              onPartial: (@MainActor ([OCRBlock]) -> Void)? = nil) async throws -> [OCRBlock] {
         let client = try makeService(provider)
-        return try await DeepSeekClient(service: client).translate(input, source: source, target: target)
+        return try await DeepSeekClient(service: client).translate(input, source: source, target: target, onPartial: onPartial)
     }
 
 }

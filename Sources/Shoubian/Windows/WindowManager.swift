@@ -89,6 +89,7 @@ final class WindowManager: ObservableObject {
     private var monitor: WindowMouseMonitor?
     private var pendingDrop: Task<Void, Never>?
     private var preview: SnapPreviewPanel?
+    private var previewReleaseTask: Task<Void, Never>?
     private var previewTarget: (tile: CGRect, command: WindowCommand)?
     private struct Drag {
         let number: CGWindowID
@@ -278,6 +279,8 @@ final class WindowManager: ObservableObject {
     }
 
     private func showPreview(_ tile: CGRect, command: WindowCommand) {
+        previewReleaseTask?.cancel()
+        previewReleaseTask = nil
         guard previewTarget?.tile != tile || previewTarget?.command != command else { return }
         previewTarget = (tile, command)
         // 将材质创建和绘制移出鼠标监听回调。若先松手或换边，排队的旧预览会自行失效。
@@ -293,6 +296,16 @@ final class WindowManager: ObservableObject {
     private func hidePreview() {
         previewTarget = nil
         if preview?.isVisible == true { preview?.orderOut(nil) }
+        guard preview != nil, previewReleaseTask == nil else { return }
+        previewReleaseTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard let self, self.drag == nil, self.previewTarget == nil, self.preview?.isVisible != true else { return }
+            self.previewReleaseTask = nil
+            self.preview?.contentView = nil
+            self.preview?.close()
+            self.preview = nil
+            MemoryRelief.releaseUnusedHeap()
+        }
     }
 }
 

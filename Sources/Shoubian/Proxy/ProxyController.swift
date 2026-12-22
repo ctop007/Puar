@@ -49,6 +49,10 @@ private final class RelayConnection {
         return try await mutate(operation)
     }
 
+    func requestTrafficTotals(deadline: TimeInterval = 6) async throws -> (upload: Int64, download: Int64) {
+        try await withCore { try await $0.requestTrafficTotals(deadline: deadline) }
+    }
+
     func setSelection(_ group: String, name: String, deadline: TimeInterval = 8, retries: Int = 1) async throws {
         try await mutate { core in
             var attempt = 0
@@ -267,6 +271,7 @@ final class ProxyController: ObservableObject {
     private var activityToken: NSObjectProtocol?
     private var loop: Task<Void,Never>?
     private var window: NSWindow?
+    private var windowCloseObserver: NSObjectProtocol?
     private var wake: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
     private var screenSleepObserver: NSObjectProtocol?
@@ -515,6 +520,16 @@ final class ProxyController: ObservableObject {
             let w = NSWindow(contentRect: NSRect(x: 0,y: 0,width: 775,height: 500), styleMask: [.titled,.closable,.miniaturizable,.resizable], backing: .buffered, defer: false)
             w.title = "网络代理"; w.isReleasedWhenClosed = false; w.minSize = NSSize(width: 600,height: 380)
             w.contentView = NSHostingView(rootView: RelayView(model: self)); w.center(); w.setFrameAutosaveName("Proxy"); window = w
+            windowCloseObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self, weak w] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let w, self.window === w else { return }
+                    if let observer = self.windowCloseObserver { NotificationCenter.default.removeObserver(observer) }
+                    self.windowCloseObserver = nil
+                    w.contentView = nil
+                    self.window = nil
+                    MemoryRelief.releaseUnusedHeap()
+                }
+            }
         }
         NSApp.activate(ignoringOtherApps: true); window?.makeKeyAndOrderFront(nil)
     }
@@ -1213,6 +1228,9 @@ final class ProxyController: ObservableObject {
     func setConnectionDetailVisible(_ visible: Bool) {
         managedSampling = true
         connectionDetailObservers = max(0, connectionDetailObservers + (visible ? 1 : -1))
+        if managedSampling && connectionDetailObservers == 0 && !connections.isEmpty {
+            connections = []
+        }
     }
 
     func setTelemetryPanelVisible(_ visible: Bool) {
@@ -1247,19 +1265,14 @@ final class ProxyController: ObservableObject {
                 let paused = systemSleeping || (managedSampling && screenSleeping)
                 if !paused {
                     do {
-                        let stats = try await api.request("/connections", deadline: 6)
-                        guard !Task.isCancelled, version == ticket else { return }
-                        guard let upload = stats["uploadTotal"] as? NSNumber, let download = stats["downloadTotal"] as? NSNumber else {
-                            throw RelayError("核心未提供流量统计")
-                        }
-                        if trafficFailureStreak > 0 {
-                            AppLog.info("Proxy", "核心流量接口已恢复", metadata: ["previousFailures": String(trafficFailureStreak)])
-                            trafficFailureStreak = 0
-                        }
-                        consecutiveControlFailures = 0
-                        traffic.record(upload: upload.int64Value, download: download.int64Value,
-                                       time: ProcessInfo.processInfo.systemUptime)
+                        let totals: (upload: Int64, download: Int64)
                         if shouldParseConnections {
+                            let stats = try await api.request("/connections", deadline: 6)
+                            guard !Task.isCancelled, version == ticket else { return }
+                            guard let upload = stats["uploadTotal"] as? NSNumber, let download = stats["downloadTotal"] as? NSNumber else {
+                                throw RelayError("核心未提供流量统计")
+                            }
+                            totals = (upload.int64Value, download.int64Value)
                             let open = (stats["connections"] as? [[String: Any]] ?? []).compactMap(RelayRequestRecord.init)
                             let ids = Set(open.map(\.id))
                             let closed = connections.filter { !ids.contains($0.id) }.map { old in
@@ -1267,7 +1280,17 @@ final class ProxyController: ObservableObject {
                             }
                             let next = Array((open.sorted { $0.started > $1.started } + closed).prefix(150))
                             if next != connections { connections = next }
+                        } else {
+                            totals = try await api.requestTrafficTotals(deadline: 6)
+                            guard !Task.isCancelled, version == ticket else { return }
                         }
+                        if trafficFailureStreak > 0 {
+                            AppLog.info("Proxy", "核心流量接口已恢复", metadata: ["previousFailures": String(trafficFailureStreak)])
+                            trafficFailureStreak = 0
+                        }
+                        consecutiveControlFailures = 0
+                        traffic.record(upload: totals.upload, download: totals.download,
+                                       time: ProcessInfo.processInfo.systemUptime)
                     } catch {
                         guard !Task.isCancelled, version == ticket else { return }
                         trafficFailureStreak += 1
@@ -1903,9 +1926,14 @@ final class ProxyController: ObservableObject {
         }
     }
     func closeWindow() {
+        if let observer = windowCloseObserver { NotificationCenter.default.removeObserver(observer); windowCloseObserver = nil }
         window?.orderOut(nil)
+        window?.contentView = nil
+        window?.close()
+        window = nil
         scheduled?.cancel(); scheduled = nil
         cancelSubscription()
+        MemoryRelief.releaseUnusedHeap()
     }
     func shutdown() {
         cancelManualProbe()

@@ -185,6 +185,12 @@ enum AIServiceRouter {
     }
 }
 
+struct AICompletionOptions: Sendable {
+    var timeout: TimeInterval = 35
+    var temperature: Double? = nil
+    var disableThinkingIfSupported: Bool = false
+}
+
 struct AIServiceClient {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
     let endpoint: AIEndpoint
@@ -217,7 +223,28 @@ struct AIServiceClient {
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }()
 
+    /// 移除部分推理模型混入正文输出的思考过程标签，避免干扰 JSON 解析与展示。
+    static func strippingThinkingTags(from text: String) -> String {
+        guard text.contains("<think>") && text.contains("</think>") else { return text }
+        guard let regex = try? NSRegularExpression(pattern: #"<think>[\s\S]*?</think>"#, options: [.caseInsensitive]) else {
+            return text
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        let stripped = regex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? text : stripped
+    }
+
+    private func supportsTemperature(for model: String) -> Bool {
+        let lower = model.lowercased()
+        return !["reasoner", "o1", "o3", "o4", "gpt-5"].contains { lower.contains($0) }
+    }
+
     func complete(system: String, input: String, timeout: TimeInterval = 35) async throws -> String {
+        try await complete(system: system, input: input, options: AICompletionOptions(timeout: timeout))
+    }
+
+    func complete(system: String, input: String, options: AICompletionOptions) async throws -> String {
         let base = endpoint.base
         let url: URL
         if format == .gemini {
@@ -230,22 +257,48 @@ struct AIServiceClient {
         } else {
             url = base.path.hasSuffix("/" + format.resource) ? base : base.appendingPathComponent(format.resource)
         }
-        var request = URLRequest(url: url, timeoutInterval: timeout)
+        var request = URLRequest(url: url, timeoutInterval: options.timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any]
+        let lowerModel = endpoint.model.lowercased()
+        let lowerHost = endpoint.base.host?.lowercased() ?? ""
         switch format {
         case .chat:
             body = ["model": endpoint.model, "messages": [["role": "system", "content": system], ["role": "user", "content": input]]]
+            if let temperature = options.temperature, supportsTemperature(for: endpoint.model) {
+                body["temperature"] = temperature
+            }
+            if options.disableThinkingIfSupported,
+               lowerHost.contains("bigmodel.cn"),
+               lowerModel.hasPrefix("glm-4.5") || lowerModel.hasPrefix("glm-4.6") {
+                body["thinking"] = ["type": "disabled"]
+            }
         case .responses:
             body = ["model": endpoint.model, "instructions": system, "input": input, "store": false]
+            if let temperature = options.temperature, supportsTemperature(for: endpoint.model) {
+                body["temperature"] = temperature
+            }
         case .anthropic:
             body = ["model": endpoint.model, "system": system, "messages": [["role": "user", "content": input]], "max_tokens": 4096]
+            if let temperature = options.temperature {
+                body["temperature"] = temperature
+            }
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         case .gemini:
             body = ["contents": [["role": "user", "parts": [["text": input]]]]]
             if !system.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 body["system_instruction"] = ["parts": [["text": system]]]
+            }
+            var generationConfig = [String: Any]()
+            if let temperature = options.temperature {
+                generationConfig["temperature"] = temperature
+            }
+            if options.disableThinkingIfSupported && lowerModel.contains("gemini-2.5-flash") {
+                generationConfig["thinkingConfig"] = ["thinkingBudget": 0]
+            }
+            if !generationConfig.isEmpty {
+                body["generationConfig"] = generationConfig
             }
         }
         if !key.isEmpty {
@@ -303,9 +356,11 @@ struct AIServiceClient {
                 .filter { $0["thought"] as? Bool != true }
                 .compactMap { $0["text"] as? String }.joined()
         }
-        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+        guard let rawText = text?.trimmingCharacters(in: .whitespacesAndNewlines), !rawText.isEmpty else {
             throw AIServiceError.invalidResponse
         }
-        return text
+        let cleaned = Self.strippingThinkingTags(from: rawText)
+        guard !cleaned.isEmpty else { throw AIServiceError.invalidResponse }
+        return cleaned
     }
 }

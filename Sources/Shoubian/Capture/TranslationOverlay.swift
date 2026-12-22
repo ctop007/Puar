@@ -134,7 +134,7 @@ struct TranslationOverlay: View {
     @State private var slowRecognition = false
 
     private var statusMessage: String {
-        if model.phase == .recognizing && slowRecognition { return "仍在识别，按 Esc 取消" }
+        if model.phase == .recognizing && slowRecognition { return "首次加载系统识别模型较慢，请稍候（按 Esc 取消）" }
         if model.phase == .working && desktop.isPreviewingRecognizedText {
             let count = desktop.recognizedCharacterCount
             return count > 0 ? "已识别 \(count) 字，正在翻译…" : "已识别文字，正在翻译…"

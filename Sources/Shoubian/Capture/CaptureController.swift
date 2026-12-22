@@ -129,6 +129,8 @@ final class CaptureController: NSObject {
         workspace.addObserver(self,selector:#selector(otherAppActivated(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
     }
     @objc private func otherAppActivated(_ note: Notification) {
+        // 截屏翻译浮层为非激活悬浮面板，用户切回原阅读窗口等待识别或译文时应保持浮层在线。
+        if transientTool == .translation, desktop != nil { return }
         // 在系统保存面板内编辑文件名时，独立的系统服务可能成为前台进程。
         if let selector = panel?.contentView as? RegionSelector, selector.canvas != nil || selector.saving { return }
         if panel?.attachedSheet != nil { return }
@@ -193,12 +195,28 @@ final class CaptureController: NSObject {
             translationToolbar = nil
         }
         for selector in displaySelectors where selector !== panel {
+            (selector.contentView as? RegionSelector)?.releaseCaptureCallbacks()
             selector.orderOut(nil); selector.contentView = nil; selector.close()
         }
         displaySelectors.removeAll()
+        if let current = panel?.contentView as? RegionSelector {
+            current.releaseCaptureCallbacks()
+        } else if let root = panel?.contentView {
+            Self.clearScrollDocuments(in: root)
+        }
         panel?.onContentClick = nil
         panel?.orderOut(nil); panel?.contentView = nil; panel?.escape = nil; panel?.close(); panel = nil
         let callback = pickerCompletion; pickerCompletion = nil; callback?(nil,nil)
+        MemoryRelief.releaseUnusedHeap()
+    }
+    private static func clearScrollDocuments(in view: NSView) {
+        for subview in view.subviews {
+            if let scroll = subview as? NSScrollView {
+                scroll.documentView = nil
+            } else {
+                clearScrollDocuments(in: subview)
+            }
+        }
     }
     private func permission() -> Bool {
         guard !CGPreflightScreenCaptureAccess() else { dismissedPermission = false; return true }
@@ -228,6 +246,7 @@ final class CaptureController: NSObject {
             onCancel?()
             return
         }
+        if tool == .translation || tool == .ocr { CaptureOCR.prewarmIfNeeded() }
         transientTool = tool
         let session = epoch, frame = screen.frame
         // 菜单可能运行在嵌套事件循环中，主队列要等菜单关闭才继续。

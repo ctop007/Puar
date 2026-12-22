@@ -184,7 +184,7 @@ private struct ClipShelfCard: View {
             .padding(.horizontal, 12).padding(.vertical, 7)
         case .image:
             if let thumbnail = item.thumbnail {
-                ClipShelfPicture(thumbnail: thumbnail).equatable()
+                ClipShelfPicture(id: item.id, thumbnail: thumbnail).equatable()
                     .padding(.horizontal, 9).padding(.vertical, 6)
                     .allowsHitTesting(false)
                     .accessibilityLabel(item.title)
@@ -253,6 +253,7 @@ private struct ClipShelfCard: View {
 }
 
 private struct ClipShelfPicture: NSViewRepresentable, Equatable {
+    let id: UUID
     let thumbnail: Data
 
     func makeNSView(context: Context) -> ClipMattedImageView {
@@ -265,7 +266,7 @@ private struct ClipShelfPicture: NSViewRepresentable, Equatable {
     }
 
     func updateNSView(_ view: ClipMattedImageView, context: Context) {
-        view.image = NSImage(data: thumbnail)
+        view.image = ClipThumbnailCache.image(for: id, data: thumbnail)
     }
 }
 

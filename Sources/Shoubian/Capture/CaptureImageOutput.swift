@@ -3,13 +3,15 @@ import UniformTypeIdentifiers
 
 enum CapturePNG {
     static func encode(_ image: CGImage) throws -> Data {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
-            throw CocoaError(.fileWriteUnknown)
+        try autoreleasepool {
+            let data = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+            return data as Data
         }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
-        return data as Data
     }
 
     static func datedStem(at date: Date = Date(), timeZone: TimeZone = .current) -> String {
@@ -96,15 +98,17 @@ enum ImagePasteboard {
 
     @MainActor
     static func write(_ image: CGImage, png: Data? = nil, to board: NSPasteboard) -> Bool {
-        guard let encoded = png ?? (try? CapturePNG.encode(image)) else { return false }
-        let item = NSPasteboardItem()
-        guard item.setData(encoded, forType: .png) else { return false }
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        if let tiff = bitmap.tiffRepresentation(using: .lzw, factor: 1) {
-            item.setData(tiff, forType: .tiff)
+        autoreleasepool {
+            guard let encoded = png ?? (try? CapturePNG.encode(image)) else { return false }
+            let item = NSPasteboardItem()
+            guard item.setData(encoded, forType: .png) else { return false }
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            if let tiff = bitmap.tiffRepresentation(using: .lzw, factor: 1) {
+                item.setData(tiff, forType: .tiff)
+            }
+            item.setString("com.tiwei.puar", forType: sourceType)
+            board.clearContents()
+            return board.writeObjects([item])
         }
-        item.setString("com.tiwei.puar", forType: sourceType)
-        board.clearContents()
-        return board.writeObjects([item])
     }
 }

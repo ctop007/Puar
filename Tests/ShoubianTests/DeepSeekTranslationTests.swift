@@ -268,6 +268,87 @@ final class DeepSeekTranslationTests: XCTestCase {
         XCTAssertFalse(block.text.lowercased().contains("good morning"))
     }
 
+    func testThinkingTagsFenceAndMultiBatchConcurrencyAndRetry() async throws {
+        let endpoint = try TranslationEndpoint(baseURL: "https://example.test/v1", model: "gemini-2.5-flash")
+        let lock = NSLock()
+        var attemptsByBatch = [String: Int]()
+        let client = DeepSeekClient(endpoint: endpoint, key: "fixture") { request in
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            let input = try XCTUnwrap((payload["messages"] as? [[String: String]])?.last?["content"])
+            let attempt: Int = lock.withLock {
+                let next = (attemptsByBatch[input] ?? 0) + 1
+                attemptsByBatch[input] = next
+                return next
+            }
+            let inputObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any])
+            let inputSegments = try XCTUnwrap(inputObj["segments"] as? [[String: Any]])
+            // 验证每批均为 0 基局部编号。
+            let inputIDs = inputSegments.compactMap { $0["id"] as? Int }
+            XCTAssertEqual(inputIDs, Array(0..<inputSegments.count))
+            // 第一批首次模拟 503 瞬时故障，验证自动重试机制。
+            if inputIDs.count == 8 && input.contains("Line 0") && attempt == 1 {
+                return (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!)
+            }
+            let translatedSegments: [[String: Any]] = inputSegments.enumerated().map { idx, seg in
+                let raw = (seg["text"] as? String) ?? ""
+                return ["id": "\(idx)", "translation": "译_" + raw]
+            }
+            let jsonData = try JSONSerialization.data(withJSONObject: ["segments": translatedSegments])
+            let content = "<think>内部思考内容</think>\n以下是翻译结果：\n```json\n" + String(decoding: jsonData, as: UTF8.self) + "\n```"
+            let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
+            return (body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        // 包含 10 段可译文本与 1 段纯符号/数字块（应免译直通）。
+        var blocks = (0..<10).map { OCRBlock(text: "Line \($0)", rect: CGRect(x: 0, y: CGFloat($0) * 0.05, width: 0.5, height: 0.04)) }
+        blocks.insert(OCRBlock(text: "2026-12-22 10:24", rect: .zero), at: 4)
+        var partialUpdates = 0
+        let result = try await client.translate(blocks, source: .english, target: .chinese) { _ in
+            partialUpdates += 1
+        }
+        XCTAssertEqual(result.count, 11)
+        XCTAssertEqual(result[4].text, "2026-12-22 10:24")
+        XCTAssertEqual(result[0].text, "译_Line 0")
+        XCTAssertEqual(result[10].text, "译_Line 9")
+        XCTAssertGreaterThanOrEqual(partialUpdates, 1)
+    }
+
+    @MainActor
+    func testTranslationOverlaySurvivesOtherAppActivation() async throws {
+        _ = NSApplication.shared
+        let image = try XCTUnwrap(SyntheticPaper.blankImage())
+        let controller = CaptureController(translationClient: {
+            try await Task.sleep(for: .seconds(5))
+            throw TranslationError.missingKey
+        })
+        defer { controller.shutdown() }
+        let session = DesktopTranslation(image: image)
+        let panel = controller.presentTranslation(session, in: CGRect(x: 100, y: 120, width: 220, height: 100), orderFront: false)
+        // 模拟用户点击其他应用（如浏览器/PDF）激活通知，截屏翻译浮层应保持在线。
+        if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
+            NSWorkspace.shared.notificationCenter.post(
+                name: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                userInfo: [NSWorkspace.applicationUserInfoKey: finder]
+            )
+        }
+        await Task.yield()
+        XCTAssertNotNil(panel.contentView)
+    }
+
+    func testMixedChineseEnglishDetectionFollowsTargetPreference() {
+        let key = "capture.translation.target", defaults = UserDefaults.standard
+        let old = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defaults.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+        defaults.setVolatileDomain(old.merging([key: "zh-Hans"]) { _, new in new }, forName: UserDefaults.argumentDomain)
+        defer {
+            defaults.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+            defaults.setVolatileDomain(old, forName: UserDefaults.argumentDomain)
+        }
+        let mixed = "设置 Connection timed out while connecting to server please retry"
+        XCTAssertEqual(CaptureLanguage.detect(mixed), .english)
+        XCTAssertEqual(CaptureLanguage.detect("这是一段纯粹的中文说明文字。"), .chinese)
+    }
+
     @MainActor private func waitForResult(_ model: TranslationModel) async throws {
         let clock = ContinuousClock(), end = clock.now + .seconds(125)
         while model.phase == .working && clock.now < end { try await Task.sleep(for: .milliseconds(50)) }

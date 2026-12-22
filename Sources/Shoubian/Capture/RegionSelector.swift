@@ -820,6 +820,27 @@ final class RegionSelector: NSView {
         NSSound.beep()
     }
 
+    /// 释放选区持有的回调闭包、放大镜与标注画布，避免关闭选区后继续持有大图缓冲。
+    func releaseCaptureCallbacks() {
+        cancelRecognition()
+        canvas?.cancelRedaction()
+        canvas?.removeFromSuperview()
+        canvas = nil
+        loupe?.hide()
+        loupe?.removeFromSuperview()
+        loupe = nil
+        onSelect = nil
+        snapshotForSelection = nil
+        onCancel = nil
+        onPointerEntered = nil
+        onBeganSelecting = nil
+        onResetSelection = nil
+        onExtractedText = nil
+        onSaved = nil
+        onCopiedColor = nil
+        sharing = nil
+    }
+
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil { cancelRecognition(); canvas?.cancelRedaction() }
         super.viewWillMove(toWindow: newWindow)

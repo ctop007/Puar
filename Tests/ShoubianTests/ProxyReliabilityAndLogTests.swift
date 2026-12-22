@@ -212,6 +212,17 @@ final class ProxyReliabilityAndLogTests: XCTestCase {
         XCTAssertEqual(probe, .measured(42))
     }
 
+    func testRequestTrafficTotalsExtractsTopLevelCountersWithoutFullParse() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TransientControlFixture.self]
+        TransientControlFixture.reset()
+        let api = RelayAPI(port: 19002, token: "fixture", configuration: config)
+        defer { api.invalidateAndCancel() }
+        let totals = try await api.requestTrafficTotals(deadline: 5)
+        XCTAssertEqual(totals.upload, 123456789)
+        XCTAssertEqual(totals.download, 9876543210)
+    }
+
     func testLaunchDaemonPlistIsValidPropertyList() throws {
         let xml = RelayHelperClient.launchDaemonPlist(binaryPath: RelayHelperProtocol.binaryPath)
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(xml.utf8), format: nil) as? [String: Any])
@@ -232,7 +243,14 @@ private final class TransientControlFixture: URLProtocol {
     override func startLoading() {
         guard let url = request.url else { return }
         Self.lock.withLock { Self.count += 1 }
-        let body = url.path == "/version" ? #"{"meta":true}"# : #"{"delay":42}"#
+        let body: String
+        if url.path == "/version" {
+            body = #"{"meta":true}"#
+        } else if url.path == "/connections" {
+            body = #"{"connections":[{"id":"a","upload":999,"download":888,"metadata":{"uploadTotal":11,"downloadTotal":22,"note":"\"uploadTotal\":1"}}],"downloadTotal": 9876543210,"uploadTotal":123456789}"#
+        } else {
+            body = #"{"delay":42}"#
+        }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!,
                             cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))

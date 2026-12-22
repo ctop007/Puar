@@ -101,6 +101,7 @@ final class RecordingController: NSObject, ObservableObject {
     private var windowLoadTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
+    private var idleReleaseTask: Task<Void, Never>?
     private var backgroundExports: [UUID: Task<Void, Never>] = [:]
     private var latestSavedStart: ContinuousClock.Instant?
     private var stopTask: Task<Void, Never>?
@@ -163,6 +164,7 @@ final class RecordingController: NSObject, ObservableObject {
 
     func configureRecording(audio: Bool, selection: (NSScreen, CGRect)? = nil, onCancel: (() -> Void)? = nil) {
         guard !isBusy, panel?.attachedSheet == nil else { show(); return }
+        cancelIdleRelease()
         pickerID = nil
         cancelRegion?()
         dismissPresentation()
@@ -306,6 +308,7 @@ final class RecordingController: NSObject, ObservableObject {
 
     func show() {
         guard stage != .stopping, !isTerminating else { return }
+        cancelIdleRelease()
         if !presentingSession, !isRecording, stage != .draft, stage != .saving { configureRecording(audio: false); return }
         presentingSession = true
         controlsHidden = false
@@ -313,6 +316,7 @@ final class RecordingController: NSObject, ObservableObject {
     }
     func updatePresentation() {
         guard presentingSession, let target else { return }
+        cancelIdleRelease()
         switch stage {
         case .setup:
             if mode == .audio {
@@ -373,12 +377,40 @@ final class RecordingController: NSObject, ObservableObject {
         guide.hide()
         panel?.orderOut(nil)
     }
+    /// 取消尚未执行的延迟空闲释放任务，确保快速重启录制时可复用面板。
+    private func cancelIdleRelease() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+    }
+    /// 延迟释放空闲控制面板与缓存，避免短周期取消重开时销毁面板对象。
+    private func scheduleIdleRelease() {
+        cancelIdleRelease()
+        guard !presentingSession, !isRecording, stage != .draft, stage != .saving, panel?.attachedSheet == nil else { return }
+        idleReleaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, let self else { return }
+            self.idleReleaseTask = nil
+            self.releaseIdleResourcesIfNeeded()
+        }
+    }
+    /// 在非录制且无草稿/保存弹窗的空闲态销毁控制面板并清空设备与窗口缓存，避免长期驻留内存。
+    private func releaseIdleResourcesIfNeeded() {
+        guard !presentingSession, !isRecording, stage != .draft, stage != .saving, panel?.attachedSheet == nil else { return }
+        panel?.contentView = nil
+        panel?.escape = nil
+        panel?.close()
+        panel = nil
+        devices.removeAll()
+        windows.removeAll()
+        MemoryRelief.releaseUnusedHeap()
+    }
     private func cancelSetup() {
         pickerID = nil
         cancelRegion?()
         cancelPreview()
         cancelWindowLookup()
         dismissPresentation()
+        scheduleIdleRelease()
         let restore = onCancelSetup
         onCancelSetup = nil
         if !isTerminating { restore?() }
@@ -386,7 +418,7 @@ final class RecordingController: NSObject, ObservableObject {
     func hide() {
         if stage == .setup { cancelSetup() }
         else if stage == .countdown || stage == .starting { stop() }
-        else if stage == .saved { dismissPresentation() }
+        else if stage == .saved { dismissPresentation(); scheduleIdleRelease() }
         else { controlsHidden = true; panel?.orderOut(nil) }
     }
     private func requestScreen() -> Bool {
@@ -660,6 +692,7 @@ final class RecordingController: NSObject, ObservableObject {
             guard let draft = selectedDraft else {
                 autoSaveOnStop = false
                 stage = .setup
+                scheduleIdleRelease()
                 return
             }
             interruptionNotice = message
@@ -718,6 +751,7 @@ final class RecordingController: NSObject, ObservableObject {
 
     func openDraft(_ draft: RecordingDraft) {
         guard !isBusy, backgroundExports[draft.id] == nil, !isTerminating else { return }
+        cancelIdleRelease()
         cancelWindowLookup()
         cancelPreview()
         if selectedDraft?.id != draft.id { message = nil; interruptionNotice = nil }
@@ -851,6 +885,7 @@ final class RecordingController: NSObject, ObservableObject {
 
     func stopForTermination(_ completion: @escaping () -> Void) {
         isTerminating = true
+        cancelIdleRelease()
         cancelWindowLookup()
         onCancelSetup = nil
         pickerID = nil

@@ -1,9 +1,13 @@
 import AppKit
+import Darwin
 import FinderSync
 import FinderMenuKit
 
 @objc(PuarFinderSync)
 final class PuarFinderSync: FIFinderSync {
+    private static let lifecycleLock = NSLock()
+    private static var activeInstances = 0
+
     private struct BoundMenuAction {
         let action: FinderMenuAction
         let selection: FinderSelection
@@ -12,10 +16,13 @@ final class PuarFinderSync: FIFinderSync {
     private var actions = [Int: BoundMenuAction]()
     private var actionOrder = [Int]()
     private var nextTag = 1
-    private static let maxRetainedActions = 256
+    private static let maxRetainedActions = 48
 
     override init() {
         super.init()
+        Self.lifecycleLock.lock()
+        Self.activeInstances += 1
+        Self.lifecycleLock.unlock()
         updateVolumes()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
@@ -23,7 +30,22 @@ final class PuarFinderSync: FIFinderSync {
         }
     }
 
-    deinit { NSWorkspace.shared.notificationCenter.removeObserver(self) }
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        Self.lifecycleLock.lock()
+        Self.activeInstances -= 1
+        let remaining = Self.activeInstances
+        Self.lifecycleLock.unlock()
+        // 文件面板等临时宿主销毁扩展实例后，进程常会卡在主事件循环成为僵尸进程；延迟复核无活跃实例时主动退出。
+        if remaining == 0, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                Self.lifecycleLock.lock()
+                let stillEmpty = Self.activeInstances == 0
+                Self.lifecycleLock.unlock()
+                if stillEmpty { Darwin.exit(0) }
+            }
+        }
+    }
 
     @objc private func updateVolumes() {
         let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? []
@@ -44,18 +66,20 @@ final class PuarFinderSync: FIFinderSync {
         }
         var menu: NSMenu?
         onMain {
-            do {
-                let prefs = try FinderStore.shared().preferences()
-                menu = FinderMenu.make(for: selection, preferences: prefs) { title, action in
-                    let item = NSMenuItem(title: title, action: #selector(self.performMenuAction(_:)), keyEquivalent: "")
-                    item.target = self
-                    item.tag = self.registerAction(BoundMenuAction(action: action, selection: selection))
-                    return item
+            autoreleasepool {
+                do {
+                    let prefs = try FinderStore.shared().preferences()
+                    menu = FinderMenu.make(for: selection, preferences: prefs) { title, action in
+                        let item = NSMenuItem(title: title, action: #selector(self.performMenuAction(_:)), keyEquivalent: "")
+                        item.target = self
+                        item.tag = self.registerAction(BoundMenuAction(action: action, selection: selection))
+                        return item
+                    }
+                } catch {
+                    let fallback = NSMenu()
+                    fallback.addItem(withTitle: "右键助手设置…", action: #selector(self.showSettings), keyEquivalent: "").target = self
+                    menu = fallback
                 }
-            } catch {
-                let fallback = NSMenu()
-                fallback.addItem(withTitle: "右键助手设置…", action: #selector(self.showSettings), keyEquivalent: "").target = self
-                menu = fallback
             }
         }
         return menu

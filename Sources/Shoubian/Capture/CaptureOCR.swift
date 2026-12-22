@@ -9,6 +9,60 @@ struct OCRBlock: Equatable {
 }
 
 enum CaptureOCR {
+    private static let prewarmLock = NSLock()
+    private static var prewarmStarted = false
+
+    /// 缓存系统支持的全部识别语种，将常用语种置前并保留韩语、俄语、法德西等小语种。
+    private static let preferredRecognitionLanguages: [String] = {
+        let priority = ["zh-Hans", "en-US", "zh-Hant", "ja-JP", "ko-KR"]
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        let supported = (try? request.supportedRecognitionLanguages()) ?? priority
+        var ordered = [String]()
+        var seen = Set<String>()
+        for code in priority where supported.contains(code) {
+            if seen.insert(code).inserted { ordered.append(code) }
+        }
+        for code in supported where seen.insert(code).inserted {
+            ordered.append(code)
+        }
+        return ordered.isEmpty ? priority : ordered
+    }()
+
+    /// 在用户开始框选截图翻译/取字时后台单次预热 Vision 模型，避免首次点击后干等冷启动。
+    static func prewarmIfNeeded() {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        let shouldStart: Bool = {
+            prewarmLock.lock()
+            defer { prewarmLock.unlock() }
+            if prewarmStarted { return false }
+            prewarmStarted = true
+            return true
+        }()
+        guard shouldStart else { return }
+        Task.detached(priority: .utility) {
+            autoreleasepool {
+                guard let cg = CGContext(data: nil, width: 48, height: 24, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                cg.setFillColor(CGColor(gray: 1, alpha: 1))
+                cg.fill(CGRect(x: 0, y: 0, width: 48, height: 24))
+                let previous = NSGraphicsContext.current
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: false)
+                ("Hi 你好" as NSString).draw(at: CGPoint(x: 4, y: 4),
+                                            withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.black])
+                NSGraphicsContext.current = previous
+                guard let sample = cg.makeImage() else { return }
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.recognitionLanguages = preferredRecognitionLanguages
+                request.automaticallyDetectsLanguage = true
+                try? VNImageRequestHandler(cgImage: sample).perform([request])
+            }
+        }
+    }
+
     /// 纯色小选区不必等待系统首次准备识别模型。只比较完整的原始像素，不抽样或设置灰度阈值。
     static func isSolidBitmap(_ image: CGImage) -> Bool {
         let stride = image.bytesPerRow
@@ -31,30 +85,198 @@ enum CaptureOCR {
         paragraphs(try await lines(image))
     }
 
-    static func lines(_ image: CGImage) async throws -> [OCRBlock] {
+    private static func makeRequest(level: VNRequestTextRecognitionLevel) -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = level
         request.usesLanguageCorrection = true
-        request.recognitionLanguages = ["en-US", "zh-Hans", "zh-Hant", "ja-JP"]
+        request.recognitionLanguages = preferredRecognitionLanguages
         request.automaticallyDetectsLanguage = true
+        return request
+    }
+
+    /// 超大图按长边上限等比降采样，缩短识别耗时并降低峰值内存；归一化坐标与原图保持一致。
+    private static func downscaledImageIfNeeded(_ image: CGImage, maxEdge: CGFloat = 3200) -> CGImage {
+        let longest = CGFloat(max(image.width, image.height))
+        guard longest > maxEdge, longest > 0 else { return image }
+        let ratio = maxEdge / longest
+        let width = max(1, Int((CGFloat(image.width) * ratio).rounded()))
+        let height = max(1, Int((CGFloat(image.height) * ratio).rounded()))
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return image
+        }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? image
+    }
+
+    /// 采样四边边缘像素均值，作为自然留白底色，避免补白边缘产生对比伪影。
+    private static func averageBorderColor(_ image: CGImage) -> CGColor {
+        let width = image.width
+        let height = image.height
+        let fallback = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        guard width > 0, height > 0,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let raw = context.data else {
+            return fallback
+        }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = raw.assumingMemoryBound(to: UInt8.self)
+        var rSum = 0.0, gSum = 0.0, bSum = 0.0, count = 0.0
+        func addPixel(x: Int, y: Int) {
+            let offset = (y * width + x) * 4
+            let a = Double(pixels[offset + 3])
+            guard a > 0 else { return }
+            let scale = 255.0 / a
+            rSum += min(255.0, Double(pixels[offset]) * scale)
+            gSum += min(255.0, Double(pixels[offset + 1]) * scale)
+            bSum += min(255.0, Double(pixels[offset + 2]) * scale)
+            count += 1
+        }
+        let stepX = max(1, width / 64)
+        let stepY = max(1, height / 64)
+        for x in stride(from: 0, to: width, by: stepX) {
+            addPixel(x: x, y: 0)
+            if height > 1 { addPixel(x: x, y: height - 1) }
+        }
+        for y in stride(from: 1, to: max(1, height - 1), by: stepY) {
+            addPixel(x: 0, y: y)
+            if width > 1 { addPixel(x: width - 1, y: y) }
+        }
+        guard count > 0 else { return fallback }
+        return CGColor(srgbRed: CGFloat(rSum / count / 255.0),
+                       green: CGFloat(gSum / count / 255.0),
+                       blue: CGFloat(bSum / count / 255.0),
+                       alpha: 1)
+    }
+
+    /// 针对紧贴边缘或小字号截图做自然底色留白与高质量放大，提高 Vision 检出率并返回原图在画布中的位置。
+    static func makePaddedUpscaledImage(_ image: CGImage) -> (image: CGImage, contentRect: CGRect)? {
+        let srcW = CGFloat(image.width)
+        let srcH = CGFloat(image.height)
+        guard srcW > 0, srcH > 0 else { return nil }
+        let minSide = min(srcW, srcH)
+        let maxSide = max(srcW, srcH)
+        let area = srcW * srcH
+        var scale: CGFloat = 1
+        if minSide < 180 || area < 40_000 {
+            let targetScale: CGFloat = minSide < 48 ? 3.0 : 2.0
+            scale = min(targetScale, 2400.0 / maxSide)
+            scale = max(1.0, scale)
+        }
+        let drawW = max(1, (srcW * scale).rounded())
+        let drawH = max(1, (srcH * scale).rounded())
+        let pad: CGFloat = 20
+        let canvasW = Int((drawW + pad * 2).rounded())
+        let canvasH = Int((drawH + pad * 2).rounded())
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: canvasW, height: canvasH, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return nil
+        }
+        context.setFillColor(averageBorderColor(image))
+        context.fill(CGRect(x: 0, y: 0, width: canvasW, height: canvasH))
+        context.interpolationQuality = .high
+        let drawRect = CGRect(x: pad, y: pad, width: drawW, height: drawH)
+        context.draw(image, in: drawRect)
+        guard let result = context.makeImage() else { return nil }
+        let normalizedContent = CGRect(x: pad / CGFloat(canvasW),
+                                       y: pad / CGFloat(canvasH),
+                                       width: drawW / CGFloat(canvasW),
+                                       height: drawH / CGFloat(canvasH))
+        return (result, normalizedContent)
+    }
+
+    private static func mapBlocks(from results: [VNRecognizedTextObservation], contentRect: CGRect?) -> [OCRBlock] {
+        results.compactMap { observation in
+            guard let candidate = observation.topCandidates(1).first,
+                  !candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let b = observation.boundingBox
+            var topRect = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+            if let content = contentRect, content.width > 0, content.height > 0 {
+                // contentRect 使用左上角归一化坐标；留白画布内上下对称，直接按比例映射回原图。
+                let mappedX = (topRect.minX - content.minX) / content.width
+                let mappedY = (topRect.minY - content.minY) / content.height
+                let mappedW = topRect.width / content.width
+                let mappedH = topRect.height / content.height
+                let raw = CGRect(x: mappedX, y: mappedY, width: mappedW, height: mappedH)
+                let clamped = raw.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                guard !clamped.isNull, clamped.width > 0.001, clamped.height > 0.001 else { return nil }
+                topRect = clamped
+            }
+            return OCRBlock(text: candidate.string, rect: topRect, lineHeight: topRect.height)
+        }
+    }
+
+    static func lines(_ image: CGImage) async throws -> [OCRBlock] {
+        final class RequestHolder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var current: VNRecognizeTextRequest?
+            private var cancelled = false
+
+            func set(_ request: VNRecognizeTextRequest) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if cancelled {
+                    request.cancel()
+                    return false
+                }
+                current = request
+                return true
+            }
+
+            func cancel() {
+                lock.lock()
+                cancelled = true
+                let active = current
+                lock.unlock()
+                active?.cancel()
+            }
+        }
+        let holder = RequestHolder()
         let work = Task.detached(priority: .userInitiated) { () throws -> [OCRBlock] in
             try Task.checkCancellation()
             if isSolidBitmap(image) { return [] }
             try Task.checkCancellation()
-            try VNImageRequestHandler(cgImage: image).perform([request])
-            try Task.checkCancellation()
-            return (request.results ?? []).compactMap { observation in
-                guard let candidate = observation.topCandidates(1).first,
-                      !candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                let b = observation.boundingBox
-                return OCRBlock(text: candidate.string, rect: CGRect(x: b.minX, y: 1-b.maxY,
-                                                                      width: b.width, height: b.height), lineHeight: b.height)
+
+            func run(on target: CGImage, level: VNRequestTextRecognitionLevel, contentRect: CGRect?) throws -> [OCRBlock] {
+                let request = makeRequest(level: level)
+                guard holder.set(request) else { throw CancellationError() }
+                try VNImageRequestHandler(cgImage: target).perform([request])
+                try Task.checkCancellation()
+                return mapBlocks(from: request.results ?? [], contentRect: contentRect)
+            }
+
+            let minSide = min(image.width, image.height)
+            let area = image.width * image.height
+            let scaled = downscaledImageIfNeeded(image)
+
+            do {
+                if minSide < 72, let padded = makePaddedUpscaledImage(scaled) {
+                    let blocks = try run(on: padded.image, level: .accurate, contentRect: padded.contentRect)
+                    if !blocks.isEmpty { return blocks }
+                    return try run(on: scaled, level: .accurate, contentRect: nil)
+                }
+                let blocks = try run(on: scaled, level: .accurate, contentRect: nil)
+                if !blocks.isEmpty { return blocks }
+                if (minSide < 360 || area < 240_000), let padded = makePaddedUpscaledImage(scaled) {
+                    return try run(on: padded.image, level: .accurate, contentRect: padded.contentRect)
+                }
+                return []
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                return try run(on: scaled, level: .fast, contentRect: nil)
             }
         }
         return try await withTaskCancellationHandler {
             try await work.value
         } onCancel: {
-            request.cancel()
+            holder.cancel()
             work.cancel()
         }
     }

@@ -306,7 +306,7 @@ private struct WorkspaceClipRow: View {
                 ZStack {
                     if item.isImage { ClipboardTransparencyGrid(side: 4) }
                     else { shape.fill(Color(nsColor: kind.tint)) }
-                    if let data = item.thumbnail, let image = NSImage(data: data) {
+                    if let data = item.thumbnail, let image = ClipThumbnailCache.image(for: item.id, data: data) {
                         Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(2)
                     } else {
                         Image(systemName: kind.symbol).font(.system(size: 15, weight: .medium))
