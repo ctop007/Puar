@@ -251,4 +251,198 @@ final class SelectionTranslationTests: XCTestCase {
         XCTAssertEqual(editor.model.translatedText, "Clipy 管理器")
         XCTAssertEqual(translatedInputs.count, 2)
     }
+
+    func testSelectionGestureTrackerDistinguishesClickDragDoubleClickAndShiftClick() {
+        let windowFrame = CGRect(x: 10, y: 20, width: 800, height: 600)
+        var tracker = SelectionGestureTracker()
+        tracker.mouseDown(at: CGPoint(x: 100, y: 100), windowFrame: windowFrame)
+        tracker.mouseDragged(at: CGPoint(x: 102, y: 102))
+        XCTAssertNil(tracker.mouseUp(at: CGPoint(x: 102, y: 102), clickCount: 1, modifiers: []))
+
+        tracker.mouseDown(at: CGPoint(x: 100, y: 100), windowFrame: windowFrame)
+        tracker.mouseDragged(at: CGPoint(x: 108, y: 100))
+        let dragged = tracker.mouseUp(at: CGPoint(x: 108, y: 100), clickCount: 1, modifiers: [])
+        XCTAssertEqual(dragged?.downPoint, CGPoint(x: 100, y: 100))
+        XCTAssertEqual(dragged?.upPoint, CGPoint(x: 108, y: 100))
+        XCTAssertEqual(dragged?.initialWindowFrame, windowFrame)
+
+        tracker.mouseDown(at: CGPoint(x: 100, y: 100))
+        XCTAssertEqual(tracker.mouseUp(at: CGPoint(x: 100, y: 100), clickCount: 2, modifiers: [])?.clickCount, 2)
+
+        tracker.mouseDown(at: CGPoint(x: 100, y: 100))
+        XCTAssertEqual(tracker.mouseUp(at: CGPoint(x: 100, y: 100), clickCount: 3, modifiers: [])?.clickCount, 3)
+
+        tracker.mouseDown(at: CGPoint(x: 100, y: 100))
+        XCTAssertEqual(tracker.mouseUp(at: CGPoint(x: 100, y: 100), clickCount: 1, modifiers: [.shift])?.modifiers.contains(.shift), true)
+    }
+
+    func testWindowFrameChangeGuardRejectsMoveAndResize() {
+        let base = CGRect(x: 100, y: 100, width: 800, height: 600)
+        XCTAssertFalse(SelectionReader.didWindowFrameChange(from: nil, to: base))
+        XCTAssertFalse(SelectionReader.didWindowFrameChange(from: base, to: nil))
+        XCTAssertFalse(SelectionReader.didWindowFrameChange(from: base, to: CGRect(x: 100.4, y: 99.6, width: 800.2, height: 599.8)))
+        XCTAssertTrue(SelectionReader.didWindowFrameChange(from: base, to: CGRect(x: 102, y: 100, width: 800, height: 600)))
+        XCTAssertTrue(SelectionReader.didWindowFrameChange(from: base, to: CGRect(x: 100, y: 100, width: 804, height: 600)))
+        XCTAssertTrue(SelectionReader.didWindowFrameChange(from: base, to: CGRect(x: 100, y: 100, width: 800, height: 603)))
+    }
+
+    func testNonTextInteractiveControlGuardRejectsChromeAndAllowsText() {
+        for role in ["AXScrollBar", "AXSlider", "AXToolbar", "AXMenuBar", "AXButton", "AXTabGroup", "AXSplitter", "AXGrowArea"] {
+            XCTAssertTrue(SelectionReader.isNonTextInteractiveControl(role: role, subrole: nil), "应拦截控件角色：\(role)")
+        }
+        for subrole in [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole, kAXSecureTextFieldSubrole] {
+            XCTAssertTrue(SelectionReader.isNonTextInteractiveControl(role: "AXTextField", subrole: subrole), "应拦截子角色：\(subrole)")
+        }
+        for role in ["AXWebArea", "AXStaticText", "AXTextArea", "AXGroup", "AXWindow"] {
+            XCTAssertFalse(SelectionReader.isNonTextInteractiveControl(role: role, subrole: nil), "不应拦截文本容器：\(role)")
+        }
+    }
+
+    func testCopySelectionRejectsEmptyLineMarkersAndFileURLWhileRestoringClipboard() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("原有内容", forType: .string)
+
+        // 模拟 Sublime Text 空选区整行复制。
+        do {
+            _ = try await SelectionReader.copySelection(on: board, source: "com.sublimetext.4", isCurrent: { true }, sendCopy: {
+                board.clearContents()
+                board.setString("一整行代码", forType: .string)
+                board.setString("", forType: .init("com.sublimetext.fullLine"))
+            }, started: {}, finished: { _ in })
+            XCTFail("应拒绝 Sublime 空选区整行复制")
+        } catch { XCTAssertEqual(error as? SelectionIssue, .noText) }
+        XCTAssertEqual(board.string(forType: .string), "原有内容")
+
+        // 模拟 VS Code / Electron 空选区整行复制。
+        do {
+            _ = try await SelectionReader.copySelection(on: board, source: "com.microsoft.VSCode", isCurrent: { true }, sendCopy: {
+                board.clearContents()
+                board.setString("一整行代码", forType: .string)
+                board.setString(#"{"isFromEmptySelection":true}"#, forType: .init("vscode-editor-data"))
+            }, started: {}, finished: { _ in })
+            XCTFail("应拒绝 VS Code 空选区整行复制")
+        } catch { XCTAssertEqual(error as? SelectionIssue, .noText) }
+        XCTAssertEqual(board.string(forType: .string), "原有内容")
+
+        // 模拟复制文件 URL。
+        do {
+            _ = try await SelectionReader.copySelection(on: board, source: "com.tencent.xinWeChat", isCurrent: { true }, sendCopy: {
+                board.clearContents()
+                board.setString("/tmp/demo.png", forType: .string)
+                board.setString("file:///tmp/demo.png", forType: .fileURL)
+            }, started: {}, finished: { _ in })
+            XCTFail("应拒绝文件拖拽或复制结果")
+        } catch { XCTAssertEqual(error as? SelectionIssue, .noText) }
+        XCTAssertEqual(board.string(forType: .string), "原有内容")
+    }
+
+    func testCopySelectionRestoresClipboardWhenTaskIsCancelled() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("取消前内容", forType: .string)
+        let wrote = expectation(description: "等待循环期间已写入临时选区")
+        let task = Task { @MainActor in
+            try await SelectionReader.copySelection(on: board, source: "example.app", timeout: .milliseconds(300), isCurrent: { true }, sendCopy: {
+                DispatchQueue.main.async {
+                    board.clearContents()
+                    board.setString("临时选中文字", forType: .string)
+                    wrote.fulfill()
+                }
+            }, started: {}, finished: { _ in })
+        }
+        await fulfillment(of: [wrote], timeout: 1)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("任务取消时不应返回选区文本")
+        } catch {
+            XCTAssertEqual(error as? SelectionIssue, .noText)
+        }
+        XCTAssertEqual(board.string(forType: .string), "取消前内容")
+    }
+
+    func testClipScreenQuartzPointRoundTripsMainAndSecondaryDisplays() {
+        let main = ClipScreen(
+            frame: CGRect(x: 0, y: 0, width: 1512, height: 982),
+            visible: CGRect(x: 0, y: 0, width: 1512, height: 944),
+            quartz: CGRect(x: 0, y: 0, width: 1512, height: 982)
+        )
+        let secondary = ClipScreen(
+            frame: CGRect(x: -1920, y: -98, width: 1920, height: 1080),
+            visible: CGRect(x: -1920, y: -98, width: 1920, height: 1080),
+            quartz: CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        )
+        let mainAppKit = CGPoint(x: 420, y: 310)
+        let mainQuartz = main.quartzPoint(mainAppKit)
+        XCTAssertEqual(mainQuartz.x, 420, accuracy: 0.01)
+        XCTAssertEqual(mainQuartz.y, 672, accuracy: 0.01)
+        let roundTripMain = main.appKitRect(CGRect(origin: mainQuartz, size: .zero)).origin
+        XCTAssertEqual(roundTripMain.x, mainAppKit.x, accuracy: 0.01)
+        XCTAssertEqual(roundTripMain.y, mainAppKit.y, accuracy: 0.01)
+
+        let secAppKit = CGPoint(x: -600, y: 500)
+        let secQuartz = ClipScreen.quartzPoint(for: secAppKit, screens: [main, secondary])
+        XCTAssertNotNil(secQuartz)
+        XCTAssertEqual(secQuartz!.x, -600, accuracy: 0.01)
+        XCTAssertEqual(secQuartz!.y, 482, accuracy: 0.01)
+        let roundTripSec = secondary.appKitRect(CGRect(origin: secQuartz!, size: .zero)).origin
+        XCTAssertEqual(roundTripSec.x, secAppKit.x, accuracy: 0.01)
+        XCTAssertEqual(roundTripSec.y, secAppKit.y, accuracy: 0.01)
+    }
+
+    func testSelectionActionButtonPlacementFlipsAndStaysInsideScreenBounds() {
+        let screens = [
+            CGRect(x: 0, y: 0, width: 1440, height: 900),
+            CGRect(x: -1440, y: -200, width: 1440, height: 900)
+        ]
+        for visible in screens {
+            let corners = [
+                CGPoint(x: visible.minX + 2, y: visible.minY + 2),
+                CGPoint(x: visible.maxX - 2, y: visible.minY + 2),
+                CGPoint(x: visible.minX + 2, y: visible.maxY - 2),
+                CGPoint(x: visible.maxX - 2, y: visible.maxY - 2)
+            ]
+            for pointer in corners {
+                let frame = SelectionActionButton.frame(near: pointer, visible: visible)
+                XCTAssertTrue(visible.contains(frame), "浮标越界：\(frame) 不在 \(visible)")
+                XCTAssertEqual(frame.size, SelectionActionButton.buttonSize)
+                XCTAssertFalse(frame.contains(pointer), "浮标不应覆盖光标热点：\(frame) vs \(pointer)")
+            }
+        }
+    }
+
+    func testSelectionActionButtonOpensPopupWithoutTouchingClipboardAndDismissesOnTranslate() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("原有剪贴板", forType: .string)
+        let beforeCount = board.changeCount
+
+        let controller = CaptureController(translationClient: { throw URLError(.notConnectedToInternet) }, pasteboard: board)
+        defer { controller.shutdown() }
+        let pointer = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        let passage = try SelectedPassage("Hello world")
+        let fakeScreen = ClipScreen(frame: screen.frame, visible: screen.visibleFrame, quartz: CGRect(origin: .zero, size: screen.frame.size))
+
+        controller.selectionActionButton.present(app: .current, selection: .passage(passage), pointer: pointer, screens: [fakeScreen])
+        let iconPanel = try XCTUnwrap(controller.selectionActionButton.panel)
+        XCTAssertTrue(iconPanel.isVisible)
+        XCTAssertFalse(iconPanel.isKeyWindow)
+
+        controller.selectionActionButton.trigger()
+        XCTAssertNil(controller.selectionActionButton.panel)
+        XCTAssertEqual(controller.selectionTranslation.editor?.input, "Hello world")
+        XCTAssertTrue(controller.selectionTranslation.panel?.isVisible == true)
+        XCTAssertFalse(controller.selectionTranslation.panel?.isKeyWindow == true)
+        XCTAssertEqual(board.changeCount, beforeCount)
+        XCTAssertEqual(board.string(forType: .string), "原有剪贴板")
+
+        // 浮标再次显示时，触发快捷键翻译路径必须自动收起浮标。
+        controller.selectionActionButton.present(app: .current, selection: .passage(passage), pointer: pointer, screens: [fakeScreen])
+        XCTAssertNotNil(controller.selectionActionButton.panel)
+        controller.selectionTranslation.present(.success(passage), pointer: pointer)
+        XCTAssertNil(controller.selectionActionButton.panel)
+    }
 }

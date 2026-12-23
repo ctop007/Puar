@@ -26,7 +26,7 @@ enum PreferencePage: String, CaseIterable {
 
     var keywords: String {
         switch self {
-        case .general: "外观设置 主题色 颜色 跟随系统 浅色 深色 菜单栏 名称 网速 开机自启动 登录时启动 待办优先级 配色"
+        case .general: "外观设置 主题色 颜色 跟随系统 浅色 深色 菜单栏 名称 网速 开机自启动 登录时启动 待办优先级 配色 隐藏任务栏图标 程序坞 Dock 最小化 后台"
         case .shortcuts: "快捷键设置 热键 快捷方式 按键组合 键盘 冲突 shortcut hotkey"
         case .modules: "启用模块 关闭模块 禁用工具"
         case .permissions: "系统授权 隐私 屏幕录制 麦克风 辅助功能 权限引导"
@@ -35,7 +35,7 @@ enum PreferencePage: String, CaseIterable {
         case .ai: "模型 服务商 接口 API Key 密钥 OpenAI Anthropic Claude Gemini DeepSeek 本地模型"
         case .routing: "网络代理 健康检查 故障切换 节点组 延迟 探测间隔"
         case .finder: "Finder 访达 拷贝路径 复制文件名 指定软件打开 常用软件 新建文件 快传到手机"
-        case .translation: "默认译文 目标语言 划词翻译 翻译服务 同时对照"
+        case .translation: "默认译文 目标语言 划词翻译 翻译服务 同时对照 选中图标 翻译小图标 浮标 鼠标选词 EasyDict"
         case .data: "本地存储 导出 备份 系统运行日志 日志目录 恢复默认 重置 数据目录"
         case .about: "关于设置 版本 检查更新 软件更新 升级 诊断信息 反馈 GitHub"
         }
@@ -261,6 +261,12 @@ struct SettingsView: View {
                 PreferenceSwitch(title: "连接时显示代理网速", enabled: $app.menuRelaySpeed)
                 PreferenceRule()
                 PreferenceSwitch(
+                    title: "最小化或关闭窗口后隐藏程序坞图标",
+                    detail: "窗口收起后不在程序坞与切换器显示，可从菜单栏随时打开",
+                    enabled: $app.hideDockOnMinimize
+                )
+                PreferenceRule()
+                PreferenceSwitch(
                     title: "开机自启动",
                     detail: login.requiresApproval
                         ? "已登记系统登录项，请在系统设置中允许 Puar"
@@ -338,6 +344,27 @@ struct SettingsView: View {
                     Button(keys.errors[.selectionTranslation] ?? keys.chords[.selectionTranslation]?.display ?? "设置快捷键") {
                         app.showShortcutSettings(for: .selectionTranslation)
                     }
+                }
+                PreferenceRule()
+                PreferenceSwitch(
+                    title: "选中文字后显示翻译图标",
+                    detail: "鼠标划选或双击选词后在光标旁显示快捷翻译按钮。",
+                    icon: "character.bubble",
+                    enabled: $app.selectionTranslationIcon
+                )
+                if app.selectionTranslationIcon && !AXIsProcessTrusted() {
+                    PreferenceRule()
+                    HStack(spacing: 8) {
+                        Text("开启辅助功能权限后才能检测其他应用中选中的文字。")
+                            .font(HandworkStyle.caption)
+                            .foregroundStyle(HandworkStyle.warningInk)
+                        Spacer()
+                        Button("打开辅助功能设置") { PermissionState.openAccessibilitySettings() }
+                            .buttonStyle(HandworkSecondaryButtonStyle())
+                            .controlSize(.small)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                 }
             }
             TranslationSettings(manageServices: { app.settingsPage = PreferencePage.ai.rawValue })

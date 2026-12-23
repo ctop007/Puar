@@ -98,50 +98,170 @@ final class BrightnessTests: XCTestCase {
         XCTAssertEqual(row.value, 0.65)
     }
 
-    @MainActor func testExternalControlsHardwareAndBlackoutRequiresExplicitZero() async {
-        let row = BrightnessRow(id: 305, uuid: nil, name: "外接屏", isExternal: true) { _ in
-            CGRect(x: -110_000, y: -110_000, width: 40, height: 40)
+    @MainActor func testExternalDisplayDefaultsToCombinedHardwareAndLUTDimming() async {
+        final class WriteRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Double] = []
+            func append(_ value: Double) { lock.lock(); defer { lock.unlock() }; values.append(value) }
+            var snapshot: [Double] { lock.lock(); defer { lock.unlock() }; return values }
         }
-        row.configure((.init { $0 }, 0.53))
-        XCTAssertEqual(row.value, 0.53)
-        for target in [0.5, 0.1, 0, 1] {
-            row.set(target)
-            await drainHardwareWrites()
-            XCTAssertEqual(row.value, target)
-            XCTAssertFalse(row.failed)
-            XCTAssertEqual(row.isBlackedOut, target == 0)
+        var appliedGains: [Double] = []
+        var restoreCount = 0
+        let hardwareWrites = WriteRecorder()
+        let row = BrightnessRow(
+            id: 305,
+            uuid: nil,
+            name: "外接屏",
+            isExternal: true,
+            colorTable: { _, gain in
+                appliedGains.append(gain)
+                return true
+            },
+            restoreColorTable: { _ in
+                restoreCount += 1
+            },
+            softwareFrame: { _ in CGRect(x: -110_000, y: -110_000, width: 40, height: 40) }
+        )
+        let control = BrightnessHardware.Control { target in
+            hardwareWrites.append(target)
+            return target
         }
-        row.configure((.init { $0 }, 0))
-        XCTAssertFalse(row.isBlackedOut)
-        row.set(0)
-        await drainHardwareWrites()
-        XCTAssertTrue(row.isBlackedOut)
-        row.restoreFromBlackout()
-        await drainHardwareWrites()
-        XCTAssertGreaterThan(row.value, 0)
-        XCTAssertFalse(row.usesSoftwareShade)
-    }
+        XCTAssertTrue(row.extendsHardwareRange)
+        row.configure((control, 1.0))
+        XCTAssertEqual(row.value, 1.0, accuracy: 0.0001)
 
-    @MainActor func testIgnoredMinimumWriteDoesNotHideFailureBehindShade() async {
-        let row = BrightnessRow(id: 306, uuid: nil, name: "外接屏", isExternal: true)
-        row.configure((.init { _ in 0.53 }, 0.53))
-        row.setExtendedRange(true)
+        // 上半段 1.0 -> 0.5 仅调整硬件背光，不修改显卡 LUT。
+        row.set(0.75)
+        await drainHardwareWrites()
+        XCTAssertEqual(row.value, 0.75, accuracy: 0.0001)
+        XCTAssertEqual(hardwareWrites.snapshot.last ?? -1, 0.5, accuracy: 0.0001)
+        XCTAssertTrue(appliedGains.isEmpty)
+        XCTAssertFalse(row.usesColorTableDimming)
+        XCTAssertFalse(row.usesSoftwareShade)
+
+        // 达到切换点 0.5 时物理背光归零，仍不压暗显卡 LUT。
+        row.set(0.5)
+        await drainHardwareWrites()
+        XCTAssertEqual(hardwareWrites.snapshot.last ?? -1, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(row.value, 0.5, accuracy: 0.0001)
+        XCTAssertFalse(row.usesColorTableDimming)
+        XCTAssertFalse(row.usesSoftwareShade)
+
+        // 下半段 0.5 -> 0.0 保持物理背光 0，平滑将显卡硬件 LUT 增益压至 0.0，绝不创建假黑窗。
+        let writeCountAtCutoff = hardwareWrites.snapshot.count
+        row.set(0.25)
+        XCTAssertEqual(row.value, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(appliedGains.last ?? -1, 0.5, accuracy: 0.0001)
+        XCTAssertTrue(row.usesColorTableDimming)
+        XCTAssertFalse(row.usesSoftwareShade)
+        XCTAssertEqual(hardwareWrites.snapshot.count, writeCountAtCutoff)
+
+        row.set(0)
+        XCTAssertEqual(row.value, 0, accuracy: 0.0001)
+        XCTAssertEqual(appliedGains.last ?? -1, 0, accuracy: 0.0001)
+        XCTAssertTrue(row.usesColorTableDimming)
+        XCTAssertFalse(row.usesSoftwareShade)
+
+        // 拉回上半段自动恢复基准 LUT。
+        row.set(0.8)
+        await drainHardwareWrites()
+        XCTAssertEqual(row.value, 0.8, accuracy: 0.0001)
+        XCTAssertEqual(hardwareWrites.snapshot.last ?? -1, 0.6, accuracy: 0.0001)
+        XCTAssertFalse(row.usesColorTableDimming)
+        XCTAssertGreaterThanOrEqual(restoreCount, 1)
+
+        // 断开连接时也必须恢复已修改的 LUT。
+        let restoresBeforeDisconnect = restoreCount
         row.set(0.1)
         await drainHardwareWrites()
+        XCTAssertTrue(row.usesColorTableDimming)
+        row.disconnect()
+        XCTAssertFalse(row.usesColorTableDimming)
+        XCTAssertEqual(restoreCount, restoresBeforeDisconnect + 1)
+    }
+
+    @MainActor func testHardwareOnlyModeMapsDirectlyWithoutLUTOrShade() async {
+        final class WriteRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [Double] = []
+            func append(_ value: Double) { lock.lock(); defer { lock.unlock() }; values.append(value) }
+            var snapshot: [Double] { lock.lock(); defer { lock.unlock() }; return values }
+        }
+        var appliedGains: [Double] = []
+        var restoreCount = 0
+        let hardwareWrites = WriteRecorder()
+        let row = BrightnessRow(
+            id: 307,
+            uuid: nil,
+            name: "外接屏",
+            isExternal: true,
+            colorTable: { _, gain in
+                appliedGains.append(gain)
+                return true
+            },
+            restoreColorTable: { _ in
+                restoreCount += 1
+            },
+            softwareFrame: { _ in CGRect(x: -110_000, y: -110_000, width: 40, height: 40) }
+        )
+        row.configure((.init { target in
+            hardwareWrites.append(target)
+            return target
+        }, 0.6))
+        row.setExtendedRange(false)
+        XCTAssertFalse(row.extendsHardwareRange)
+        XCTAssertEqual(row.value, 0.6, accuracy: 0.0001)
+
+        row.set(0)
+        await drainHardwareWrites()
+        XCTAssertEqual(hardwareWrites.snapshot.last ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(row.value, 0, accuracy: 0.0001)
+        XCTAssertFalse(row.usesColorTableDimming)
         XCTAssertFalse(row.usesSoftwareShade)
+        XCTAssertTrue(appliedGains.isEmpty)
+        XCTAssertEqual(restoreCount, 0)
+    }
+
+    @MainActor func testIgnoredMinimumWriteDoesNotHideFailureBehindLUT() async {
+        var appliedGains: [Double] = []
+        let row = BrightnessRow(
+            id: 306,
+            uuid: nil,
+            name: "外接屏",
+            isExternal: true,
+            colorTable: { _, gain in
+                appliedGains.append(gain)
+                return true
+            },
+            restoreColorTable: { _ in }
+        )
+        row.configure((.init { _ in 0.53 }, 0.53))
+        row.set(0.1)
+        await drainHardwareWrites()
+        XCTAssertFalse(row.usesColorTableDimming)
+        XCTAssertFalse(row.usesSoftwareShade)
+        XCTAssertTrue(appliedGains.isEmpty)
         XCTAssertTrue(row.failed)
         XCTAssertEqual(row.retryValue, 0.1)
         row.setExtendedRange(false)
         XCTAssertEqual(row.value, 0.53)
     }
 
-    @MainActor func testExternalDisplayContinuesDimmingBelowItsHardwareMinimum() async throws {
+    @MainActor func testExternalDisplayFallsBackToClickThroughShadeWhenLUTUnsupported() async throws {
         _ = NSApplication.shared
         let frame = CGRect(x: -100_000, y: -100_000, width: 40, height: 40)
-        let row = BrightnessRow(id: 301, uuid: nil, name: "外接屏", isExternal: true) { _ in frame }
+        let row = BrightnessRow(
+            id: 301,
+            uuid: nil,
+            name: "投屏显示器",
+            isExternal: true,
+            colorTable: { _, _ in false },
+            restoreColorTable: { _ in },
+            softwareFrame: { _ in frame }
+        )
         defer { row.disconnect() }
 
-        let minimumWrite = expectation(description: "软件调暗期间只写入一次背光下限")
+        let minimumWrite = expectation(description: "深暗期间仅写入一次背光下限")
         let control = BrightnessHardware.Control { fraction in
             if fraction == 0 {
                 minimumWrite.fulfill()
@@ -151,21 +271,23 @@ final class BrightnessTests: XCTestCase {
             return fraction
         }
         row.configure((control, 0.5))
-        row.setExtendedRange(true)
-        XCTAssertEqual(row.value, 0.6, accuracy: 0.0001)
-        row.set(0.2)
+        XCTAssertEqual(row.value, 0.75, accuracy: 0.0001)
+        row.set(0.25)
         await drainHardwareWrites()
-        XCTAssertEqual(row.value, 0.2)
+        XCTAssertEqual(row.value, 0.25)
         XCTAssertFalse(row.failed)
 
-        row.set(0.1)
         let shade = try XCTUnwrap(NSApp.windows.first { $0.frame == frame })
         XCTAssertEqual(shade.alphaValue, 0.5, accuracy: 0.0001)
+        XCTAssertTrue(shade.ignoresMouseEvents)
         XCTAssertLessThan(shade.level.rawValue, NSWindow.Level.popUpMenu.rawValue)
+
         row.set(0)
         await drainHardwareWrites()
         await fulfillment(of: [minimumWrite], timeout: 1)
         XCTAssertEqual(shade.alphaValue, 1, accuracy: 0.0001)
+        XCTAssertTrue(shade.ignoresMouseEvents)
+        XCTAssertFalse(shade.isOpaque)
         XCTAssertEqual(row.value, 0)
         XCTAssertFalse(row.failed)
 
@@ -181,7 +303,14 @@ final class BrightnessTests: XCTestCase {
     @MainActor func testSoftwareOnlyDisplayReachesZeroAndClearsShadeOnDisconnect() throws {
         _ = NSApplication.shared
         let frame = CGRect(x: -100_000, y: -100_000, width: 40, height: 40)
-        let row = BrightnessRow(id: 302, uuid: nil, name: "软件调暗") { _ in frame }
+        let row = BrightnessRow(
+            id: 302,
+            uuid: nil,
+            name: "软件调暗",
+            colorTable: { _, _ in false },
+            restoreColorTable: { _ in },
+            softwareFrame: { _ in frame }
+        )
         defer { row.disconnect() }
         row.configure(nil)
         XCTAssertEqual(row.adjustmentRange, 0...1)
@@ -189,6 +318,7 @@ final class BrightnessTests: XCTestCase {
 
         let shade = try XCTUnwrap(NSApp.windows.first { $0.frame == frame })
         XCTAssertEqual(shade.alphaValue, 1, accuracy: 0.0001)
+        XCTAssertTrue(shade.ignoresMouseEvents)
         row.configure(nil)
         XCTAssertEqual(row.value, 0)
         XCTAssertTrue(shade.isVisible)
@@ -196,11 +326,26 @@ final class BrightnessTests: XCTestCase {
         XCTAssertFalse(shade.isVisible)
     }
 
-    @MainActor func testUnconfirmedMinimumStillBlacksOutAndRetryAffectsOnlyThatDisplay() async throws {
-        _ = NSApplication.shared
-        let frame = CGRect(x: -104_000, y: -104_000, width: 42, height: 42)
-        let first = BrightnessRow(id: 401, uuid: nil, name: "外接屏", isExternal: true) { _ in frame }
-        let second = BrightnessRow(id: 402, uuid: nil, name: "内建屏")
+    @MainActor func testUnconfirmedMinimumStillDimsViaLUTAndRetryAffectsOnlyThatDisplay() async throws {
+        var appliedGains: [Double] = []
+        let first = BrightnessRow(
+            id: 401,
+            uuid: nil,
+            name: "外接屏",
+            isExternal: true,
+            colorTable: { _, gain in
+                appliedGains.append(gain)
+                return true
+            },
+            restoreColorTable: { _ in }
+        )
+        let second = BrightnessRow(
+            id: 402,
+            uuid: nil,
+            name: "内建屏",
+            colorTable: { _, _ in false },
+            restoreColorTable: { _ in }
+        )
         let model = DisplayBrightness(rows: [first, second])
         defer { model.stop() }
         let ready = DispatchSemaphore(value: 0)
@@ -208,12 +353,13 @@ final class BrightnessTests: XCTestCase {
             XCTAssertEqual(target, 0)
             return ready.wait(timeout: .now()) == .success ? 0 : .nan
         }, 0.5))
-        first.setExtendedRange(true)
         second.configure((.init { $0 }, 0.42))
         model.set(0, for: first)
-        XCTAssertFalse(first.usesSoftwareShade)
+        XCTAssertFalse(first.usesColorTableDimming)
         await drainHardwareWrites()
-        XCTAssertTrue(first.isBlackedOut)
+        XCTAssertTrue(first.usesColorTableDimming)
+        XCTAssertEqual(appliedGains.last ?? -1, 0, accuracy: 0.0001)
+        XCTAssertFalse(first.usesSoftwareShade)
         XCTAssertEqual(first.value, 0)
         XCTAssertTrue(first.failed)
         XCTAssertEqual(first.retryValue, 0)
@@ -221,7 +367,7 @@ final class BrightnessTests: XCTestCase {
         ready.signal()
         first.retry()
         await drainHardwareWrites()
-        XCTAssertTrue(first.usesSoftwareShade)
+        XCTAssertTrue(first.usesColorTableDimming)
         XCTAssertFalse(first.failed)
         XCTAssertNil(first.retryValue)
         XCTAssertEqual(first.value, 0)
@@ -230,7 +376,14 @@ final class BrightnessTests: XCTestCase {
     }
 
     @MainActor func testUnavailableSoftwareDisplayFailsVisiblyAndRetainsLastConfirmedValue() {
-        let row = BrightnessRow(id: 403, uuid: nil, name: "镜像切换中") { _ in nil }
+        let row = BrightnessRow(
+            id: 403,
+            uuid: nil,
+            name: "镜像切换中",
+            colorTable: { _, _ in false },
+            restoreColorTable: { _ in },
+            softwareFrame: { _ in nil }
+        )
         row.configure(nil)
         row.set(0.2)
         XCTAssertTrue(row.failed)

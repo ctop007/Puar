@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import IOKit
@@ -33,17 +34,10 @@ enum BrightnessHardware {
 
         static func ddc(_ device: DDCBrightness, maximum: Int) -> Self {
             Self { fraction in
-                let target = Int((fraction * Double(maximum)).rounded())
+                let target = max(0, min(maximum, Int((fraction * Double(maximum)).rounded())))
+                // 对齐 BetterDisplay / MonitorControl 策略：写入成功后直接返回目标值，避免写后回读阻塞并防止读到渐变中途旧值导致滑块回弹。
                 guard device.set(target) else { return nil }
-                // 部分屏幕应用亮度较慢，第一次可能读到上一次的值。
-                var last: Double?
-                for delay: useconds_t in [50_000, 120_000] {
-                    usleep(delay)
-                    guard let level = device.readLevel() else { continue }
-                    last = Double(level.current) / Double(level.maximum)
-                    if level.current == target { break }
-                }
-                return last
+                return Double(target) / Double(maximum)
             }
         }
     }
@@ -163,9 +157,183 @@ final class DDCBrightness: @unchecked Sendable {
     }
 
     fileprivate func set(_ level: Int) -> Bool {
-        let bytes: [UInt8] = [0x84, 3, 0x10, UInt8(level >> 8), UInt8(level & 255)]
-        let first = send(bytes)
-        usleep(10_000)
-        return send(bytes) || first
+        let clamped = min(0xFFFF, max(0, level))
+        let bytes: [UInt8] = [0x84, 3, 0x10, UInt8(clamped >> 8), UInt8(clamped & 255)]
+        var anySucceeded = false
+        for attempt in 0..<3 {
+            usleep(10_000)
+            let first = send(bytes)
+            usleep(10_000)
+            let second = send(bytes)
+            if first && second { return true }
+            if first || second { anySucceeded = true }
+            if attempt < 2 { usleep(20_000) }
+        }
+        return anySucceeded
+    }
+}
+
+/// 通过 CoreGraphics 显卡硬件色彩查找表（LUT）调节显示器输出信号增益，并配合 1×1 透明触发窗迫使 Apple Silicon DCP 立即提交硬件 LUT。
+@MainActor
+final class DisplayColorTable {
+    static let shared = DisplayColorTable()
+
+    private static let tableCapacity: UInt32 = 256
+
+    private struct Baseline {
+        let count: UInt32
+        let red: [CGGammaValue]
+        let green: [CGGammaValue]
+        let blue: [CGGammaValue]
+    }
+
+    private var baselines: [CGDirectDisplayID: Baseline] = [:]
+    private var gains: [CGDirectDisplayID: Double] = [:]
+    private var enforcers: [CGDirectDisplayID: NSWindow] = [:]
+    private var toggleState = false
+
+    private init() {}
+
+    func isSupported(_ id: CGDirectDisplayID) -> Bool {
+        guard CGDisplayIsInMirrorSet(id) == 0 else { return false }
+        var red = [CGGammaValue](repeating: 0, count: Int(Self.tableCapacity))
+        var green = [CGGammaValue](repeating: 0, count: Int(Self.tableCapacity))
+        var blue = [CGGammaValue](repeating: 0, count: Int(Self.tableCapacity))
+        var count: UInt32 = 0
+        let status = CGGetDisplayTransferByTable(id, Self.tableCapacity, &red, &green, &blue, &count)
+        return status == .success && count >= 2
+    }
+
+    func currentGain(for id: CGDirectDisplayID) -> Double? {
+        gains[id]
+    }
+
+    private func captureBaseline(for id: CGDirectDisplayID) -> Baseline? {
+        guard CGDisplayIsInMirrorSet(id) == 0 else { return nil }
+        var red = [CGGammaValue](repeating: 0, count: Int(Self.tableCapacity))
+        var green = [CGGammaValue](repeating: 0, count: Int(Self.tableCapacity))
+        var blue = [CGGammaValue](repeating: 0, count: Int(Self.tableCapacity))
+        var count: UInt32 = 0
+        guard CGGetDisplayTransferByTable(id, Self.tableCapacity, &red, &green, &blue, &count) == .success,
+              count >= 2 else {
+            return nil
+        }
+        let sampleCount = Int(min(count, Self.tableCapacity))
+        let rSlice = Array(red.prefix(sampleCount))
+        let gSlice = Array(green.prefix(sampleCount))
+        let bSlice = Array(blue.prefix(sampleCount))
+        let peak = max(rSlice.max() ?? 0, gSlice.max() ?? 0, bSlice.max() ?? 0)
+        if peak >= 0.98 {
+            return Baseline(count: UInt32(sampleCount), red: rSlice, green: gSlice, blue: bSlice)
+        }
+        if peak > 0.05 {
+            // 采样时若屏幕已被压暗，按峰值归一化还原满亮度基准曲线，避免下次恢复后亮度永久偏暗。
+            let inv = 1 / peak
+            return Baseline(
+                count: UInt32(sampleCount),
+                red: rSlice.map { min(1, $0 * inv) },
+                green: gSlice.map { min(1, $0 * inv) },
+                blue: bSlice.map { min(1, $0 * inv) }
+            )
+        }
+        // 当前查找表接近全零时，使用线性基准曲线兜底。
+        let denominator = CGGammaValue(max(1, sampleCount - 1))
+        let linear = (0..<sampleCount).map { CGGammaValue($0) / denominator }
+        return Baseline(count: UInt32(sampleCount), red: linear, green: linear, blue: linear)
+    }
+
+    func setGain(_ gain: Double, for id: CGDirectDisplayID) -> Bool {
+        let clamped = min(1, max(0, gain))
+        if clamped >= 0.999 {
+            if let base = baselines[id] {
+                var r = base.red
+                var g = base.green
+                var b = base.blue
+                _ = CGSetDisplayTransferByTable(id, base.count, &r, &g, &b)
+                nudgeEnforcer(for: id)
+                closeEnforcer(for: id)
+                baselines.removeValue(forKey: id)
+                gains.removeValue(forKey: id)
+                return true
+            }
+            if gains.removeValue(forKey: id) != nil {
+                closeEnforcer(for: id)
+                return true
+            }
+            return isSupported(id)
+        }
+        guard let base = baselines[id] ?? captureBaseline(for: id) else { return false }
+        if baselines[id] == nil {
+            baselines[id] = base
+        }
+        let factor = CGGammaValue(clamped)
+        var scaledR = base.red.map { $0 * factor }
+        var scaledG = base.green.map { $0 * factor }
+        var scaledB = base.blue.map { $0 * factor }
+        guard CGSetDisplayTransferByTable(id, base.count, &scaledR, &scaledG, &scaledB) == .success else {
+            return false
+        }
+        gains[id] = clamped
+        nudgeEnforcer(for: id)
+        return true
+    }
+
+    func restore(for id: CGDirectDisplayID) {
+        guard baselines[id] != nil || gains[id] != nil || enforcers[id] != nil else { return }
+        if let base = baselines.removeValue(forKey: id) {
+            var r = base.red
+            var g = base.green
+            var b = base.blue
+            _ = CGSetDisplayTransferByTable(id, base.count, &r, &g, &b)
+            nudgeEnforcer(for: id)
+        }
+        gains.removeValue(forKey: id)
+        closeEnforcer(for: id)
+    }
+
+    func restoreAll() {
+        let ids = Set(baselines.keys).union(gains.keys).union(enforcers.keys)
+        for id in ids {
+            restore(for: id)
+        }
+    }
+
+    private func nudgeEnforcer(for id: CGDirectDisplayID) {
+        guard let screen = NSScreen.screens.first(where: { $0.captureDisplayID == id }) else { return }
+        let frame = CGRect(origin: screen.frame.origin, size: CGSize(width: 1, height: 1))
+        let window: NSWindow
+        if let existing = enforcers[id] {
+            window = existing
+            if window.frame != frame {
+                window.setFrame(frame, display: false)
+            }
+        } else {
+            let created = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            created.isReleasedWhenClosed = false
+            created.isOpaque = false
+            created.hasShadow = false
+            created.ignoresMouseEvents = true
+            created.canHide = false
+            created.hidesOnDeactivate = false
+            created.sharingType = .none
+            created.backgroundColor = .black
+            created.level = .screenSaver
+            created.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            created.setAccessibilityElement(false)
+            enforcers[id] = created
+            window = created
+        }
+        // 在极低透明度之间切换触发合成器重绘，促使 Apple Silicon 显示控制器在静态桌面下也立即锁存新 LUT。
+        toggleState.toggle()
+        window.alphaValue = toggleState ? 0.01 : 0.02
+        if !window.isVisible {
+            window.orderFrontRegardless()
+        }
+    }
+
+    private func closeEnforcer(for id: CGDirectDisplayID) {
+        guard let window = enforcers.removeValue(forKey: id) else { return }
+        window.orderOut(nil)
+        window.close()
     }
 }

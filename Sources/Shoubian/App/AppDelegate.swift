@@ -41,6 +41,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var relay: ProxyController?
     private var relaySubscriptions = Set<AnyCancellable>()
     private var transferController: TransferController?
+    private var windowObservers = [NSObjectProtocol]()
+    private var pendingDockSync = false
     /// 仅返回已创建的代理控制器，不触发懒加载以保持低内存占用。
     var existingRelay: ProxyController? { relay }
     /// 仅返回已创建的局域网快传控制器，避免未启用时占用端口与内存。
@@ -129,6 +131,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             refreshItem()
         }
     }
+    @Published var hideDockOnMinimize = UserDefaults.standard.bool(forKey: "dock.hideWhenBackground") {
+        didSet {
+            guard oldValue != hideDockOnMinimize else { return }
+            prefs.set(hideDockOnMinimize, forKey: "dock.hideWhenBackground")
+            syncDockVisibility()
+        }
+    }
+    @Published var selectionTranslationIcon = UserDefaults.standard.bool(forKey: "capture.translation.selectionIcon") {
+        didSet {
+            guard oldValue != selectionTranslationIcon else { return }
+            prefs.set(selectionTranslationIcon, forKey: "capture.translation.selectionIcon")
+            syncSelectionTranslationIcon()
+        }
+    }
     let modules = ["快捷剪贴板","截图与贴图","本机翻译","待办与笔记","录屏与录音","网络代理","窗口管理","显示器亮度","局域网快传"]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -179,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
         center.addObserver(self, selector: #selector(screensDidSleep), name: NSWorkspace.screensDidSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(screensDidWake), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        observeWindowVisibilityForDock()
         networkObserver.onPathChanged = { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.existingTransfer?.networkPathChanged() }
         }
@@ -197,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         wireClipboardActions()
         clip.setFeatureEnabled(enabled(.clipboard))
+        syncSelectionTranslationIcon()
         if enabled(.proxy), prefs.bool(forKey:"relay.automatic") { workspaceRelay.resumeSync() }
         if enabled(.transfer), TransferController.savedAutoStartEnabled() { workspaceTransfer.start() }
         if SystemRelay.pending {
@@ -230,6 +248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             awaitingFirstActivation = true
             if NSApp.isActive { presentInitialWindow() }
         }
+        scheduleDockVisibilitySync()
         AppUpdater.shared.checkSilentlyIfNeeded()
     }
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -405,6 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if name == "窗口管理" { windows.enabled = on }
         shortcuts.sync(hotKeyEnabled); clip.setFeatureEnabled(enabled(.clipboard)); wireClipboardActions()
+        syncSelectionTranslationIcon()
         if !on && name == "录屏与录音" && usedRecorder { recorder.hide() }
         if !on && name == "截图与贴图" { capture.closeCaptureTools() }
         if name == "网络代理" {
@@ -643,9 +663,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func makeWorkspaceWindow(title: String, size: NSSize, minimum: NSSize, autosave: String) -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                              backing: .buffered, defer: false)
+        let window = WorkspaceManagedWindow(contentRect: NSRect(origin: .zero, size: size),
+                                            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                            backing: .buffered, defer: false)
+        window.shouldHideToMenuBarOnMinimize = { [weak self] in self?.hideDockOnMinimize == true }
+        window.onHidToMenuBar = { [weak self] in self?.scheduleDockVisibilitySync() }
         window.title = title
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -659,16 +681,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func present(_ window: NSWindow?) {
+        let wasAccessory = NSApp.activationPolicy() != .regular
+        if wasAccessory {
+            _ = NSApp.setActivationPolicy(.regular)
+        }
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        if wasAccessory {
+            DispatchQueue.main.async { [weak window] in
+                guard let window, window.isVisible else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
     }
+
+    private func syncSelectionTranslationIcon() {
+        capture.setSelectionIconEnabled(!Self.isRunningTests && enabled(.selectionTranslation) && selectionTranslationIcon)
+    }
+
+    static func isStandardAppWindow(_ window: NSWindow) -> Bool {
+        !(window is NSPanel) && window.styleMask.contains(.titled) && window.level == .normal
+    }
+
+    func hasVisibleStandardWindow(excluding closingWindow: NSWindow? = nil) -> Bool {
+        NSApp.windows.contains { window in
+            window !== closingWindow && Self.isStandardAppWindow(window) && window.isVisible && !window.isMiniaturized
+        }
+    }
+
+    func shouldShowDockIcon(excluding closingWindow: NSWindow? = nil) -> Bool {
+        if !hideDockOnMinimize || awaitingFirstActivation || pendingPermissionOnboarding {
+            return true
+        }
+        return hasVisibleStandardWindow(excluding: closingWindow)
+    }
+
+    func syncDockVisibility(excluding closingWindow: NSWindow? = nil) {
+        let target: NSApplication.ActivationPolicy = shouldShowDockIcon(excluding: closingWindow) ? .regular : .accessory
+        if NSApp.activationPolicy() != target {
+            _ = NSApp.setActivationPolicy(target)
+        }
+    }
+
+    func scheduleDockVisibilitySync(excluding closingWindow: NSWindow? = nil) {
+        if let closingWindow {
+            syncDockVisibility(excluding: closingWindow)
+            return
+        }
+        guard !pendingDockSync else { return }
+        pendingDockSync = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingDockSync = false
+            self.syncDockVisibility()
+        }
+    }
+
+    private func observeWindowVisibilityForDock() {
+        let localCenter = NotificationCenter.default
+        windowObservers.append(localCenter.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let window = note.object as? NSWindow, Self.isStandardAppWindow(window) else { return }
+                self.syncDockVisibility()
+            }
+        })
+        windowObservers.append(localCenter.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let window = note.object as? NSWindow, Self.isStandardAppWindow(window) else { return }
+                self.syncDockVisibility()
+            }
+        })
+        windowObservers.append(localCenter.addObserver(forName: NSWindow.didMiniaturizeNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let window = note.object as? NSWindow, Self.isStandardAppWindow(window) else { return }
+                if self.hideDockOnMinimize {
+                    window.orderOut(nil)
+                }
+                self.scheduleDockVisibilitySync()
+            }
+        })
+        windowObservers.append(localCenter.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self, let window = note.object as? NSWindow, Self.isStandardAppWindow(window) else { return }
+                self.scheduleDockVisibilitySync(excluding: window)
+            }
+        })
+    }
+
+    private func prepareDockForAlert() {
+        if NSApp.activationPolicy() != .regular {
+            _ = NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
     func reset() {
+        prepareDockForAlert()
+        defer { scheduleDockVisibilitySync() }
         let ask = NSAlert(); ask.messageText = "恢复 Puar 偏好设置？"
         ask.informativeText = "恢复外观、模块与快捷键，关闭剪贴板采集和直接粘贴。保留已有资料、历史保留期限、容量和排除应用。"
         ask.addButton(withTitle:"取消"); ask.addButton(withTitle:"恢复默认")
         guard ask.runModal() == .alertSecondButtonReturn else { return }
         appearance = "跟随系统"; applyAppearance(); menuTitle = false
+        hideDockOnMinimize = false
+        selectionTranslationIcon = false
         HandworkTheme.shared.select(AccentPalette.defaultRGB)
         TodoPriorityTheme.shared.resetToDefault()
         menuRelaySpeed = true
@@ -684,6 +802,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func canLeaveQuickTodos() -> Bool {
         let hasMenuDraft = !menu.quick.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard organizer.hasQuickTodo || hasMenuDraft else { return true }
+        prepareDockForAlert()
         let alert = NSAlert()
         alert.messageText = "还有未添加的待办"
         alert.informativeText = "退出会丢失输入框里尚未添加的内容。"
@@ -700,6 +819,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             menu.toggle(status?.button)
             menu.begin("待办")
         }
+        scheduleDockVisibilitySync()
         return false
     }
 
@@ -710,16 +830,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return false
         }
         guard canLeaveQuickTodos(), capture.canLeaveEditors(includingPins: true),
-              capture.canLeaveTranslationDrafts(), clip.canQuit(), organizer.canQuit() else { return false }
+              capture.canLeaveTranslationDrafts(), clip.canQuit(), organizer.canQuit() else {
+            scheduleDockVisibilitySync()
+            return false
+        }
         if let transfer = existingTransfer, transfer.hasPendingTransfers {
+            prepareDockForAlert()
             let alert = NSAlert()
             alert.messageText = "快传还有未完成的文件"
             alert.informativeText = "退出将停止传输并清空待发队列，原文件会保留。"
             alert.addButton(withTitle: "继续传输")
             alert.addButton(withTitle: "仍要退出")
-            guard alert.runModal() == .alertSecondButtonReturn else { return false }
+            guard alert.runModal() == .alertSecondButtonReturn else {
+                scheduleDockVisibilitySync()
+                return false
+            }
         }
-        return relay?.prepareForExit() != false
+        let ready = relay?.prepareForExit() != false
+        if !ready { scheduleDockVisibilitySync() }
+        return ready
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -756,9 +885,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         AppLog.info("App", "应用即将退出", metadata: ["relayActive": String(relayActive)], sync: true)
         networkObserver.stop()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        windowObservers.forEach(NotificationCenter.default.removeObserver)
+        windowObservers.removeAll()
         windows.enabled = false
+        brightnessController?.stop()
+        DisplayColorTable.shared.restoreAll()
         shortcuts.shutdown(); menu.close(restore:false); clip.shutdown(); capture.shutdown(); relay?.shutdown(); existingTransfer?.shutdown()
         SystemRelay.invalidateCachedAuthorization()
         AppLog.flush()
+    }
+}
+
+/// 在开启“隐藏程序坞图标”时将最小化转为直接隐藏，保留窗口实例与状态且不在程序坞留驻缩略图。
+private final class WorkspaceManagedWindow: NSWindow {
+    var shouldHideToMenuBarOnMinimize: (() -> Bool)?
+    var onHidToMenuBar: (() -> Void)?
+
+    override func miniaturize(_ sender: Any?) {
+        if shouldHideToMenuBarOnMinimize?() == true {
+            orderOut(sender)
+            onHidToMenuBar?()
+            return
+        }
+        super.miniaturize(sender)
     }
 }

@@ -22,6 +22,23 @@ struct ClipScreen {
                       y: frame.maxY - (rect.maxY - quartz.minY) * sy,
                       width: rect.width * sx, height: rect.height * sy)
     }
+
+    func quartzPoint(_ point: CGPoint) -> CGPoint {
+        let sx = quartz.width / frame.width
+        let sy = quartz.height / frame.height
+        return CGPoint(x: quartz.minX + (point.x - frame.minX) * sx,
+                       y: quartz.minY + (frame.maxY - point.y) * sy)
+    }
+
+    static func quartzPoint(for point: CGPoint, screens: [ClipScreen] = connected) -> CGPoint? {
+        guard let screen = screens.first(where: { $0.frame.contains(point) }) ?? screens.min(by: {
+            hypot(max($0.frame.minX - point.x, 0, point.x - $0.frame.maxX),
+                  max($0.frame.minY - point.y, 0, point.y - $0.frame.maxY)) <
+            hypot(max($1.frame.minX - point.x, 0, point.x - $1.frame.maxX),
+                  max($1.frame.minY - point.y, 0, point.y - $1.frame.maxY))
+        }) else { return nil }
+        return screen.quartzPoint(point)
+    }
 }
 
 struct ClipAnchor {
@@ -96,6 +113,52 @@ enum ClipAX {
         let element = value as! AXUIElement
         AXUIElementSetMessagingTimeout(element, 0.08)
         return element
+    }
+
+    static func element(at quartzPoint: CGPoint, pid: pid_t) -> AXUIElement? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(quartzPoint.x), Float(quartzPoint.y), &hit) == .success,
+              let hit else { return nil }
+        AXUIElementSetMessagingTimeout(hit, 0.08)
+        return hit
+    }
+
+    static func parent(of element: AXUIElement) -> AXUIElement? {
+        guard let value = attribute(element, kAXParentAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let parent = value as! AXUIElement
+        AXUIElementSetMessagingTimeout(parent, 0.08)
+        return parent
+    }
+
+    /// 通过 WebKit / Electron 文本标记接口读取非编辑区选中的文字。
+    static func textFromMarkerRange(_ element: AXUIElement) -> (text: String, bounds: CGRect?)? {
+        guard let markerRange = attribute(element, "AXSelectedTextMarkerRange") else { return nil }
+        var rawText: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXStringForTextMarkerRange" as CFString,
+            markerRange,
+            &rawText
+        ) == .success, let text = rawText as? String, !text.isEmpty else {
+            return nil
+        }
+        var bounds: CGRect?
+        var rawBounds: CFTypeRef?
+        if AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXBoundsForTextMarkerRange" as CFString,
+            markerRange,
+            &rawBounds
+        ) == .success, let rawBounds, CFGetTypeID(rawBounds) == AXValueGetTypeID() {
+            var rect = CGRect.zero
+            if AXValueGetValue(rawBounds as! AXValue, .cgRect, &rect) {
+                bounds = rect
+            }
+        }
+        return (text, bounds)
     }
 
     static func secure(_ element: AXUIElement) -> Bool {

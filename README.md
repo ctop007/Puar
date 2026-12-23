@@ -49,16 +49,16 @@
 | 模块 | 替代常见工具 | 在 Puar 中可以做什么 |
 | --- | --- | --- |
 | **截图与屏幕贴图** | CleanShot X、Snipaste | `⌃⌥A` 一键呼出：悬停自动识别窗口、自由框选、像素放大镜按 `C` 吸色复制 HEX；紧凑悬浮工具栏（带实时功能提示）一站式支持矩形/椭圆/箭头/画笔/荧光笔/文字（含背景色）/序号/表情/马赛克打码、**原位截屏翻译**、**Apple Vision 本地 OCR 取字**、**选区录屏**与**桌面贴图**。 |
-| **划词与多引擎翻译** | Bob | 任意应用选中文字按 `⌃⌥S` 就近弹出译文浮窗，支持**原文直接编辑并回车重新翻译**、图钉固定、语言互换、系统语音朗读；内置主流官方 AI 服务预设目录（填 API Key 即用，支持 OpenAI / Anthropic / Gemini / DeepSeek / 通义 / 智谱及本机模型），支持依次故障切换或多服务同时对照。 |
+| **划词与多引擎翻译** | Bob | 任意应用选中文字按 `⌃⌥S` 就近弹出译文浮窗，支持**原文直接编辑并回车重新翻译**、图钉固定、语言互换、系统语音朗读；支持可选**选中文字后显示快捷翻译小图标（全应用兼容，点击即译不抢焦点）**；内置主流官方 AI 服务预设目录（填 API Key 即用，支持 OpenAI / Anthropic / Gemini / DeepSeek / 通义 / 智谱及本机模型），支持依次故障切换或多服务同时对照。 |
 | **快捷剪贴板与片段库** | Clipy、Paste | 参考 Clipy 的高密度跟随式列表（默认展示 15 条，可在设置或面板中自由配置 8~30 条高度）与屏幕边缘卡片架双形态；支持**使用后自动移至最前**（可配置开关）、自动识别 HEX/RGB/RGBA 色卡、多行压单行复制、常用片段分组与 Clipy 导入；自动排除密码管理器。 |
 | **局域网双向快传** | AirDrop、LocalSend | 支持 **Android 原生伴侣 App** 与 **移动 H5 网页版** 双形态。局域网自动发现 + Bonjour `.local` 零配置 + 一码通扫配对；支持 GB 级大文件流式直传不爆内存、访达右键「快传到手机」、手机分享菜单直达与快捷发文字写入 Mac 剪贴板；系统休眠自动暂停广播省电。 |
 | **访达右键助手** | 超级右键 / 右键助手 | 内置 FinderSync 扩展：在访达右键一键拷贝路径、复制文件名、使用指定软件打开、新建常用文档，以及直接将选中文件 **「快传到手机」**；完美适配深浅色菜单图标。 |
 | **窗口管理** | Magnet、Rectangle | 拖动窗口贴边即现松青毛玻璃预览并自动吸附，拖离还原原尺寸；支持 18 种半屏、四分屏、三分屏、居中、最大化与跨屏布局，快捷键全部按需绑定、不抢占系统组合键。 |
 | **录屏与录音** | QuickTime、iShot | 自由录制选区、窗口或全屏，独立紧凑录音面板，按需采集系统内录声音、麦克风与鼠标点击高亮；可设默认直存目录，快捷键二次触发自动保存，异常中断支持草稿恢复。 |
-| **显示器亮度控制** | BetterDisplay、m1ddc | Apple Silicon 通过硬件 DDC/CI 调节兼容外接显示器背光，调至 0% 时全黑，点击屏幕恢复，可按屏开启低段软件调暗；无 DDC 屏支持 0%–100% 软件压暗，支持多屏同步调节。 |
+| **显示器亮度控制** | BetterDisplay、m1ddc | Apple Silicon 外接屏默认启用硬件 DDC/CI 背光（VCP 0x10）+ 显卡硬件色彩查找表（LUT）联合调光，上半段调物理背光、下半段缩放显卡硬件 LUT 平滑压至 0% 全黑（所有屏幕同时全黑时按 Esc 恢复至 25%）；无硬件 LUT 的屏幕支持透点半透明压暗，支持多屏同步调节。 |
 | **待办与 Markdown 笔记** | Things 3、Bear | 时间轴行内速记待办、今日进度追踪、待办与笔记双向关联；宽屏支持 Markdown 实时分屏预览与代码块一键复制，本地导出备份。 |
-| **智能网络代理（Mihomo）** | Clash Verge 等 | 内置官方 Mihomo v1.19.34 独立进程；支持多订阅导入与正则分组、内置国内通用直连规则预设、高并发滑动窗口测速、节点热切换、TUN 虚拟网卡（特权助手免密授权与退出路由自动回收）以及无界面时自动降频低功耗采样。 |
-| **开箱引导与工作台** | Raycast 入口、Sparkle | 首次启动提供独立权限分步引导；支持原生 `SMAppService` + `LaunchAgent` 可靠开机自启；Bento 工作台按 `⌘K` 呼出全域命令面板，菜单栏实时显示双行等宽网速，内置软件一键检查更新与重启升级。 |
+| **智能网络代理（Mihomo）** | Clash Verge 等 | 内置官方 Mihomo v1.19.34 独立进程；支持多订阅导入（兼容主流 Clash YAML 与 `VLESS` / `Hysteria2`（含端口跳跃）/ `Trojan` / `VMess` / `Shadowsocks` / `TUIC` / `AnyTLS` 分享链接）与正则分组、内置国内通用直连规则预设、高并发滑动窗口测速、节点热切换、TUN 虚拟网卡（特权助手免密授权与退出路由自动回收）以及无界面时自动降频低功耗采样。 |
+| **开箱引导与工作台** | Raycast 入口、Sparkle | 首次启动提供独立权限分步引导；支持原生 `SMAppService` + `LaunchAgent` 可靠开机自启；支持可选**最小化或关闭窗口后自动隐藏程序坞图标**；Bento 工作台按 `⌘K` 呼出全域命令面板，菜单栏实时显示双行等宽网速，内置软件一键检查更新与重启升级。 |
 
 ---
 
@@ -181,11 +181,11 @@ Puar 在设计、交互与底层技术实现过程中，参考或使用了以下
 | --- | --- | --- |
 | [**Mihomo (MetaCubeX)**](https://github.com/MetaCubeX/mihomo) | 内置网络代理核心（v1.19.34），以独立子进程方式运行；应用包内完整保留官方源码归档与许可证。 | GPL-3.0（见 [Resources/Mihomo/LICENSE](Resources/Mihomo/LICENSE)） |
 | [**m1ddc**](https://github.com/waydabber/m1ddc) | Apple Silicon 外接显示器硬件 DDC/CI 亮度通信参考。 | MIT（见 [Resources/m1ddc-LICENSE.txt](Resources/m1ddc-LICENSE.txt)） |
-| [**BetterDisplay**](https://github.com/waydabber/BetterDisplay) | 多显示器亮度调节与软硬协同压暗交互设计灵感。 | — |
+| [**BetterDisplay**](https://github.com/waydabber/BetterDisplay) / [**MonitorControl**](https://github.com/MonitorControl/MonitorControl) | 多显示器亮度调节与软硬协同压暗交互设计灵感。 | — |
 | [**LocalSend**](https://github.com/localsend/localsend) | 局域网免云端跨设备高速快传交互与发现理念参考。 | MIT |
 | [**Clash Verge Rev**](https://github.com/clash-verge-rev/clash-verge-rev) / [**Clash Nyanpasu**](https://github.com/libnyanpasu/clash-nyanpasu) | 代理订阅管理、规则与智能路由界面交互参考。 | GPL-3.0 |
 | [**CleanShot X**](https://cleanshot.com/) / [**Snipaste**](https://www.snipaste.com/) | 窗口悬停截图、像素放大镜、标注与桌面贴图体验参考。 | — |
-| [**Bob**](https://bobtranslate.com/) | 划词翻译浮窗、多服务对照与截图翻译交互参考。 | — |
+| [**Bob**](https://bobtranslate.com/) / [**Easydict**](https://github.com/tisfeng/Easydict) / [**SelectedTextKit**](https://github.com/tisfeng/SelectedTextKit) | 划词翻译浮窗、多服务对照与截图翻译交互参考。 | — |
 | [**Clipy**](https://github.com/Clipy/Clipy) / [**Paste**](https://pasteapp.io/) | 快捷剪贴板浮窗、常用片段库与导入兼容格式参考。 | MIT（Clipy） |
 | [**Rectangle**](https://github.com/rxhanson/Rectangle) / [**Magnet**](https://magnet.crowdcafe.com/) | 窗口贴边吸附预览与分屏快捷键体系参考。 | MIT（Rectangle） |
 | [**Flutter**](https://flutter.dev/) 及开源插件生态 | 移动端伴侣应用基于 Flutter 与 `mobile_scanner`、`file_picker`、`image_picker`、`shared_preferences` 等优秀开源库构建。 | BSD / MIT |

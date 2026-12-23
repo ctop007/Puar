@@ -62,7 +62,8 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private let pasteboard: NSPasteboard
     private var timer: Timer?
     private var change = 0
-    private var readingSelection = false
+    private var selectionCopyDepth = 0
+    private var readingSelection: Bool { selectionCopyDepth > 0 }
     private var idleTicks = 0
     private var suspended = Set<String>()
     private var monitoring = false
@@ -234,13 +235,15 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func beginSelectionCopy() {
-        poll()
-        readingSelection = true
+        if selectionCopyDepth == 0 {
+            poll()
+        }
+        selectionCopyDepth += 1
     }
 
     func endSelectionCopy(restoredChange: Int?) {
         if let restoredChange { change = restoredChange }
-        readingSelection = false
+        selectionCopyDepth = max(0, selectionCopyDepth - 1)
     }
 
     func poll() {

@@ -23,6 +23,7 @@ final class SelectionTranslation {
     }
     var copyStarted: () -> Void = {}
     var copyFinished: (Int?) -> Void = { _ in }
+    var onBeginPresentation: (() -> Void)?
     private var generation = UUID()
     private var pending: Task<Void, Never>?
     private(set) var panel: NSPanel?
@@ -38,11 +39,12 @@ final class SelectionTranslation {
         self.settings = settings
     }
 
-    func translate(in app: NSRunningApplication?) {
+    func translate(in app: NSRunningApplication?, anchorPointer: CGPoint? = nil) {
+        onBeginPresentation?()
         if state.pinned || hasEditedInput { generation = UUID() }
         else { dismiss() }
         let session = generation
-        let pointer = NSEvent.mouseLocation
+        let pointer = anchorPointer ?? NSEvent.mouseLocation
         let previous = pending
         pending = Task { [weak self] in
             // 前一次模拟复制可能仍在还原剪贴板，先等它完成，再读取新选区。
@@ -66,7 +68,16 @@ final class SelectionTranslation {
         }
     }
 
+    /// 已有辅助功能直接读取到的选区文本时，跳过剪贴板回退并直接展示翻译框。
+    func presentPassage(_ passage: SelectedPassage, pointer: CGPoint) {
+        onBeginPresentation?()
+        if state.pinned || hasEditedInput { generation = UUID() }
+        else { dismiss() }
+        present(.success(passage), pointer: pointer)
+    }
+
     func present(_ result: Result<SelectedPassage, SelectionIssue>, pointer: CGPoint) {
+        onBeginPresentation?()
         let passage = try? result.get()
         if hasEditedInput {
             guard let passage else { return }

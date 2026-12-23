@@ -69,6 +69,28 @@ final class CaptureController: NSObject {
     var didCopyImage: (() -> Void)?
     private(set) lazy var selectionTranslation = SelectionTranslation(board: pasteboard, client: translationClient,
         settings: { [weak self] in self?.showLanguages() })
+    private(set) lazy var selectionActionButton = SelectionActionButton(
+        isBusyCapturing: { [weak self] in self?.panel != nil || self?.task != nil },
+        readSelection: { [weak self] app, gesture in
+            guard let self else { return nil }
+            return await SelectionReader.detectForFloatingIcon(
+                in: app,
+                gesture: gesture,
+                board: self.pasteboard,
+                copyStarted: { [weak self] in self?.selectionTranslation.copyStarted() },
+                copyFinished: { [weak self] in self?.selectionTranslation.copyFinished($0) }
+            )
+        },
+        onTrigger: { [weak self] app, selection, pointer in
+            guard let self else { return }
+            switch selection {
+            case .passage(let passage):
+                self.selectionTranslation.presentPassage(passage, pointer: pointer)
+            case .deferredCopy:
+                self.selectionTranslation.translate(in: app, anchorPointer: pointer)
+            }
+        }
+    )
 
     init(translationClient: DeepSeekClient.Factory? = nil, pasteboard: NSPasteboard = .general) {
         self.pasteboard = pasteboard
@@ -76,6 +98,7 @@ final class CaptureController: NSObject {
         pins = PinCollection(pasteboard: pasteboard)
         super.init()
         selectionTranslation.confirmDiscard = { [weak self] in self?.confirmDiscardTranslation() ?? false }
+        selectionTranslation.onBeginPresentation = { [weak self] in self?.selectionActionButton.dismiss() }
         pins.didCopy = { [weak self] in self?.didCopyImage?() }
         pins.showTextFeedback = { [weak self] result, rect in self?.showTextFeedback(result, at: rect) }
         pins.didSave = { [weak self] url, rect in
@@ -712,7 +735,12 @@ final class CaptureController: NSObject {
         return true
     }
 
+    func setSelectionIconEnabled(_ enabled: Bool) {
+        selectionActionButton.setEnabled(enabled)
+    }
+
     private func closeTranslationTools() {
+        selectionActionButton.dismiss()
         selectionTranslation.dismiss()
         if transientTool == .translation { dismissTransient() }
         workspaceEditor?.model.stop()
@@ -729,6 +757,7 @@ final class CaptureController: NSObject {
     }
 
     func shutdown() {
+        selectionActionButton.setEnabled(false)
         dismissTransient()
         closeCaptureTools()
         closeTranslationTools()

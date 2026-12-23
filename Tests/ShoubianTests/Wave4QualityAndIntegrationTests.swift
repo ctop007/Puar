@@ -91,9 +91,14 @@ final class Wave4QualityAndIntegrationTests: XCTestCase {
     @MainActor func testSyncIsOptInAndClampsAllControllableDisplaysToTheirSharedRange() async {
         _ = NSApplication.shared
         let hardware = BrightnessRow(id: 1, uuid: nil, name: "背光")
-        let other = BrightnessRow(id: 2, uuid: nil, name: "第二屏") { _ in
-            CGRect(x: -100_000, y: -100_000, width: 2, height: 2)
-        }
+        let other = BrightnessRow(
+            id: 2,
+            uuid: nil,
+            name: "第二屏",
+            colorTable: { _, _ in false },
+            restoreColorTable: { _ in },
+            softwareFrame: { _ in CGRect(x: -100_000, y: -100_000, width: 2, height: 2) }
+        )
         let offline = BrightnessRow(id: 3, uuid: nil, name: "不可调", allowsSoftwareDimming: false)
         hardware.configure((.init { $0 }, 0.7))
         other.configure((.init { $0 }, 0.6))

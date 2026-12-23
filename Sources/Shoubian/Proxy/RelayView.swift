@@ -462,6 +462,8 @@ struct RelayProtocolBadge: View {
         case "vmess": ("VMess", .info)
         case "trojan": ("Trojan", .warning)
         case "hysteria2": ("Hysteria2", .info)
+        case "tuic": ("TUIC", .info)
+        case "anytls": ("AnyTLS", .accent)
         case "ss": ("SS", .accent)
         default: (kind.uppercased(), .neutral)
         }

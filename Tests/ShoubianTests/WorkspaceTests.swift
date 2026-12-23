@@ -61,6 +61,51 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.workspaceWindow?.isVisible == true)
     }
 
+    @MainActor
+    func testHideDockOnMinimizeOrdersOutWorkspaceAndKeepsState() throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let hadPrevious = defaults.object(forKey: "dock.hideWhenBackground") != nil
+        let previousValue = defaults.bool(forKey: "dock.hideWhenBackground")
+        let priorPolicy = NSApp.activationPolicy()
+        defer {
+            if hadPrevious { defaults.set(previousValue, forKey: "dock.hideWhenBackground") }
+            else { defaults.removeObject(forKey: "dock.hideWhenBackground") }
+            _ = NSApp.setActivationPolicy(priorPolicy)
+        }
+
+        let app = AppDelegate()
+        defer {
+            app.hideDockOnMinimize = false
+            app.workspaceWindow?.close()
+            app.settingsWindow?.close()
+            app.shortcuts.shutdown()
+        }
+        app.hideDockOnMinimize = false
+        app.showWorkspace(.clipboard)
+        let window = try XCTUnwrap(app.workspaceWindow)
+        XCTAssertTrue(app.shouldShowDockIcon())
+
+        app.hideDockOnMinimize = true
+        XCTAssertTrue(app.shouldShowDockIcon())
+
+        window.miniaturize(nil)
+        XCTAssertTrue(app.workspaceWindow === window)
+        XCTAssertEqual(app.workspacePage, .clipboard)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertFalse(window.isMiniaturized)
+        XCTAssertFalse(app.shouldShowDockIcon())
+
+        app.showWorkspace()
+        XCTAssertTrue(app.workspaceWindow === window)
+        XCTAssertEqual(app.workspacePage, .clipboard)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(app.shouldShowDockIcon())
+
+        app.hideDockOnMinimize = false
+        XCTAssertTrue(app.shouldShowDockIcon())
+    }
+
     @MainActor private func snapshot(_ view: NSView, _ name: String) async throws {
         for _ in 0..<4 {
             view.layoutSubtreeIfNeeded()

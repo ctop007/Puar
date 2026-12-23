@@ -183,6 +183,219 @@ final class ProxySubscriptionTests: XCTestCase {
         XCTAssertThrowsError(try RelayImport.parse(Data(invalid.utf8), source: UUID(), address: nil, name: "测试"))
     }
 
+    func testIssue1Hysteria2MportNormalizationAndConflictDetection() throws {
+        // 同时携带 mport 与 ports 且值一致时，输出仅保留规范字段 ports，不含 mport。
+        let consistentYAML = """
+        proxies:
+          - name: Hy2-Both
+            type: hysteria2
+            server: demo.invalid
+            port: 35000
+            password: secret-password
+            mport: "35000-39000"
+            ports: "35000-39000"
+            fingerprint: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            sni: www.apple.com
+            skip-cert-verify: false
+            udp: true
+          - name: Hy2-OnlyMport
+            type: hysteria2
+            server: demo.invalid
+            password: secret-password
+            mport: 20000-20100
+            up: 100
+            down: 500
+            hop-interval: 30
+        """
+        let source = try RelayImport.parse(Data(consistentYAML.utf8), source: UUID(), address: nil, name: "Hy2兼容")
+        XCTAssertEqual(source.nodes.count, 2)
+        let first = try XCTUnwrap(JSONSerialization.jsonObject(with: source.nodes[0].config) as? [String: Any])
+        XCTAssertEqual(first["ports"] as? String, "35000-39000")
+        XCTAssertNil(first["mport"])
+        let second = try XCTUnwrap(JSONSerialization.jsonObject(with: source.nodes[1].config) as? [String: Any])
+        XCTAssertEqual(second["port"] as? Int, 20000)
+        XCTAssertEqual(second["ports"] as? String, "20000-20100")
+        XCTAssertEqual(second["up"] as? String, "100")
+        XCTAssertEqual(second["down"] as? String, "500")
+        XCTAssertEqual(second["hop-interval"] as? String, "30")
+        XCTAssertNil(second["mport"])
+
+        // 两者同时存在且值不同时必须报错，避免生成有歧义的节点配置。
+        let conflictYAML = """
+        proxies:
+          - name: Hy2-Conflict
+            type: hysteria2
+            server: demo.invalid
+            port: 35000
+            password: secret-password
+            mport: "35000-39000"
+            ports: "40000-41000"
+        """
+        XCTAssertThrowsError(try RelayImport.parse(Data(conflictYAML.utf8), source: UUID(), address: nil, name: "冲突")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("第 1 个节点"))
+            XCTAssertTrue(error.localizedDescription.contains("hysteria2"))
+            XCTAssertTrue(error.localizedDescription.contains("不一致"))
+            XCTAssertFalse(error.localizedDescription.contains("secret-password"))
+            XCTAssertFalse(error.localizedDescription.contains("demo.invalid"))
+        }
+    }
+
+    func testIssue1ShareLinksCompatibilityAndExtendedProtocols() throws {
+        let uuid = "8e558945-fba1-44cf-89d3-487d244e23b3"
+        let pin = String(repeating: "a", count: 64)
+        let links = [
+            // 直接使用 Issue #1 的脱敏复现链接（含 insecure=0、pcs=、quicSecurity=none、headerType=none、serviceName=）。
+            "vless://\(uuid)@example.invalid:443?type=ws&encryption=none&host=example.invalid&path=%2Fws&headerType=none&quicSecurity=none&serviceName=&security=tls&fp=ios&insecure=0&pcs=&sni=example.invalid#VLESS-Issue1",
+            "vless://\(uuid)@example.invalid:443?type=ws&security=tls&pcs=\(pin)&sni=example.invalid#VLESS-Pin",
+            "vless://\(uuid)@example.invalid:443?type=httpupgrade&security=tls&ed=2048&eh=Sec-WebSocket-Protocol&sni=example.invalid#VLESS-Upgrade",
+            "hysteria2://\(uuid)@example.invalid:35000-39000/?insecure=false&sni=www.apple.com&pinSHA256=\(pin)&mport=35000-39000#Hy2-Authority",
+            "ss://" + b64("aes-128-gcm:pass") + "@example.invalid:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Ddemo.invalid#SS-Obfs",
+            "tuic://\(uuid):tuic-pass@example.invalid:443?congestion_control=bbr&udp_relay_mode=native&alpn=h3&allow_insecure=0&sni=demo.invalid#TUIC-v5",
+            "anytls://anytls-pass@example.invalid:443?sni=demo.invalid&insecure=0&hpkp=\(pin)#AnyTLS-Node"
+        ].joined(separator: "\n")
+
+        let source = try RelayImport.parse(Data(links.utf8), source: UUID(), address: nil, name: "扩展链接测试")
+        XCTAssertEqual(source.nodes.map(\.kind), ["vless", "vless", "vless", "hysteria2", "ss", "tuic", "anytls"])
+
+        func config(_ index: Int) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: source.nodes[index].config) as? [String: Any])
+        }
+        let vlessIssue = try config(0)
+        XCTAssertEqual(vlessIssue["skip-cert-verify"] as? Bool, false)
+        XCTAssertEqual(vlessIssue["client-fingerprint"] as? String, "ios")
+        XCTAssertNil(vlessIssue["fingerprint"])
+        XCTAssertEqual((try config(1))["fingerprint"] as? String, pin)
+        let upgradeWS = try XCTUnwrap((try config(2))["ws-opts"] as? [String: Any])
+        XCTAssertEqual(upgradeWS["v2ray-http-upgrade"] as? Bool, true)
+        XCTAssertEqual(upgradeWS["v2ray-http-upgrade-fast-open"] as? Bool, true)
+        let hy2 = try config(3)
+        XCTAssertEqual(hy2["port"] as? Int, 35000)
+        XCTAssertEqual(hy2["ports"] as? String, "35000-39000")
+        XCTAssertEqual(hy2["fingerprint"] as? String, pin)
+        XCTAssertNil(hy2["mport"])
+        let ss = try config(4)
+        XCTAssertEqual(ss["plugin"] as? String, "obfs")
+        let tuic = try config(5)
+        XCTAssertEqual(tuic["congestion-controller"] as? String, "bbr")
+        XCTAssertEqual(tuic["udp-relay-mode"] as? String, "native")
+        let anytls = try config(6)
+        XCTAssertEqual(anytls["password"] as? String, "anytls-pass")
+        XCTAssertEqual(anytls["fingerprint"] as? String, pin)
+
+        // 遇到未知参数时必须包含序号、协议与键名，且不泄露密码或主机。
+        let badLink = "vless://\(uuid)@secret-host.invalid:443?security=tls&customUnsupportedFlag=secret-val#Bad"
+        XCTAssertThrowsError(try RelayImport.parse(Data(badLink.utf8), source: UUID(), address: nil, name: "错误提示")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("第 1 条"))
+            XCTAssertTrue(error.localizedDescription.contains("VLESS"))
+            XCTAssertTrue(error.localizedDescription.contains("customUnsupportedFlag"))
+            XCTAssertFalse(error.localizedDescription.contains("secret-host.invalid"))
+            XCTAssertFalse(error.localizedDescription.contains("secret-val"))
+        }
+    }
+
+    func testMihomoMetaYAMLFieldsAndCoreValidation() throws {
+        let uuid = "8e558945-fba1-44cf-89d3-487d244e23b3"
+        let yaml = """
+        proxies:
+          - name: VLESS-Meta
+            type: vless
+            server: 127.0.0.1
+            port: 18443
+            uuid: \(uuid)
+            tls: true
+            network: grpc
+            encryption: none
+            fingerprint: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            reality-opts:
+              public-key: "k7gNU3sdo-OL0wNhqoVWhr3g6s1xYv72ol_pe_Unols"
+              short-id: 123456
+            grpc-opts:
+              grpc-service-name: demo
+              ping-interval: 15
+            smux:
+              enabled: false
+            ignored-null: null
+          - name: Hy2-Meta
+            type: hysteria2
+            server: 127.0.0.1
+            port: 35000
+            password: demo-password
+            mport: "35000-35010"
+            ports: "35000-35010"
+            up: 100
+            down: 500
+            hop-interval: 30
+            sni: www.apple.com
+            skip-cert-verify: false
+          - name: TUIC-Meta
+            type: tuic
+            server: 127.0.0.1
+            port: 18444
+            uuid: \(uuid)
+            password: demo-password
+            congestion-controller: bbr
+            udp-relay-mode: native
+            alpn: h3
+          - name: AnyTLS-Meta
+            type: anytls
+            server: 127.0.0.1
+            port: 18445
+            password: demo-password
+            sni: demo.invalid
+          - name: SS-Meta
+            type: ss
+            server: 127.0.0.1
+            port: 18446
+            cipher: aes-128-gcm
+            password: demo-password
+            plugin: obfs
+            plugin-opts:
+              mode: http
+              host: demo.invalid
+        """
+        let source = try RelayImport.parse(Data(yaml.utf8), source: UUID(), address: nil, name: "Meta配置")
+        XCTAssertEqual(source.nodes.count, 5)
+        let vless = try XCTUnwrap(JSONSerialization.jsonObject(with: source.nodes[0].config) as? [String: Any])
+        XCTAssertEqual((vless["reality-opts"] as? [String: Any])?["short-id"] as? String, "123456")
+        XCTAssertEqual((vless["grpc-opts"] as? [String: Any])?["ping-interval"] as? Int, 15)
+        XCTAssertEqual((vless["smux"] as? [String: Any])?["enabled"] as? Bool, false)
+        let tuic = try XCTUnwrap(JSONSerialization.jsonObject(with: source.nodes[2].config) as? [String: Any])
+        XCTAssertEqual(tuic["alpn"] as? [String], ["h3"])
+
+        // 未知字段报错应包含序号、协议和字段名，且不泄露凭据。
+        let badYAML = """
+        proxies:
+          - name: Bad-Node
+            type: vless
+            server: secret.invalid
+            port: 443
+            uuid: \(uuid)
+            customUnsupportedFlag: true
+        """
+        XCTAssertThrowsError(try RelayImport.parse(Data(badYAML.utf8), source: UUID(), address: nil, name: "未知字段")) { error in
+            XCTAssertTrue(error.localizedDescription.contains("第 1 个节点"))
+            XCTAssertTrue(error.localizedDescription.contains("vless"))
+            XCTAssertTrue(error.localizedDescription.contains("customUnsupportedFlag"))
+            XCTAssertFalse(error.localizedDescription.contains("secret.invalid"))
+            XCTAssertFalse(error.localizedDescription.contains(uuid))
+        }
+
+        // 若本机存在 Mihomo 可执行文件，使用真实核心执行 -t 校验。
+        let bundled = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("dist/Puar.app/Contents/Helpers/mihomo").path
+        let executable = ProcessInfo.processInfo.environment["SHOUBIAN_TEST_MIHOMO"]
+            ?? (FileManager.default.isExecutableFile(atPath: bundled) ? bundled : nil)
+        if let executable {
+            var library = RelayLibrary()
+            library.replace(source)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let actual = RelayCoreConfig(library: library, route: .rule, port: 17893, controller: 19843, token: "test")
+            try RelayFiles.store(actual.data(), at: dir.appendingPathComponent("config.json"))
+            try ProxyController.validateCore(executable, directory: dir)
+        }
+    }
+
     func testDuplicateNodeNamesAreAutomaticallyDeduplicated() throws {
         let id = "8e558945-fba1-44cf-89d3-487d244e23b3"
         let links = [

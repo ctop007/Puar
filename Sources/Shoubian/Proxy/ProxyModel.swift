@@ -232,14 +232,31 @@ enum RelayImport {
               let rows = object["proxies"] as? [[String: Any]], !rows.isEmpty, rows.count <= 512 else {
             throw RelayError("需要含 proxies 的 Mihomo YAML 或 JSON 配置（1 至 512 个节点）。")
         }
-        let kinds = ["http","socks5","ss","trojan","vmess","vless","hysteria2"]
-        let keys = ["tcp-fast-open","tfo","mptcp","tls-fingerprint","authenticated-length","xudp","global-padding","type","server","port","username","password","cipher","uuid","alterId","tls","servername","sni","udp","network","skip-cert-verify","flow","client-fingerprint","packet-encoding"]
+        let kinds = ["http", "socks5", "ss", "trojan", "vmess", "vless", "hysteria2", "tuic", "anytls"]
+        let keys = ["tfo", "mptcp", "tls-fingerprint", "authenticated-length", "xudp", "global-padding", "type", "server", "port", "username", "password", "cipher", "uuid", "alterId", "tls", "servername", "sni", "udp", "network", "skip-cert-verify", "name-cert-verify", "fingerprint", "flow", "client-fingerprint", "packet-encoding", "packet-addr", "encryption", "ip-version", "interface-name", "routing-mark", "udp-over-tcp", "udp-over-tcp-version"]
+        let hysteria2Keys = ["ports", "hop-interval", "up", "down", "obfs", "obfs-password", "obfs-min-packet-size", "obfs-max-packet-size", "cwnd", "bbr-profile", "udp-mtu", "handshake-timeout", "initial-stream-receive-window", "max-stream-receive-window", "initial-connection-receive-window", "max-connection-receive-window"]
+        let tuicKeys = ["token", "ip", "heartbeat-interval", "reduce-rtt", "request-timeout", "udp-relay-mode", "congestion-controller", "disable-sni", "max-udp-relay-packet-size", "fast-open", "max-open-streams", "cwnd", "bbr-profile", "recv-window-conn", "recv-window", "disable-mtu-discovery", "max-datagram-frame-size", "udp-over-stream", "udp-over-stream-version"]
+        let anytlsKeys = ["client-metadata", "idle-session-check-interval", "idle-session-timeout", "min-idle-session", "disable-reuse"]
         var names = Set<String>()
         let nodes = try rows.enumerated().map { index, row -> RelayNode in
             guard let rawName = row["name"] as? String, !rawName.isEmpty,
                   let kind = row["type"] as? String, kinds.contains(kind),
-                  let server = row["server"] as? String, !server.isEmpty,
-                  let port = (row["port"] as? Int) ?? (row["port"] as? String).flatMap(Int.init), (1...65535).contains(port) else {
+                  let server = row["server"] as? String, !server.isEmpty else {
+                throw RelayError("第 \(index + 1) 个节点的名称、协议、主机或端口无效。")
+            }
+            var resolvedPorts: String?
+            if kind == "hysteria2" {
+                let portsText = Self.nonEmptyStringOrNumber(row["ports"])
+                let mportText = Self.nonEmptyStringOrNumber(row["mport"])
+                if let portsText, let mportText, portsText != mportText {
+                    throw RelayError("第 \(index + 1) 个节点（hysteria2）的 ports 与 mport 端口范围不一致。")
+                }
+                resolvedPorts = portsText ?? mportText
+            }
+            let rawPort = (row["port"] as? Int) ?? (row["port"] as? String).flatMap(Int.init)
+            let fallbackPort = kind == "hysteria2" ? resolvedPorts.flatMap(Self.firstPort(in:)) : nil
+            guard let port = (rawPort.flatMap { (1...65535).contains($0) ? $0 : nil }) ?? fallbackPort,
+                  (1...65535).contains(port) else {
                 throw RelayError("第 \(index + 1) 个节点的名称、协议、主机或端口无效。")
             }
             // 订阅中偶发重名节点时自动追加序号去重，避免整份订阅无法导入。
@@ -249,24 +266,154 @@ enum RelayImport {
                 while !names.insert("\(rawName) (\(suffix))").inserted { suffix += 1 }
                 name = "\(rawName) (\(suffix))"
             }
-            let nodeKeys = kind == "hysteria2" ? keys + ["ports","obfs","obfs-password","fingerprint"] : keys
+            let extraScalarKeys: [String] = switch kind {
+            case "hysteria2": hysteria2Keys
+            case "ss": ["plugin"]
+            case "tuic": tuicKeys
+            case "anytls": anytlsKeys
+            default: []
+            }
+            let nodeKeys = keys + extraScalarKeys
             var safe = row.filter { nodeKeys.contains($0.key) && ($0.value is String || $0.value is NSNumber) }
             safe["port"] = port
+            // 将旧版布尔别名归一化为 Mihomo 规范键名 tfo，避免输出冗余键。
+            if kind != "tuic", safe["tfo"] == nil {
+                for alias in ["tcp-fast-open", "fast-open"] {
+                    if let flag = row[alias] as? NSNumber, Self.isBooleanNumber(flag) {
+                        safe["tfo"] = flag.boolValue
+                        break
+                    }
+                }
+            }
+            if kind == "hysteria2" {
+                if let resolvedPorts { safe["ports"] = resolvedPorts }
+                for field in ["hop-interval", "up", "down"] {
+                    if let text = Self.nonEmptyStringOrNumber(row[field]) {
+                        safe[field] = text
+                    }
+                }
+            }
+            if let alpn = row["alpn"] as? [String] {
+                safe["alpn"] = alpn
+            } else if let alpnSingle = row["alpn"] as? String, !alpnSingle.isEmpty {
+                safe["alpn"] = [alpnSingle]
+            }
             if let options = row["ws-opts"] as? [String: Any] {
-                var ws = [String:Any]()
-                ws["path"] = options["path"] as? String
-                ws["headers"] = options["headers"] as? [String:String]
+                var ws = [String: Any]()
+                if let path = options["path"] as? String { ws["path"] = path }
+                if let headers = options["headers"] as? [String: String] { ws["headers"] = headers }
+                if let maxEarly = options["max-early-data"] as? NSNumber, !Self.isBooleanNumber(maxEarly) { ws["max-early-data"] = maxEarly.intValue }
+                if let headerName = options["early-data-header-name"] as? String { ws["early-data-header-name"] = headerName }
+                if let upgrade = options["v2ray-http-upgrade"] as? NSNumber, Self.isBooleanNumber(upgrade) { ws["v2ray-http-upgrade"] = upgrade.boolValue }
+                if let fastOpen = options["v2ray-http-upgrade-fast-open"] as? NSNumber, Self.isBooleanNumber(fastOpen) { ws["v2ray-http-upgrade-fast-open"] = fastOpen.boolValue }
                 safe["ws-opts"] = ws
             }
-            if let options = row["grpc-opts"] as? [String: String] { safe["grpc-opts"] = options.filter { $0.key == "grpc-service-name" } }
-            if let options = row["reality-opts"] as? [String:String] { safe["reality-opts"] = options.filter { ["public-key","short-id"].contains($0.key) } }
+            if kind == "vless", let wsHeaders = row["ws-headers"] as? [String: String] {
+                safe["ws-headers"] = wsHeaders
+            }
+            if let options = row["grpc-opts"] as? [String: Any] {
+                var grpc = [String: Any]()
+                for key in ["grpc-service-name", "grpc-user-agent"] {
+                    if let text = options[key] as? String { grpc[key] = text }
+                }
+                for key in ["ping-interval", "max-connections", "min-streams", "max-streams"] {
+                    if let num = options[key] as? NSNumber, !Self.isBooleanNumber(num) { grpc[key] = num.intValue }
+                }
+                safe["grpc-opts"] = grpc
+            }
+            if let options = row["reality-opts"] as? [String: Any] {
+                var reality = [String: Any]()
+                if let key = options["public-key"] as? String { reality["public-key"] = key }
+                if let shortID = Self.stringOrNumber(options["short-id"]) { reality["short-id"] = shortID }
+                if let pq = options["support-x25519mlkem768"] as? NSNumber, Self.isBooleanNumber(pq) {
+                    reality["support-x25519mlkem768"] = pq.boolValue
+                }
+                safe["reality-opts"] = reality
+            }
+            if let options = row["http-opts"] as? [String: Any] {
+                var httpOpts = [String: Any]()
+                if let method = options["method"] as? String { httpOpts["method"] = method }
+                if let paths = options["path"] as? [String] { httpOpts["path"] = paths }
+                else if let path = options["path"] as? String { httpOpts["path"] = [path] }
+                if let headers = options["headers"] as? [String: [String]] { httpOpts["headers"] = headers }
+                else if let headers = options["headers"] as? [String: String] { httpOpts["headers"] = headers.mapValues { [$0] } }
+                safe["http-opts"] = httpOpts
+            }
+            if let options = row["h2-opts"] as? [String: Any] {
+                var h2Opts = [String: Any]()
+                if let path = options["path"] as? String { h2Opts["path"] = path }
+                if let hosts = options["host"] as? [String] { h2Opts["host"] = hosts }
+                else if let host = options["host"] as? String { h2Opts["host"] = [host] }
+                safe["h2-opts"] = h2Opts
+            }
+            if let options = row["xhttp-opts"] as? [String: Any], JSONSerialization.isValidJSONObject(options) {
+                safe["xhttp-opts"] = options
+            }
+            if let options = row["ech-opts"] as? [String: Any] {
+                var ech = [String: Any]()
+                if let enable = options["enable"] as? NSNumber, Self.isBooleanNumber(enable) { ech["enable"] = enable.boolValue }
+                if let config = options["config"] as? String { ech["config"] = config }
+                if let queryName = options["query-server-name"] as? String { ech["query-server-name"] = queryName }
+                safe["ech-opts"] = ech
+            }
+            if let options = row["smux"] as? [String: Any] {
+                var smux = [String: Any]()
+                for key in ["enabled", "padding", "statistic", "only-tcp"] {
+                    if let flag = options[key] as? NSNumber, Self.isBooleanNumber(flag) { smux[key] = flag.boolValue }
+                }
+                if let proto = options["protocol"] as? String { smux["protocol"] = proto }
+                for key in ["max-connections", "min-streams", "max-streams"] {
+                    if let num = options[key] as? NSNumber, !Self.isBooleanNumber(num) { smux[key] = num.intValue }
+                }
+                if let brutal = options["brutal-opts"] as? [String: Any] {
+                    var safeBrutal = [String: Any]()
+                    if let enabled = brutal["enabled"] as? NSNumber, Self.isBooleanNumber(enabled) { safeBrutal["enabled"] = enabled.boolValue }
+                    if let up = Self.nonEmptyStringOrNumber(brutal["up"]) { safeBrutal["up"] = up }
+                    if let down = Self.nonEmptyStringOrNumber(brutal["down"]) { safeBrutal["down"] = down }
+                    smux["brutal-opts"] = safeBrutal
+                }
+                safe["smux"] = smux
+            }
+            if kind == "ss", let options = row["plugin-opts"] as? [String: Any], JSONSerialization.isValidJSONObject(options) {
+                safe["plugin-opts"] = options
+            }
+            if kind == "http", let headers = row["headers"] as? [String: String] {
+                safe["headers"] = headers
+            }
+            if kind == "trojan", let options = row["ss-opts"] as? [String: Any] {
+                var ssOpts = [String: Any]()
+                if let enabled = options["enabled"] as? NSNumber, Self.isBooleanNumber(enabled) { ssOpts["enabled"] = enabled.boolValue }
+                if let method = options["method"] as? String { ssOpts["method"] = method }
+                if let password = options["password"] as? String { ssOpts["password"] = password }
+                safe["ss-opts"] = ssOpts
+            }
             // 遇到不兼容的传输设置直接拒绝，以免改变认证或路由行为。
-            if let alpn = row["alpn"] as? [String] { safe["alpn"] = alpn }
-            if ["ss","trojan","hysteria2"].contains(kind), (row["password"] as? String)?.isEmpty != false { throw RelayError("第 \(index + 1) 个节点缺少认证参数。") }
-            if kind == "ss", (row["cipher"] as? String)?.isEmpty != false { throw RelayError("第 \(index + 1) 个节点缺少加密方式。") }
-            if ["vmess","vless"].contains(kind), UUID(uuidString:row["uuid"] as? String ?? "") == nil { throw RelayError("第 \(index + 1) 个节点缺少有效的 UUID。") }
-            let supported = Set(nodeKeys + ["name","region","country","alpn","ws-opts","grpc-opts","reality-opts"])
-            guard Set(row.keys).isSubset(of: supported) else { throw RelayError("第 \(index + 1) 个节点含当前版本未支持的参数。") }
+            if ["ss", "trojan", "hysteria2", "anytls"].contains(kind), (row["password"] as? String)?.isEmpty != false {
+                throw RelayError("第 \(index + 1) 个节点缺少认证参数。")
+            }
+            if kind == "ss", (row["cipher"] as? String)?.isEmpty != false {
+                throw RelayError("第 \(index + 1) 个节点缺少加密方式。")
+            }
+            if kind == "tuic" {
+                let hasToken = (row["token"] as? String)?.isEmpty == false
+                let hasUUID = UUID(uuidString: row["uuid"] as? String ?? "") != nil
+                guard hasToken || hasUUID else { throw RelayError("第 \(index + 1) 个节点缺少有效的认证参数。") }
+            }
+            if ["vmess", "vless"].contains(kind), UUID(uuidString: row["uuid"] as? String ?? "") == nil {
+                throw RelayError("第 \(index + 1) 个节点缺少有效的 UUID。")
+            }
+            var accepted = nodeKeys + ["name", "region", "country", "alpn", "ws-opts", "grpc-opts", "reality-opts", "http-opts", "h2-opts", "xhttp-opts", "ech-opts", "smux", "tcp-fast-open", "fast-open"]
+            if kind == "hysteria2" { accepted.append("mport") }
+            if kind == "vless" { accepted.append("ws-headers") }
+            if kind == "ss" { accepted.append("plugin-opts") }
+            if kind == "http" { accepted.append("headers") }
+            if kind == "trojan" { accepted.append("ss-opts") }
+            let supported = Set(accepted)
+            let presentKeys = Set(row.compactMap { $0.value is NSNull ? nil : $0.key })
+            guard presentKeys.isSubset(of: supported) else {
+                let unsupported = presentKeys.subtracting(supported).sorted()
+                throw RelayError("第 \(index + 1) 个节点（\(kind)）含当前版本未支持的参数：\(unsupported.joined(separator: "、"))。")
+            }
             let hash = SHA256.hash(data: Data((source.uuidString + "/" + name).utf8)).prefix(16)
             return RelayNode(id: hash.map { String(format: "%02x", $0) }.joined(), name: name, kind: kind, region: row["region"] as? String ?? row["country"] as? String,
                              config: try JSONSerialization.data(withJSONObject: safe, options: [.sortedKeys]))
@@ -286,6 +433,28 @@ enum RelayImport {
                            originalRules: originalRules == rules ? nil : originalRules,
                            clientOptions: clientOptions, ipv6: object["ipv6"] as? Bool,
                            unifiedDelay: object["unified-delay"] as? Bool, updated: Date())
+    }
+
+    /// 区分 JSON/YAML 解析产生的布尔值与普通数值。
+    private static func isBooleanNumber(_ number: NSNumber) -> Bool {
+        CFGetTypeID(number) == CFBooleanGetTypeID()
+    }
+
+    private static func stringOrNumber(_ value: Any?) -> String? {
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber, !isBooleanNumber(number) { return number.stringValue }
+        return nil
+    }
+
+    private static func nonEmptyStringOrNumber(_ value: Any?) -> String? {
+        guard let text = stringOrNumber(value)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
+    private static func firstPort(in ports: String) -> Int? {
+        let token = ports.split(whereSeparator: { $0 == "," || $0 == "-" }).first.map(String.init) ?? ""
+        guard let port = Int(token), (1...65535).contains(port) else { return nil }
+        return port
     }
 
     /// 根据订阅内 proxy-groups 的默认出口推断各策略组的实际行为（直连、拦截或代理）。
