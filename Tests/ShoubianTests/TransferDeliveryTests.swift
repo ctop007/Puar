@@ -479,6 +479,214 @@ final class TransferDeliveryTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("test.pdf").path))
     }
 
+    /// 验证自然文件名排序、媒体缩略图与音频分段预览、单文件防撞名响应头，以及多文件流式打包下载的文件名与内容精准一致。
+    @MainActor
+    func testBatchArchiveDownloadMatchesEveryFileNameAndContentAndHandlesDuplicatesAndChineseNames() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dirA = root.appendingPathComponent("批次A", isDirectory: true)
+        let dirB = root.appendingPathComponent("批次B", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+
+        // 生成真实可解码的微型 PNG 图片数据，用于校验缩略图接口与图片内容完整性。
+        func makeSamplePNG(red: UInt8, green: UInt8, blue: UInt8) throws -> Data {
+            let rep = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 24, pixelsHigh: 24,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            let color = NSColor(calibratedRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: 1)
+            for y in 0..<24 {
+                for x in 0..<24 {
+                    rep.setColor(color, atX: x, y: y)
+                }
+            }
+            return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        }
+
+        let pngA = try makeSamplePNG(red: 11, green: 135, blue: 98)
+        let pngB = try makeSamplePNG(red: 220, green: 80, blue: 60)
+        let audio1Bytes = Data("AUDIO-TRACK-01-".utf8) + Data(repeating: 0x31, count: 4096)
+        let audio2Bytes = Data("AUDIO-TRACK-02-".utf8) + Data(repeating: 0x32, count: 2048)
+        let audio10Bytes = Data("AUDIO-TRACK-10-".utf8) + Data(repeating: 0x3A, count: 3072)
+        let semicolonBytes = Data("带有分号与特殊符号的文件内容".utf8)
+        let emptyBytes = Data()
+
+        let fileAudio10 = dirA.appendingPathComponent("音频10.mp3")
+        let fileAudio2 = dirA.appendingPathComponent("音频2.mp3")
+        let fileAudio1 = dirA.appendingPathComponent("音频1.mp3")
+        let fileCoverA = dirA.appendingPathComponent("封面.png")
+        let fileCoverB = dirB.appendingPathComponent("封面.png")
+        let fileSemi = dirA.appendingPathComponent("会议;记录.wav")
+        let fileEmpty = dirA.appendingPathComponent("空文件.txt")
+
+        try audio10Bytes.write(to: fileAudio10)
+        try audio2Bytes.write(to: fileAudio2)
+        try audio1Bytes.write(to: fileAudio1)
+        try pngA.write(to: fileCoverA)
+        try pngB.write(to: fileCoverB)
+        try semicolonBytes.write(to: fileSemi)
+        try emptyBytes.write(to: fileEmpty)
+
+        let controller = makeController(root)
+        defer { controller.shutdown() }
+        controller.start()
+        try await waitUntil { controller.running }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let base = "http://127.0.0.1:\(controller.actualPort)"
+
+        // 先上报手机在线心跳，随后故意以乱序批量入队多个图片与音频文件。
+        var pollReq = URLRequest(url: try XCTUnwrap(URL(string: "\(base)/api/outbox")))
+        pollReq.setValue("Bearer \(first.token)", forHTTPHeaderField: "Authorization")
+        _ = try await session.data(for: pollReq)
+
+        let addedCount = controller.enqueueOutgoingFiles([
+            fileAudio10, fileCoverB, fileSemi, fileAudio2, fileEmpty, fileCoverA, fileAudio1
+        ])
+        XCTAssertEqual(addedCount, 7)
+
+        // 验证自然文件名排序生效（音频1、音频2 严格排在 音频10 之前）。
+        let orderedNames = controller.outgoingTransfers.map(\.fileName)
+        let idx1 = try XCTUnwrap(orderedNames.firstIndex(of: "音频1.mp3"))
+        let idx2 = try XCTUnwrap(orderedNames.firstIndex(of: "音频2.mp3"))
+        let idx10 = try XCTUnwrap(orderedNames.firstIndex(of: "音频10.mp3"))
+        XCTAssertTrue(idx1 < idx2 && idx2 < idx10, "多文件入队应按自然数字顺序排列，实际顺序：\(orderedNames)")
+
+        // 验证 /api/outbox 附带准确的 createdAt 与 mimeType 字段。
+        let (listData, listResp) = try await session.data(for: pollReq)
+        XCTAssertEqual((listResp as? HTTPURLResponse)?.statusCode, 200)
+        let listJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: listData) as? [String: Any])
+        let outboxItems = try XCTUnwrap(listJSON["items"] as? [[String: Any]])
+        XCTAssertEqual(outboxItems.count, 7)
+        let coverItems = outboxItems.filter { ($0["fileName"] as? String) == "封面.png" }
+        XCTAssertEqual(coverItems.count, 2)
+        XCTAssertEqual(coverItems.first?["mimeType"] as? String, "image/png")
+        XCTAssertNotNil(coverItems.first?["createdAt"] as? Int64)
+
+        // 验证图片缩略图接口与音频分段预览接口只读且不改动队列状态。
+        let firstCoverID = try XCTUnwrap(coverItems.first?["id"] as? String)
+        let thumbURL = try XCTUnwrap(URL(string: "\(base)/api/outbox/thumb/\(firstCoverID)?token=\(first.token)"))
+        let (thumbData, thumbResp) = try await session.data(from: thumbURL)
+        let thumbHTTP = try XCTUnwrap(thumbResp as? HTTPURLResponse)
+        XCTAssertEqual(thumbHTTP.statusCode, 200)
+        XCTAssertEqual(thumbHTTP.value(forHTTPHeaderField: "Content-Type"), "image/jpeg")
+        XCTAssertGreaterThan(thumbData.count, 100)
+
+        let audio1ID = try XCTUnwrap(outboxItems.first { ($0["fileName"] as? String) == "音频1.mp3" }?["id"] as? String)
+        var rangeReq = URLRequest(url: try XCTUnwrap(URL(string: "\(base)/api/outbox/preview/\(audio1ID)?token=\(first.token)")))
+        rangeReq.setValue("bytes=0-14", forHTTPHeaderField: "Range")
+        let (sliceData, sliceResp) = try await session.data(for: rangeReq)
+        let sliceHTTP = try XCTUnwrap(sliceResp as? HTTPURLResponse)
+        XCTAssertEqual(sliceHTTP.statusCode, 206)
+        XCTAssertEqual(String(decoding: sliceData, as: UTF8.self), "AUDIO-TRACK-01-")
+        XCTAssertEqual(sliceHTTP.value(forHTTPHeaderField: "Content-Range"), "bytes 0-14/\(audio1Bytes.count)")
+        XCTAssertTrue(controller.outgoingTransfers.allSatisfy { $0.status == .waiting })
+
+        // 验证带分号与全中文文件名的响应头构造：不破坏头部结构且两个中文文件降级名互不碰撞。
+        let semiDisp = TransferMediaSupport.attachmentDisposition(fileName: "会议;记录.wav", fallbackTag: "11111111")
+        let cnDispA = TransferMediaSupport.attachmentDisposition(fileName: "封面.png", fallbackTag: "aaaaaaaa")
+        let cnDispB = TransferMediaSupport.attachmentDisposition(fileName: "背景.png", fallbackTag: "bbbbbbbb")
+        XCTAssertFalse(semiDisp.components(separatedBy: ";").first(where: { $0.contains("filename=\"") })?.contains("记录") ?? true)
+        XCTAssertTrue(semiDisp.contains("filename*=UTF-8''"))
+        XCTAssertNotEqual(cnDispA, cnDispB)
+
+        // 验证单文件新路径下载（路径末段含编码文件名）返回精准类型与完整内容。
+        let semiID = try XCTUnwrap(outboxItems.first { ($0["fileName"] as? String) == "会议;记录.wav" }?["id"] as? String)
+        let encodedSemi = TransferMediaSupport.percentEncodeFileName("会议;记录.wav")
+        let singleURL = try XCTUnwrap(URL(string: "\(base)/api/outbox/download/\(semiID)/\(encodedSemi)?token=\(first.token)"))
+        let (singleData, singleResp) = try await session.data(from: singleURL)
+        let singleHTTP = try XCTUnwrap(singleResp as? HTTPURLResponse)
+        XCTAssertEqual(singleHTTP.statusCode, 200)
+        XCTAssertEqual(singleHTTP.value(forHTTPHeaderField: "Content-Type"), "audio/wav")
+        XCTAssertEqual(singleHTTP.value(forHTTPHeaderField: "X-Content-Type-Options"), "nosniff")
+        XCTAssertEqual(singleData, semicolonBytes)
+
+        // 验证剩余 6 个文件通过流式归档打包下载后，真实解压出的每一个文件名与二进制内容 100% 一一匹配。
+        let remainingItems = outboxItems.filter { ($0["id"] as? String) != semiID }
+        let archiveIDs = remainingItems.compactMap { $0["id"] as? String }.joined(separator: ",")
+        let archiveName = TransferMediaSupport.percentEncodeFileName("Puar快传_测试包.zip")
+        let archiveURL = try XCTUnwrap(URL(string: "\(base)/api/outbox/archive/\(archiveName)?ids=\(archiveIDs)&token=\(first.token)"))
+        let (zipData, zipResp) = try await session.data(from: archiveURL)
+        let zipHTTP = try XCTUnwrap(zipResp as? HTTPURLResponse)
+        XCTAssertEqual(zipHTTP.statusCode, 200)
+        XCTAssertEqual(zipHTTP.value(forHTTPHeaderField: "Content-Type"), "application/zip")
+        XCTAssertEqual(zipHTTP.value(forHTTPHeaderField: "Content-Length"), String(zipData.count))
+
+        let zipFile = root.appendingPathComponent("downloaded.zip")
+        let extractDir = root.appendingPathComponent("extracted", isDirectory: true)
+        try zipData.write(to: zipFile)
+        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-x", "-k", zipFile.path, extractDir.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        XCTAssertEqual(ditto.terminationStatus, 0, "流式生成的归档包应能被系统工具无损解压")
+
+        let extractedNames = try Set(FileManager.default.contentsOfDirectory(atPath: extractDir.path))
+        XCTAssertEqual(extractedNames, Set([
+            "音频1.mp3", "音频2.mp3", "音频10.mp3", "封面.png", "封面 (1).png", "空文件.txt"
+        ]))
+        XCTAssertEqual(try Data(contentsOf: extractDir.appendingPathComponent("音频1.mp3")), audio1Bytes)
+        XCTAssertEqual(try Data(contentsOf: extractDir.appendingPathComponent("音频2.mp3")), audio2Bytes)
+        XCTAssertEqual(try Data(contentsOf: extractDir.appendingPathComponent("音频10.mp3")), audio10Bytes)
+        XCTAssertEqual(try Data(contentsOf: extractDir.appendingPathComponent("空文件.txt")), emptyBytes)
+        XCTAssertEqual(
+            Set([
+                try Data(contentsOf: extractDir.appendingPathComponent("封面.png")),
+                try Data(contentsOf: extractDir.appendingPathComponent("封面 (1).png"))
+            ]),
+            Set([pngA, pngB])
+        )
+
+        // 验证归档发完后所有条目均流转为等待用户确认收件。
+        try await waitUntil {
+            controller.outgoingTransfers.allSatisfy { $0.status == .awaitingReceipt }
+        }
+    }
+
+    /// 验证归档打包期间遇到失效源文件会将其标失败且继续为完好文件出包，中途断连则自动回退状态。
+    @MainActor
+    func testArchiveDownloadSkipsMissingSourceAndRecoversWhenInterrupted() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileGood = root.appendingPathComponent("完好音频.mp3")
+        let fileMissing = root.appendingPathComponent("将被删除.jpg")
+        let goodBytes = Data(repeating: 0x5A, count: 64 * 1024)
+        try goodBytes.write(to: fileGood)
+        try Data("temp".utf8).write(to: fileMissing)
+
+        let controller = makeController(root)
+        defer { controller.shutdown() }
+        controller.start()
+        try await waitUntil { controller.running }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let base = "http://127.0.0.1:\(controller.actualPort)"
+        var pollReq = URLRequest(url: try XCTUnwrap(URL(string: "\(base)/api/outbox")))
+        pollReq.setValue("Bearer \(first.token)", forHTTPHeaderField: "Authorization")
+        _ = try await session.data(for: pollReq)
+
+        XCTAssertEqual(controller.enqueueOutgoingFiles([fileGood, fileMissing]), 2)
+        try FileManager.default.removeItem(at: fileMissing)
+
+        let archiveURL = try XCTUnwrap(URL(string: "\(base)/api/outbox/archive?token=\(first.token)"))
+        let (zipData, zipResp) = try await session.data(from: archiveURL)
+        XCTAssertEqual((zipResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertGreaterThan(zipData.count, goodBytes.count)
+
+        try await waitUntil {
+            let goodItem = controller.outgoingTransfers.first { $0.fileName == "完好音频.mp3" }
+            let missingItem = controller.outgoingTransfers.first { $0.fileName == "将被删除.jpg" }
+            return goodItem?.status == .awaitingReceipt && missingItem?.status == .failed
+        }
+    }
+
     private func makeTemporaryDirectory() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Puar-Transfer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

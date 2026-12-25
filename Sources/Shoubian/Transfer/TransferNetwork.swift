@@ -339,9 +339,14 @@ protocol TransferServerDelegate: AnyObject {
     func transferDidFail(id: UUID, reason: String)
     func outboxItems(for device: TransferTrustedDevice) -> [OutgoingTransferItem]
     func outboxDownloadTarget(id: UUID, for device: TransferTrustedDevice, attempt: UUID) -> OutgoingTransferItem?
+    func outboxPreviewTarget(id: UUID, for device: TransferTrustedDevice) -> OutgoingTransferItem?
+    func outboxArchiveTargets(ids: [UUID]?, for device: TransferTrustedDevice, attempt: UUID) -> [OutgoingTransferItem]
     func isSending(id: UUID, attempt: UUID) -> Bool
     func outgoingDidProgress(id: UUID, attempt: UUID, sentBytes: Int64)
+    func outgoingBatchDidProgress(id: UUID, attempt: UUID, sentBytes: Int64)
+    func outgoingBatchDidFinish(ids: [UUID], attempt: UUID)
     func outgoingInterrupted(id: UUID, attempt: UUID, fileError: String?)
+    func outgoingBatchInterrupted(ids: [UUID], attempt: UUID, fileError: String?)
     func outgoingDidAck(id: UUID, by device: TransferTrustedDevice) -> Bool
     func didReceiveSharedText(_ text: String, from device: TransferTrustedDevice, completion: @escaping (Bool) -> Void)
 }
@@ -488,7 +493,7 @@ final class TransferHTTPServer {
 
 /// 单个 HTTP 连接的流式状态机，大文件上传时直接逐块落盘，避免占用内存。
 private final class HTTPConnectionSession {
-    private static let maxHeaderBytes = 32 * 1024
+    private static let maxHeaderBytes = 64 * 1024
     private static let maxJSONBodyBytes = 64 * 1024
     private static let readChunkSize = 256 * 1024
 
@@ -521,6 +526,17 @@ private final class HTTPConnectionSession {
     private var downloadSentBytes: Int64 = 0
     private var downloadTotalBytes: Int64 = 0
     private var downloadLastReport: Date = .distantPast
+
+    // 流式归档打包下载状态字段。
+    private var archivePlan: TransferZipArchivePlan?
+    private var archiveEntryIndex = 0
+    private var archiveEntryHandle: FileHandle?
+    private var archiveEntrySentBytes: UInt64 = 0
+    private var archiveTrackedItemIDs: [UUID] = []
+
+    // 只读媒体预览流式读取状态字段。
+    private var previewFileHandle: FileHandle?
+    private var previewRemainingBytes: Int64 = 0
 
     var identifier: ObjectIdentifier { ObjectIdentifier(self) }
 
@@ -647,7 +663,21 @@ private final class HTTPConnectionSession {
         case ("GET", "/api/outbox"):
             handleOutboxList(headers: headers)
         case ("GET", "/api/outbox/download"):
-            handleOutboxDownload(headers: headers, queryString: queryString)
+            handleOutboxDownload(headers: headers, queryString: queryString, pathItemID: nil)
+        case ("GET", let p) where p.hasPrefix("/api/outbox/download/"):
+            handleOutboxDownload(headers: headers, queryString: queryString, pathItemID: extractPathUUID(after: "/api/outbox/download/", in: p))
+        case ("GET", "/api/outbox/archive"):
+            handleOutboxArchive(headers: headers, queryString: queryString, requestedArchiveName: nil)
+        case ("GET", let p) where p.hasPrefix("/api/outbox/archive/"):
+            let rawSegment = String(p.dropFirst("/api/outbox/archive/".count))
+            let decodedName = rawSegment.removingPercentEncoding ?? rawSegment
+            handleOutboxArchive(headers: headers, queryString: queryString, requestedArchiveName: decodedName)
+        case ("GET", let p) where p.hasPrefix("/api/outbox/thumb/"):
+            handleOutboxThumb(headers: headers, queryString: queryString, pathItemID: extractPathUUID(after: "/api/outbox/thumb/", in: p))
+        case ("GET", let p) where p.hasPrefix("/api/outbox/preview/"):
+            handleOutboxPreview(headers: headers, queryString: queryString, pathItemID: extractPathUUID(after: "/api/outbox/preview/", in: p), headOnly: false)
+        case ("HEAD", let p) where p.hasPrefix("/api/outbox/preview/"):
+            handleOutboxPreview(headers: headers, queryString: queryString, pathItemID: extractPathUUID(after: "/api/outbox/preview/", in: p), headOnly: true)
         case ("POST", "/api/outbox/ack"):
             let length = Int(headers["content-length"] ?? "") ?? initialBody.count
             if length < 0 || length > Self.maxJSONBodyBytes {
@@ -759,7 +789,9 @@ private final class HTTPConnectionSession {
                 "fileName": item.fileName,
                 "size": item.size,
                 "status": item.status.rawValue,
-                "sentBytes": item.sentBytes
+                "sentBytes": item.sentBytes,
+                "createdAt": Int64((item.createdAt.timeIntervalSince1970 * 1000).rounded()),
+                "mimeType": TransferMediaSupport.mimeType(for: item.fileName)
             ]
         }
         sendJSON(status: 200, body: [
@@ -769,7 +801,14 @@ private final class HTTPConnectionSession {
         ])
     }
 
-    private func handleOutboxDownload(headers: [String: String], queryString: String) {
+    private func extractPathUUID(after prefix: String, in path: String) -> String? {
+        guard path.hasPrefix(prefix) else { return nil }
+        let remainder = path.dropFirst(prefix.count)
+        let firstSegment = remainder.split(separator: "/", maxSplits: 1).first
+        return firstSegment.map(String.init)
+    }
+
+    private func handleOutboxDownload(headers: [String: String], queryString: String, pathItemID: String?) {
         guard let delegate else {
             sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
             return
@@ -781,7 +820,7 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
-        guard let idString = params["id"], let itemID = UUID(uuidString: idString),
+        guard let idString = pathItemID ?? params["id"], let itemID = UUID(uuidString: idString),
               let target = delegate.outboxDownloadTarget(id: itemID, for: device, attempt: downloadAttempt) else {
             sendJSON(status: 404, body: ["ok": false, "error": "待发送文件不存在或已取消"])
             return
@@ -801,17 +840,15 @@ private final class HTTPConnectionSession {
         downloadTotalBytes = target.size
         downloadLastReport = .distantPast
 
-        let safeHeaderCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        let encodedName = target.fileName.addingPercentEncoding(withAllowedCharacters: safeHeaderCharacters) ?? "file"
-        let asciiFallback = target.fileName.unicodeScalars.map { scalar -> Character in
-            (scalar.value >= 32 && scalar.value < 127 && scalar != "\"" && scalar != "\\") ? Character(scalar) : "_"
-        }
-        let fallbackName = String(asciiFallback)
+        let mimeType = TransferMediaSupport.mimeType(for: target.fileName)
+        let disposition = TransferMediaSupport.attachmentDisposition(fileName: target.fileName, fallbackTag: target.id.uuidString)
+        let encodedName = TransferMediaSupport.percentEncodeFileName(target.fileName)
         let responseHeader =
             "HTTP/1.1 200 OK\r\n" +
-            "Content-Type: application/octet-stream\r\n" +
+            "Content-Type: \(mimeType)\r\n" +
             "Content-Length: \(downloadTotalBytes)\r\n" +
-            "Content-Disposition: attachment; filename=\"\(fallbackName)\"; filename*=UTF-8''\(encodedName)\r\n" +
+            "Content-Disposition: \(disposition)\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
             "X-File-Name: \(encodedName)\r\n" +
             "Cache-Control: no-store\r\n" +
             "Connection: close\r\n\r\n"
@@ -824,6 +861,383 @@ private final class HTTPConnectionSession {
             }
             self.streamNextDownloadChunk()
         })
+    }
+
+    /// 将多个待发文件流式打包为单个无压缩归档下载，避免移动浏览器多链接并发导致文件名与内容错配。
+    private func handleOutboxArchive(headers: [String: String], queryString: String, requestedArchiveName: String?) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        let params = parseQueryParams(queryString)
+        let resolvedToken = bearerToken(from: headers) ?? params["token"]
+        guard let token = resolvedToken,
+              let device = delegate.validateToken(token) else {
+            sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+            return
+        }
+
+        let requestedIDs: [UUID]?
+        if let rawIDs = params["ids"], !rawIDs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = rawIDs.split(separator: ",").compactMap { UUID(uuidString: String($0)) }
+            guard !parsed.isEmpty else {
+                sendJSON(status: 400, body: ["ok": false, "error": "无效的文件列表参数"])
+                return
+            }
+            requestedIDs = parsed
+        } else {
+            requestedIDs = nil
+        }
+
+        let lockedItems = delegate.outboxArchiveTargets(ids: requestedIDs, for: device, attempt: downloadAttempt)
+        guard !lockedItems.isEmpty else {
+            sendJSON(status: 404, body: ["ok": false, "error": "没有可打包下载的文件"])
+            return
+        }
+        archiveTrackedItemIDs = lockedItems.map(\.id)
+
+        // 流式预计算校验值并构造精确长度的归档计划，期间刷新空闲计时器防止超时。
+        let plan = TransferZipArchivePlan.build(
+            items: lockedItems,
+            onHeartbeat: { [weak self] in
+                self?.resetIdleTimer()
+            },
+            onInvalidItem: { [weak self] item, message in
+                guard let self else { return }
+                self.archiveTrackedItemIDs.removeAll { $0 == item.id }
+                delegate.outgoingInterrupted(id: item.id, attempt: self.downloadAttempt, fileError: message)
+            }
+        )
+
+        guard !closed else { return }
+        guard let plan else {
+            archiveTrackedItemIDs.removeAll()
+            sendJSON(status: 404, body: ["ok": false, "error": "原文件已更改或无法读取，请在电脑上重试。"])
+            return
+        }
+
+        archivePlan = plan
+        archiveEntryIndex = 0
+        archiveEntrySentBytes = 0
+        downloadLastReport = .distantPast
+        resetIdleTimer()
+
+        let rawZipName: String
+        if let requested = requestedArchiveName?.trimmingCharacters(in: .whitespacesAndNewlines), !requested.isEmpty {
+            let safeRequested = TransferFilenameResolver.sanitize(requested)
+            rawZipName = safeRequested.lowercased().hasSuffix(".zip") ? safeRequested : "\(safeRequested).zip"
+        } else {
+            rawZipName = "Puar快传_\(plan.entries.count)个文件.zip"
+        }
+
+        let disposition = TransferMediaSupport.attachmentDisposition(fileName: rawZipName, fallbackTag: downloadAttempt.uuidString)
+        let encodedName = TransferMediaSupport.percentEncodeFileName(rawZipName)
+        let responseHeader =
+            "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/zip\r\n" +
+            "Content-Length: \(plan.totalByteCount)\r\n" +
+            "Content-Disposition: \(disposition)\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "X-File-Name: \(encodedName)\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Connection: close\r\n\r\n"
+
+        connection.send(content: Data(responseHeader.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self, !self.closed else { return }
+            if error != nil {
+                self.cleanupAndClose(errorReason: nil)
+                return
+            }
+            self.streamNextArchiveEntry()
+        })
+    }
+
+    private func streamNextArchiveEntry() {
+        guard !closed, let plan = archivePlan else { return }
+        if archiveEntryIndex >= plan.entries.count {
+            let tail = plan.centralDirectoryAndEOCD
+            connection.send(content: tail, completion: .contentProcessed { [weak self] error in
+                guard let self, !self.closed else { return }
+                if error != nil {
+                    self.cleanupAndClose(errorReason: nil)
+                    return
+                }
+                let finishedIDs = self.archiveTrackedItemIDs
+                self.archiveTrackedItemIDs.removeAll()
+                self.archivePlan = nil
+                self.delegate?.outgoingBatchDidFinish(ids: finishedIDs, attempt: self.downloadAttempt)
+                self.cleanupAndClose(errorReason: nil)
+            })
+            return
+        }
+
+        let entry = plan.entries[archiveEntryIndex]
+        guard delegate?.isSending(id: entry.itemID, attempt: downloadAttempt) == true else {
+            cleanupAndClose(errorReason: nil)
+            return
+        }
+
+        archiveEntrySentBytes = 0
+        try? archiveEntryHandle?.close()
+        archiveEntryHandle = nil
+
+        if entry.fileSize > 0 {
+            guard let handle = try? FileHandle(forReadingFrom: entry.fileURL) else {
+                cleanupAndClose(errorReason: nil)
+                return
+            }
+            archiveEntryHandle = handle
+        }
+
+        connection.send(content: entry.localHeaderData, completion: .contentProcessed { [weak self] error in
+            guard let self, !self.closed else { return }
+            if error != nil {
+                self.cleanupAndClose(errorReason: nil)
+                return
+            }
+            if entry.fileSize == 0 {
+                self.archiveEntryIndex += 1
+                self.streamNextArchiveEntry()
+            } else {
+                self.streamCurrentArchiveChunk()
+            }
+        })
+    }
+
+    private func streamCurrentArchiveChunk() {
+        guard !closed, let plan = archivePlan, archiveEntryIndex < plan.entries.count,
+              let handle = archiveEntryHandle else { return }
+        let entry = plan.entries[archiveEntryIndex]
+        guard delegate?.isSending(id: entry.itemID, attempt: downloadAttempt) == true else {
+            cleanupAndClose(errorReason: nil)
+            return
+        }
+        let remaining = entry.fileSize - archiveEntrySentBytes
+        if remaining == 0 {
+            try? handle.close()
+            archiveEntryHandle = nil
+            delegate?.outgoingBatchDidProgress(id: entry.itemID, attempt: downloadAttempt, sentBytes: Int64(entry.fileSize))
+            archiveEntryIndex += 1
+            streamNextArchiveEntry()
+            return
+        }
+
+        do {
+            let count = Int(min(UInt64(Self.readChunkSize), remaining))
+            guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else {
+                cleanupAndClose(errorReason: nil)
+                return
+            }
+            let chunkLength = UInt64(chunk.count)
+            connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+                guard let self, !self.closed else { return }
+                if error != nil {
+                    self.cleanupAndClose(errorReason: nil)
+                    return
+                }
+                self.archiveEntrySentBytes += chunkLength
+                let now = Date()
+                if now.timeIntervalSince(self.downloadLastReport) >= 0.12 || self.archiveEntrySentBytes == entry.fileSize {
+                    self.downloadLastReport = now
+                    self.resetIdleTimer()
+                    self.delegate?.outgoingBatchDidProgress(
+                        id: entry.itemID,
+                        attempt: self.downloadAttempt,
+                        sentBytes: Int64(self.archiveEntrySentBytes)
+                    )
+                }
+                self.streamCurrentArchiveChunk()
+            })
+        } catch {
+            cleanupAndClose(errorReason: nil)
+        }
+    }
+
+    /// 返回图片轻量缩略图（只读，不改变发件箱传输状态）。
+    private func handleOutboxThumb(headers: [String: String], queryString: String, pathItemID: String?) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        let params = parseQueryParams(queryString)
+        let resolvedToken = bearerToken(from: headers) ?? params["token"]
+        guard let token = resolvedToken,
+              let device = delegate.validateToken(token) else {
+            sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+            return
+        }
+        guard let idString = pathItemID ?? params["id"], let itemID = UUID(uuidString: idString),
+              let target = delegate.outboxPreviewTarget(id: itemID, for: device),
+              TransferMediaSupport.isPreviewableImage(target.fileName) else {
+            sendJSON(status: 404, body: ["ok": false, "error": "无法预览此文件"])
+            return
+        }
+        guard let jpegData = TransferMediaSupport.makeJPEGImage(for: target.fileURL, maxPixelSize: 200, quality: 0.76) else {
+            sendJSON(status: 404, body: ["ok": false, "error": "缩略图生成失败"])
+            return
+        }
+        sendBinary(status: 200, reason: "OK", contentType: "image/jpeg", extraHeaders: [
+            "X-Content-Type-Options: nosniff"
+        ], cacheControl: "private, max-age=300", body: jpegData)
+    }
+
+    /// 提供图片灯箱预览与音频就地试听（支持字节分段读取，兼容移动浏览器音频播放）。
+    private func handleOutboxPreview(headers: [String: String], queryString: String, pathItemID: String?, headOnly: Bool) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        let params = parseQueryParams(queryString)
+        let resolvedToken = bearerToken(from: headers) ?? params["token"]
+        guard let token = resolvedToken,
+              let device = delegate.validateToken(token) else {
+            sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+            return
+        }
+        guard let idString = pathItemID ?? params["id"], let itemID = UUID(uuidString: idString),
+              let target = delegate.outboxPreviewTarget(id: itemID, for: device) else {
+            sendJSON(status: 404, body: ["ok": false, "error": "预览文件不存在"])
+            return
+        }
+
+        let isImage = TransferMediaSupport.isPreviewableImage(target.fileName)
+        let isAudio = TransferMediaSupport.isPreviewableAudio(target.fileName)
+        guard isImage || isAudio else {
+            sendJSON(status: 415, body: ["ok": false, "error": "此文件类型不支持在线预览"])
+            return
+        }
+
+        if isImage && TransferMediaSupport.needsTranscodeForWebPreview(target.fileName) {
+            guard let jpegData = TransferMediaSupport.makeJPEGImage(for: target.fileURL, maxPixelSize: 2048, quality: 0.86) else {
+                sendJSON(status: 404, body: ["ok": false, "error": "图片预览生成失败"])
+                return
+            }
+            sendBinary(
+                status: 200,
+                reason: "OK",
+                contentType: "image/jpeg",
+                extraHeaders: ["X-Content-Type-Options: nosniff", "Accept-Ranges: bytes"],
+                body: headOnly ? Data() : jpegData,
+                explicitLength: jpegData.count
+            )
+            return
+        }
+
+        guard let values = try? target.fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, let rawSize = values.fileSize, rawSize >= 0 else {
+            sendJSON(status: 404, body: ["ok": false, "error": "无法读取预览文件"])
+            return
+        }
+        let totalSize = Int64(rawSize)
+        let mimeType = TransferMediaSupport.mimeType(for: target.fileName)
+
+        var start: Int64 = 0
+        var end: Int64 = max(0, totalSize - 1)
+        var isPartial = false
+        if let rangeHeader = headers["range"], !rangeHeader.isEmpty {
+            guard totalSize > 0, let parsed = parseSingleByteRange(rangeHeader, totalSize: totalSize) else {
+                let response = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\((totalSize))\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] _ in
+                    self?.cleanupAndClose(errorReason: nil)
+                })
+                return
+            }
+            start = parsed.lowerBound
+            end = parsed.upperBound
+            isPartial = true
+        }
+
+        let contentLength = totalSize == 0 ? 0 : (end - start + 1)
+        var headerText = isPartial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
+        headerText += "Content-Type: \(mimeType)\r\n"
+        headerText += "Accept-Ranges: bytes\r\n"
+        if isPartial {
+            headerText += "Content-Range: bytes \(start)-\(end)/\(totalSize)\r\n"
+        }
+        headerText += "Content-Length: \(contentLength)\r\n"
+        headerText += "X-Content-Type-Options: nosniff\r\n"
+        headerText += "Cache-Control: no-store\r\n"
+        headerText += "Connection: close\r\n\r\n"
+
+        if headOnly || contentLength == 0 {
+            connection.send(content: Data(headerText.utf8), completion: .contentProcessed { [weak self] _ in
+                self?.cleanupAndClose(errorReason: nil)
+            })
+            return
+        }
+
+        guard let handle = try? FileHandle(forReadingFrom: target.fileURL) else {
+            sendJSON(status: 404, body: ["ok": false, "error": "无法打开预览文件"])
+            return
+        }
+        do {
+            if start > 0 { try handle.seek(toOffset: UInt64(start)) }
+        } catch {
+            try? handle.close()
+            sendJSON(status: 500, body: ["ok": false, "error": "定位预览文件失败"])
+            return
+        }
+
+        previewFileHandle = handle
+        previewRemainingBytes = contentLength
+        connection.send(content: Data(headerText.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self, !self.closed else { return }
+            if error != nil {
+                self.cleanupAndClose(errorReason: nil)
+                return
+            }
+            self.streamNextPreviewChunk()
+        })
+    }
+
+    private func streamNextPreviewChunk() {
+        guard !closed, let handle = previewFileHandle else { return }
+        if previewRemainingBytes <= 0 {
+            cleanupAndClose(errorReason: nil)
+            return
+        }
+        do {
+            let count = Int(min(Int64(Self.readChunkSize), previewRemainingBytes))
+            guard let chunk = try handle.read(upToCount: count), !chunk.isEmpty else {
+                cleanupAndClose(errorReason: nil)
+                return
+            }
+            previewRemainingBytes -= Int64(chunk.count)
+            resetIdleTimer()
+            connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+                guard let self, !self.closed else { return }
+                if error != nil {
+                    self.cleanupAndClose(errorReason: nil)
+                    return
+                }
+                self.streamNextPreviewChunk()
+            })
+        } catch {
+            cleanupAndClose(errorReason: nil)
+        }
+    }
+
+    /// 解析单个字节范围请求头，支持闭区间、开放结尾与尾部字节范围。
+    private func parseSingleByteRange(_ header: String, totalSize: Int64) -> ClosedRange<Int64>? {
+        let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("bytes="), totalSize > 0 else { return nil }
+        let spec = trimmed.dropFirst(6).split(separator: ",", maxSplits: 1).first.map(String.init) ?? ""
+        let parts = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let startPart = parts[0].trimmingCharacters(in: .whitespaces)
+        let endPart = parts[1].trimmingCharacters(in: .whitespaces)
+
+        if startPart.isEmpty {
+            guard let suffixLength = Int64(endPart), suffixLength > 0 else { return nil }
+            let start = max(0, totalSize - suffixLength)
+            return start...(totalSize - 1)
+        }
+        guard let start = Int64(startPart), start >= 0, start < totalSize else { return nil }
+        if endPart.isEmpty {
+            return start...(totalSize - 1)
+        }
+        guard let requestedEnd = Int64(endPart), requestedEnd >= start else { return nil }
+        return start...min(requestedEnd, totalSize - 1)
     }
 
     private func streamNextDownloadChunk() {
@@ -1198,6 +1612,7 @@ private final class HTTPConnectionSession {
         case 409: reason = "Conflict"
         case 411: reason = "Length Required"
         case 413: reason = "Payload Too Large"
+        case 415: reason = "Unsupported Media Type"
         case 431: reason = "Request Header Fields Too Large"
         case 503: reason = "Service Unavailable"
         default: reason = "Internal Server Error"
@@ -1220,6 +1635,19 @@ private final class HTTPConnectionSession {
         })
     }
 
+    private func sendBinary(status: Int, reason: String, contentType: String, extraHeaders: [String] = [], cacheControl: String = "no-store", body: Data, explicitLength: Int? = nil) {
+        guard !closed else { return }
+        let length = explicitLength ?? body.count
+        var header = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nCache-Control: \(cacheControl)\r\n"
+        for line in extraHeaders { header += line + "\r\n" }
+        header += "Content-Length: \(length)\r\nConnection: close\r\n\r\n"
+        var payload = Data(header.utf8)
+        payload.append(body)
+        connection.send(content: payload, completion: .contentProcessed { [weak self] _ in
+            self?.cleanupAndClose(errorReason: nil)
+        })
+    }
+
     private func cleanupAndClose(errorReason: String?) {
         guard !closed else { return }
         closed = true
@@ -1229,9 +1657,19 @@ private final class HTTPConnectionSession {
         uploadFileHandle = nil
         try? downloadFileHandle?.close()
         downloadFileHandle = nil
+        try? archiveEntryHandle?.close()
+        archiveEntryHandle = nil
+        try? previewFileHandle?.close()
+        previewFileHandle = nil
         if let id = downloadItemId {
             delegate?.outgoingInterrupted(id: id, attempt: downloadAttempt, fileError: nil)
             downloadItemId = nil
+        }
+        if !archiveTrackedItemIDs.isEmpty {
+            let pendingIDs = archiveTrackedItemIDs
+            archiveTrackedItemIDs.removeAll()
+            archivePlan = nil
+            delegate?.outgoingBatchInterrupted(ids: pendingIDs, attempt: downloadAttempt, fileError: nil)
         }
         if let tempURL = uploadTempURL {
             try? FileManager.default.removeItem(at: tempURL)

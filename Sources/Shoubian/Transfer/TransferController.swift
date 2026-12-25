@@ -322,6 +322,64 @@ final class TransferAuthBridge: TransferServerDelegate {
         return item
     }
 
+    /// 供图片缩略图与音画预览只读访问，不改动发件箱状态与下载归属。
+    func outboxPreviewTarget(id: UUID, for device: TransferTrustedDevice) -> OutgoingTransferItem? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard config.trustedDevices.contains(where: { $0.id == device.id }) else { return nil }
+        return outbox.first(where: { $0.id == id && $0.isVisible(to: device) })
+    }
+
+    /// 原子锁定同一设备的一批待发文件用于流式归档打包下载，避免多文件并发下载产生名称错配。
+    func outboxArchiveTargets(ids: [UUID]?, for device: TransferTrustedDevice, attempt: UUID) -> [OutgoingTransferItem] {
+        lock.lock()
+        guard config.trustedDevices.contains(where: { $0.id == device.id }) else {
+            lock.unlock()
+            return []
+        }
+
+        var selectedIndices: [Int] = []
+        if let ids, !ids.isEmpty {
+            var seen = Set<UUID>()
+            for id in ids where seen.insert(id).inserted {
+                guard let index = outbox.firstIndex(where: { $0.id == id && $0.isVisible(to: device) }),
+                      outbox[index].status != .sending,
+                      attempts[id] == nil else { continue }
+                selectedIndices.append(index)
+            }
+        } else {
+            // 未指定具体编号时优先打包尚未下载的等待项，若均已下载过则允许重新打包全部可见项。
+            let waitingIndices = outbox.indices.filter {
+                outbox[$0].isVisible(to: device) && outbox[$0].status == .waiting && attempts[outbox[$0].id] == nil
+            }
+            if !waitingIndices.isEmpty {
+                selectedIndices = waitingIndices
+            } else {
+                selectedIndices = outbox.indices.filter {
+                    outbox[$0].isVisible(to: device) && outbox[$0].status != .sending && attempts[outbox[$0].id] == nil
+                }
+            }
+        }
+
+        guard !selectedIndices.isEmpty else {
+            lock.unlock()
+            return []
+        }
+
+        var lockedItems: [OutgoingTransferItem] = []
+        lockedItems.reserveCapacity(selectedIndices.count)
+        for index in selectedIndices {
+            let itemID = outbox[index].id
+            attempts[itemID] = attempt
+            outbox[index].assign(to: device)
+            outbox[index].status = .sending
+            lockedItems.append(outbox[index])
+        }
+        lock.unlock()
+        onOutgoingChanged?()
+        return lockedItems
+    }
+
     func isSending(id: UUID, attempt: UUID) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -342,6 +400,50 @@ final class TransferAuthBridge: TransferServerDelegate {
         }
         lock.unlock()
         onOutgoingChanged?()
+    }
+
+    /// 打包下载流式传输期间更新单文件已发字节，不提前标记为待签收，确保整包完整送出后统一流转。
+    func outgoingBatchDidProgress(id: UUID, attempt: UUID, sentBytes: Int64) {
+        lock.lock()
+        guard attempts[id] == attempt, let index = outbox.firstIndex(where: { $0.id == id }) else {
+            lock.unlock()
+            return
+        }
+        let ceiling = max(0, outbox[index].size - 1)
+        outbox[index].sentBytes = min(max(0, sentBytes), ceiling)
+        lock.unlock()
+        onOutgoingChanged?()
+    }
+
+    /// 归档压缩包末尾索引完整送出后，将整批文件统一推进为等待用户确认收件。
+    func outgoingBatchDidFinish(ids: [UUID], attempt: UUID) {
+        lock.lock()
+        var changed = false
+        for id in ids {
+            guard attempts[id] == attempt, let index = outbox.firstIndex(where: { $0.id == id }) else { continue }
+            attempts.removeValue(forKey: id)
+            outbox[index].sentBytes = outbox[index].size
+            outbox[index].status = .awaitingReceipt
+            changed = true
+        }
+        lock.unlock()
+        if changed { onOutgoingChanged?() }
+    }
+
+    /// 打包下载中途中断时，将整批仍由当前连接持有的文件统一回退为等待重下状态。
+    func outgoingBatchInterrupted(ids: [UUID], attempt: UUID, fileError: String?) {
+        lock.lock()
+        var changed = false
+        for id in ids {
+            guard attempts[id] == attempt, let index = outbox.firstIndex(where: { $0.id == id }) else { continue }
+            attempts.removeValue(forKey: id)
+            outbox[index].sentBytes = 0
+            outbox[index].status = fileError == nil ? .waiting : .failed
+            outbox[index].failureMessage = fileError ?? "连接中断，可在手机上重试"
+            changed = true
+        }
+        lock.unlock()
+        if changed { onOutgoingChanged?() }
     }
 
     func outgoingInterrupted(id: UUID, attempt: UUID, fileError: String?) {
@@ -626,6 +728,14 @@ final class TransferController: ObservableObject {
         guard !added.isEmpty else {
             errorMessage = "没有可发送的文件，请选择可读取的普通文件。"
             return 0
+        }
+        // 同一批次多选或拖入的文件按自然文件名排序，避免系统枚举顺序杂乱导致手机端列表混乱。
+        if added.count > 1 {
+            added.sort { lhs, rhs in
+                let compare = lhs.fileName.localizedStandardCompare(rhs.fileName)
+                if compare != .orderedSame { return compare == .orderedAscending }
+                return lhs.filePath.localizedStandardCompare(rhs.filePath) == .orderedAscending
+            }
         }
         let batch = bridge.enqueue(added)
         lastBatchAssigned = batch.assigned
