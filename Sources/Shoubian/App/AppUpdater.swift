@@ -148,6 +148,8 @@ final class AppUpdater: NSObject, ObservableObject {
         let scriptURL: URL
     }
     private var pendingInstallation: PendingInstallation?
+    /// 当前是否已准备好更新安装包并正在等待应用退出重启。
+    var hasPendingInstallation: Bool { pendingInstallation != nil }
     private enum RetryAction {
         case download(AppReleaseInfo)
         case install(AppReleaseInfo, URL)
@@ -489,7 +491,7 @@ final class AppUpdater: NSObject, ObservableObject {
         }
     }
 
-    private nonisolated static func launchInstaller(_ scriptURL: URL) throws {
+    nonisolated static func launchInstaller(_ scriptURL: URL) throws {
         let runner = Process()
         runner.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
         runner.arguments = ["/bin/bash", scriptURL.path]

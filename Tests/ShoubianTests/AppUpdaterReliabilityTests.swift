@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import XCTest
@@ -387,5 +388,52 @@ final class AppUpdaterReliabilityTests: XCTestCase {
         XCTAssertTrue(script.contains("--args --puar-update-rolled-back"))
         XCTAssertTrue(script.contains("/bin/mv \"$BACKUP_APP\" \"$DESTINATION\" || exit 1"))
         XCTAssertFalse(script.contains("rm -rf \"$DESTINATION\""))
+    }
+
+    /// 验证用户点击重启更新时优先级高于局域网快传未完成或待发队列，不弹窗阻断并直接提交安装脚本。
+    func testUpdateRestartPrioritizesOverPendingLanTransfersAndNeverBlocksUpdate() throws {
+        let dir = try temporaryDirectory()
+        let transferStore = TransferStore(fileURL: dir.appendingPathComponent("transfer.json"))
+        var transferConfig = TransferConfiguration.makeDefault()
+        transferConfig.preferredPort = 0
+        transferConfig.saveDirectoryPath = dir.path
+        transferStore.save(transferConfig)
+
+        let transfer = TransferController(store: transferStore, loopbackOnly: true)
+        defer { transfer.shutdown() }
+        let sample = dir.appendingPathComponent("待发文件.txt")
+        try Data("payload".utf8).write(to: sample)
+        XCTAssertEqual(transfer.enqueueOutgoingFiles([sample]), 1)
+        XCTAssertTrue(transfer.hasPendingTransfers)
+
+        let organizer = OrganizerController(database: dir.appendingPathComponent("organizer.sqlite"))
+        let delegate = AppDelegate(organizer: organizer, transferController: transfer)
+
+        // 普通手动退出时仍保留未完成快传的防误退提醒。
+        XCTAssertTrue(delegate.shouldPromptForPendingTransfers(forUpdate: false))
+
+        // 应用更新重启时，即使局域网快传存在待发送文件也不应阻断更新。
+        let updater = AppUpdater(defaults: try defaults())
+        let scriptURL = dir.appendingPathComponent("apply_update.sh")
+        let pending = AppUpdater.PendingInstallation(
+            release: try release(),
+            archiveURL: dir.appendingPathComponent("archive.zip"),
+            tempRoot: dir,
+            scriptURL: scriptURL
+        )
+        XCTAssertFalse(updater.hasPendingInstallation)
+        updater.requestInstallation(pending) {}
+        XCTAssertTrue(updater.hasPendingInstallation)
+        XCTAssertFalse(delegate.shouldPromptForPendingTransfers(forUpdate: updater.hasPendingInstallation))
+
+        var launchedScript: URL?
+        let reply = delegate.resolveTermination(
+            updater: updater,
+            launchInstaller: { launchedScript = $0 },
+            replyLater: { _ in XCTFail("未录屏时应同步确认退出并执行更新") }
+        )
+        XCTAssertEqual(reply, NSApplication.TerminateReply.terminateNow)
+        XCTAssertEqual(launchedScript, scriptURL)
+        XCTAssertFalse(updater.hasPendingInstallation)
     }
 }

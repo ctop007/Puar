@@ -13,8 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var ignoresFrontApp = false
     let organizer: OrganizerController
 
-    init(organizer: OrganizerController? = nil) {
+    init(organizer: OrganizerController? = nil, transferController: TransferController? = nil) {
         self.organizer = organizer ?? OrganizerController()
+        self.transferController = transferController
         super.init()
     }
     private var brightnessController: DisplayBrightness?
@@ -827,7 +828,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return false
     }
 
-    private func confirmReadyToTerminate() -> Bool {
+    /// 判断本次退出是否需要因局域网快传未完成任务弹窗拦截；应用更新重启优先级更高，不得被快传阻断。
+    func shouldPromptForPendingTransfers(forUpdate: Bool) -> Bool {
+        guard !forUpdate, let transfer = existingTransfer else { return false }
+        return transfer.hasPendingTransfers
+    }
+
+    private func confirmReadyToTerminate(forUpdate: Bool = false) -> Bool {
         if usedRecorder, !recorder.canLeaveSavePanel() { return false }
         guard AIServiceStore.shared.canLeaveEditors() else {
             present(settingsWindow?.attachedSheet ?? settingsWindow)
@@ -838,7 +845,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             scheduleDockVisibilitySync()
             return false
         }
-        if let transfer = existingTransfer, transfer.hasPendingTransfers {
+        if shouldPromptForPendingTransfers(forUpdate: forUpdate) {
             prepareDockForAlert()
             let alert = NSAlert()
             alert.messageText = "快传还有未完成的文件"
@@ -849,16 +856,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 scheduleDockVisibilitySync()
                 return false
             }
+        } else if forUpdate, existingTransfer?.hasPendingTransfers == true {
+            AppLog.info("Updater", "应用更新重启优先于局域网快传，跳过未完成传输拦截")
         }
         let ready = relay?.prepareForExit() != false
         if !ready { scheduleDockVisibilitySync() }
         return ready
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    func resolveTermination(
+        updater: AppUpdater,
+        launchInstaller: @escaping (URL) throws -> Void = AppUpdater.launchInstaller,
+        replyLater: @escaping (Bool) -> Void
+    ) -> NSApplication.TerminateReply {
         if quitPending { return .terminateLater }
-        let updater = AppUpdater.shared
-        guard confirmReadyToTerminate() else {
+        guard confirmReadyToTerminate(forUpdate: updater.hasPendingInstallation) else {
             updater.cancelPendingInstallation()
             return .terminateCancel
         }
@@ -867,23 +879,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             recorder.stopForTermination { [weak self] in
                 // 即使录制在检查后恰好结束，也要等系统收到延迟退出答复再回调。
                 DispatchQueue.main.async {
-                    let ready = updater.commitPendingInstallation()
+                    let ready = updater.commitPendingInstallation(launch: launchInstaller)
                     if !ready {
                         self?.quitPending = false
                         self?.recorder.resumeAfterCancelledTermination()
                         self?.showSettings(page: PreferencePage.about.rawValue)
                     }
-                    sender.reply(toApplicationShouldTerminate: ready)
+                    replyLater(ready)
                 }
             }
             return .terminateLater
         }
-        guard updater.commitPendingInstallation() else {
+        guard updater.commitPendingInstallation(launch: launchInstaller) else {
             showSettings(page: PreferencePage.about.rawValue)
             return .terminateCancel
         }
         if usedRecorder { recorder.shutdown() }
         return .terminateNow
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        resolveTermination(updater: .shared) { ready in
+            sender.reply(toApplicationShouldTerminate: ready)
+        }
     }
     func applicationWillTerminate(_ notification: Notification) {
         AppLog.info("App", "应用即将退出", metadata: ["relayActive": String(relayActive)], sync: true)
