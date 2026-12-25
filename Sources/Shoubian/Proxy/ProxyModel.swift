@@ -127,7 +127,8 @@ struct RelayLibrary: Codable {
     var networkSettings: (ipv6: Bool, unifiedDelay: Bool) {
         let anchorID = preferredNodeID ?? queue.first
         let source = anchorID.flatMap { id in sources.first { $0.nodes.contains { $0.id == id } } }
-        return (source?.ipv6 ?? true, source?.unifiedDelay ?? true)
+        // 未显式声明时对齐主流客户端：默认关闭 IPv6 避免纯 IPv4 环境双栈拨号异常，默认开启双次握手统一延迟以剥离多层 TLS/WS 建连预热耗时、反映真实传输 RTT。
+        return (source?.ipv6 ?? false, source?.unifiedDelay ?? true)
     }
 
     init() {

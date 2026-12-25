@@ -220,6 +220,38 @@ func relayLoopbackPort(_ desired: Int = 0) throws -> Int {
     return port
 }
 
+/// 在刚停止上一核心会话时允许短暂等待内核完成套接字回收，避免模式切换瞬间误判端口被占用。
+func waitForRelayLoopbackPort(_ desired: Int, timeout: TimeInterval) async throws -> Int {
+    guard timeout > 0 else { return try relayLoopbackPort(desired) }
+    let deadline = ProcessInfo.processInfo.systemUptime + timeout
+    while true {
+        do {
+            return try relayLoopbackPort(desired)
+        } catch {
+            if ProcessInfo.processInfo.systemUptime >= deadline || Task.isCancelled {
+                throw error
+            }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+    }
+}
+
+/// 当目标端口在 macOS 跨 UID（root TUN 切普通用户系统代理）处于内核 TIME_WAIT 保护期时，自动顺延选取相邻空闲回环端口。
+func fallbackRelayLoopbackPort(near preferred: Int, avoiding reserved: Int? = nil) throws -> Int {
+    for offset in 1...32 {
+        let candidate = preferred + offset
+        guard (1024...65535).contains(candidate), candidate != reserved else { continue }
+        if let port = try? relayLoopbackPort(candidate) {
+            return port
+        }
+    }
+    var randomPort = try relayLoopbackPort(0)
+    while randomPort == reserved || randomPort == preferred {
+        randomPort = try relayLoopbackPort(0)
+    }
+    return randomPort
+}
+
 struct RelayCoreConfig {
     var library: RelayLibrary
     var route: RelayRoute
@@ -256,26 +288,33 @@ struct RelayCoreConfig {
             p["name"] = node.coreName
             return p
         }
-        let rules = probeOnly ? ["MATCH,SHOUBIAN"] : library.effectiveRules
+        var coreRules = probeOnly ? ["MATCH,SHOUBIAN"] : library.effectiveRules
+        // 当兜底走代理且当前选中节点不支持 UDP（如纯 WebSocket CDN 节点）时，阻断 Mihomo 默认回退至本地物理网卡直连海外 QUIC（UDP 443）引发的静默丢包黑洞卡顿，让浏览器毫秒级降级至 TCP HTTP/2。
+        if !probeOnly, coreRules.last == "MATCH,SHOUBIAN" {
+            coreRules.append("MATCH,REJECT")
+        }
         var config: [String:Any] = ["mixed-port": probeOnly ? 0 : port,"bind-address":"127.0.0.1","allow-lan":false,
           "external-controller":"127.0.0.1:\(controller)","secret":token,"mode":route.coreValue,
-          "log-level":(probeOnly ? AppLogLevel.error : logLevel).rawValue,"ipv6":settings.ipv6,"unified-delay":settings.unifiedDelay,"profile":["store-selected":false],
+          "log-level":(probeOnly ? AppLogLevel.error : logLevel).rawValue,"ipv6":settings.ipv6,
+          "unified-delay":settings.unifiedDelay,"tcp-concurrent":true,"profile":["store-selected":false],
           "proxies": nodes,"proxy-groups":[["name":"SHOUBIAN","type":"select","proxies":["REJECT"] + library.nodes.map(\.coreName)]],
-          "rules":rules]
+          "rules":coreRules]
+        let fastNameservers = ["223.5.5.5", "119.29.29.29", "https://dns.alidns.com/dns-query"]
         if tun && !probeOnly {
-            // 让 Mihomo 在 macOS 随 TUN 的启停注册和移除系统解析器。
-            config["tun"] = ["enable": true, "stack": "mixed", "auto-route": true, "auto-detect-interface": true,
-                             "strict-route": true, "dns-mode": "native", "dns-hijack": ["any:53", "tcp://any:53"]]
+            // 对齐物理网卡标准 1500 MTU 并关闭 macOS 严格多路由表拦截，消除 9000 巨型帧进入代理隧道时的重分片丢包与 PMTUD 黑洞。
+            config["tun"] = ["enable": true, "stack": "mixed", "mtu": 1500, "auto-route": true,
+                             "auto-detect-interface": true, "strict-route": false,
+                             "dns-hijack": ["any:53", "tcp://any:53"]]
             // 与 Mihomo 的默认地址池分开，避免把上一代理留下的地址映射到另一个域名；
-            // Fake-IP 模式下代理域名由远端节点解析，本地仅需用国内低延迟 DNS 快速解析直连域名与节点域名，避免并发查询海外 fallback 拖慢国内访问。
+            // 使用国内低延迟纯 IP DNS 与加密 DoH 并发竞速，消除批量建连时的多路 DoH TLS 握手阻塞。
             config["dns"] = ["enable": true, "ipv6": settings.ipv6, "enhanced-mode": "fake-ip", "fake-ip-range": "198.19.0.1/16",
                              "fake-ip-filter": ["*.lan", "*.local", "*.arpa", "time.*.com", "ntp.*.com",
-                                                "+.market.xiaomi.com", "localhost.ptlogin2.qq.com",
-                                                "*.msftncsi.com", "www.msftconnecttest.com",
+                                                "+.market.xiaomi.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com",
+                                                "*.msftncsi.com", "+.msftncsi.com", "www.msftconnecttest.com", "+.msftconnecttest.com",
                                                 "+.stun.*.*", "+.stun.*.*.*"],
                              "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-                             "nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
-                             "proxy-server-nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "223.5.5.5"]] as [String: Any]
+                             "nameserver": fastNameservers,
+                             "proxy-server-nameserver": fastNameservers] as [String: Any]
             // 同时对 Fake-IP 与绕过系统 DNS 的公网纯 IP 连接（如 HTTPDNS / 客户端缓存 IP）嗅探 HTTP/TLS/QUIC 域名，
             // 确保国内软件图片与媒体请求能命中域名直连规则。
             config["sniffer"] = [
@@ -284,7 +323,17 @@ struct RelayCoreConfig {
                           "TLS": ["ports": ["443", "8443"]],
                           "QUIC": ["ports": ["443", "8443"]]],
                 "skip-domain": ["Mijia Cloud", "+.push.apple.com"],
-                "skip-dst-address": snifferExclusions(for: rules)
+                "skip-dst-address": snifferExclusions(for: coreRules)
+            ] as [String: Any]
+        } else {
+            // 系统代理、本地端口及离线独立测速核心同样采用高速纯 IP DNS + DoH 解析节点与直连域名，不开启 Fake-IP 或系统 DNS 劫持。
+            config["dns"] = [
+                "enable": true,
+                "ipv6": settings.ipv6,
+                "enhanced-mode": "normal",
+                "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+                "nameserver": fastNameservers,
+                "proxy-server-nameserver": fastNameservers
             ] as [String: Any]
         }
         return try JSONSerialization.data(withJSONObject: config, options: [.withoutEscapingSlashes])
@@ -319,7 +368,10 @@ private struct RelayHTTPError: LocalizedError {
 }
 
 struct RelayAPI {
-    static let defaultProbeURL = "http://cp.cloudflare.com/generate_204"
+    static let legacyHTTPProbeURL = "http://cp.cloudflare.com/generate_204"
+    static let legacyHTTPSCloudflareProbeURL = "https://cp.cloudflare.com/generate_204"
+    /// 对齐主流客户端使用 Google generate_204 作为默认测速端点，避免 Cloudflare CDN 反代节点回连 Cloudflare 自身触发同网限速导致测速虚高。
+    static let defaultProbeURL = "https://www.gstatic.com/generate_204"
     /// 与主流代理客户端保持一致的 5 秒默认测速超时，避免失效节点长时间拖慢整批测速。
     static let defaultProbeTimeout = 5
     static func validProbeURL(_ text: String) -> Bool {

@@ -145,6 +145,35 @@ struct RelayQueuePage: View {
         }
     }
 
+    private var sameRegionMissingNodes: [RelayNode] {
+        guard manual, let groupName = model.library.selectedGroup?.name else { return [] }
+        let regionPatterns: [(keywords: [String], pattern: String)] = [
+            (["新加坡", "SG", "Singapore"], "新加坡|SG|Singapore"),
+            (["日本", "JP", "东京", "大阪", "Japan"], "日本|JP|东京|大阪|Tokyo|Japan"),
+            (["香港", "HK", "Hong"], "香港|HK|Hong\\s?Kong"),
+            (["美国", "US", "United"], "美国|US|洛杉矶|硅谷|圣何塞|United\\s?States"),
+            (["台湾", "台灣", "TW", "Taiwan"], "台湾|台灣|TW|台北|Taiwan"),
+            (["韩国", "KR", "首尔", "Korea"], "韩国|KR|首尔|Korea")
+        ]
+        guard let matched = regionPatterns.first(where: { entry in
+            entry.keywords.contains { groupName.localizedCaseInsensitiveContains($0) }
+        }), let regex = try? NSRegularExpression(pattern: matched.pattern, options: .caseInsensitive) else {
+            return []
+        }
+        return available.filter { $0.matchesName(regex) }
+    }
+
+    private func appendAvailableNodes(_ nodes: [RelayNode]) {
+        guard !nodes.isEmpty, !locked else { return }
+        var updated = queue
+        updated.append(contentsOf: nodes.map(\.id))
+        if editing {
+            queue = updated
+        } else {
+            model.changeQueue(updated)
+        }
+    }
+
     private var groupControls: some View {
         HStack(spacing: 6) {
             Picker("节点组", selection: Binding(get: { model.library.selectedGroupID }, set: model.selectGroup)) {
@@ -177,6 +206,18 @@ struct RelayQueuePage: View {
                         var draft = current
                         draft.nodeIDs = queue
                         editor = draft
+                    }
+                }
+                if manual && canAddNodes {
+                    Divider()
+                    let regionMissing = sameRegionMissingNodes
+                    if !regionMissing.isEmpty {
+                        Button("补齐同地区新节点（+\(regionMissing.count)）") {
+                            appendAvailableNodes(regionMissing)
+                        }
+                    }
+                    Button("补齐全部未加入节点（+\(available.count)）") {
+                        appendAvailableNodes(available)
                     }
                 }
                 if model.library.groups.count > 1, let current = model.library.selectedGroup {

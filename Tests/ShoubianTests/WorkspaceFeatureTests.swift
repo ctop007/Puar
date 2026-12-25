@@ -145,6 +145,26 @@ final class WorkspaceFeatureTests: XCTestCase {
         XCTAssertEqual(clips.rows(snippets: true, query: "常用").map(\.text), [stored.text])
         XCTAssertEqual(try repo.items(snippets: true).map(\.text), [stored.text])
         XCTAssertEqual(try repo.items(snippets: false).map(\.id), [stored.id])
+        XCTAssertFalse(clips.hasSelectableFavoriteGroups, "仅默认常用分组时保持一键直达")
+
+        // 创建多个常用片段分组后，应激活分组选择并支持将剪贴板历史添加到指定分组。
+        _ = try repo.createSnippetGroup("AI相关")
+        _ = try repo.createSnippetGroup("服务器命令")
+        try repo.record("ssh root@example.com", source: "终端", now: .now.addingTimeInterval(1), days: 7, limit: 10)
+        clips.refresh()
+        let secondDeadline = ContinuousClock.now + .seconds(2)
+        while (clips.snippetLibrary.groups.count < 3 || clips.history.count < 2) && ContinuousClock.now < secondDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(clips.hasSelectableFavoriteGroups)
+        let cmdItem = try XCTUnwrap(clips.rows(snippets: false, query: "ssh").first)
+        clips.favorite(cmdItem, group: "服务器命令")
+        let targetDeadline = ContinuousClock.now + .seconds(2)
+        while clips.snippets.count < 2 && ContinuousClock.now < targetDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let serverGroup = try XCTUnwrap(clips.snippetLibrary.groups.first { $0.name == "服务器命令" })
+        XCTAssertEqual(clips.rows(snippets: true, query: "", group: serverGroup.id).map(\.text), ["ssh root@example.com"])
     }
 
     @MainActor func testWorkspaceTextAndResultSurviveViewRecreation() {

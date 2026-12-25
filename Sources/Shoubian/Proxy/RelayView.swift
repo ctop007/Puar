@@ -220,7 +220,7 @@ private struct RelayConnectionPage: View {
                             }
                         }
                     } else {
-                        Text(verbatim: model.active && model.route == .direct ? "直连 · 127.0.0.1:\(model.port)" :
+                        Text(verbatim: model.active && model.route == .direct ? "直连 · 127.0.0.1:\(model.activePort)" :
                              "\(model.library.sources.count) 个订阅 · \(model.nodesByID.count) 个节点")
                             .font(HandworkStyle.caption.monospacedDigit()).foregroundStyle(HandworkStyle.textSecondary)
                     }
@@ -309,7 +309,8 @@ private struct RelayConnectionPage: View {
                         HandworkBadge(text: "有效范围 1–65535", tone: .warning)
                     }
                     if locked {
-                        Text(verbatim: String(model.port)).font(HandworkStyle.rowTitle.monospacedDigit())
+                        Text(verbatim: model.activePort == model.port ? String(model.port) : "\(model.activePort)（配置 \(model.port)）")
+                            .font(HandworkStyle.rowTitle.monospacedDigit())
                             .textSelection(.enabled)
                     } else {
                         TextField("本地端口", text: portField)
@@ -347,7 +348,7 @@ private struct RelayConnectionPage: View {
     }
 
     private var terminalCommand: String {
-        let endpoint = "127.0.0.1:\(model.port)"
+        let endpoint = "127.0.0.1:\(model.activePort)"
         return "export https_proxy=http://\(endpoint) http_proxy=http://\(endpoint) all_proxy=socks5://\(endpoint)"
     }
 }

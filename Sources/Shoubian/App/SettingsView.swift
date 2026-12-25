@@ -26,7 +26,7 @@ enum PreferencePage: String, CaseIterable {
 
     var keywords: String {
         switch self {
-        case .general: "外观设置 主题色 颜色 跟随系统 浅色 深色 菜单栏 名称 网速 开机自启动 登录时启动 待办优先级 配色 隐藏任务栏图标 程序坞 Dock 最小化 后台"
+        case .general: "外观设置 主题色 颜色 跟随系统 浅色 深色 菜单栏 名称 网速 开机自启动 登录时启动 待办优先级 配色 隐藏任务栏图标 程序坞 Dock 最小化 后台 鼠标 滚轮 反转 自然滚动 触控板 方向 水平滚动"
         case .shortcuts: "快捷键设置 热键 快捷方式 按键组合 键盘 冲突 shortcut hotkey"
         case .modules: "启用模块 关闭模块 禁用工具"
         case .permissions: "系统授权 隐私 屏幕录制 麦克风 辅助功能 权限引导"
@@ -288,6 +288,10 @@ struct SettingsView: View {
                         .padding(.horizontal, 14).padding(.bottom, 12)
                 }
             }
+            MouseScrollSettingsCard(
+                reverser: app.mouseScroll,
+                hostWindow: { [weak app] in app?.settingsWindow }
+            )
             PreferenceCard("待办优先级颜色") {
                 TodoPriorityColorEditor(compact: false)
             }

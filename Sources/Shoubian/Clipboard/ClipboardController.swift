@@ -590,11 +590,19 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    func favorite(_ item: ClipItem) {
+    /// 判断是否需要在“加入常用片段”时展开分组选择子菜单。
+    var hasSelectableFavoriteGroups: Bool {
+        let groups = snippetLibrary.groups
+        return groups.count > 1 || (groups.count == 1 && groups[0].name != "常用")
+    }
+
+    func favorite(_ item: ClipItem, group: String = "常用") {
         guard !item.isImage else { return }
         let id = UUID()
+        let trimmed = group.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetGroup = trimmed.isEmpty ? "常用" : trimmed
         let session = generation
-        mutate({ try _ = $0.saveSnippet(id: id, text: item.text, name: "", group: "常用") }) { [weak self] in
+        mutate({ try _ = $0.saveSnippet(id: id, text: item.text, name: "", group: targetGroup) }) { [weak self] in
             guard let self, self.generation == session else { return }
             self.popup?.selectSnippet(id)
         }
@@ -620,10 +628,10 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
         return window
     }
 
-    func edit(_ item: ClipItem?, group: String = "常用") {
+    func edit(_ item: ClipItem?, group: String = "常用", prefilledText: String? = nil) {
         guard editor == nil else { editor?.makeKeyAndOrderFront(nil); return }
         let window = makeWindow(item == nil ? "新建片段" : "编辑片段", size: NSSize(width: 400, height: 280))
-        let draft = SnippetEditorDraft(item: item, group: group)
+        let draft = SnippetEditorDraft(item: item, group: group, prefilledText: prefilledText)
         window.delegate = self
         editor = window
         editorDraft = draft

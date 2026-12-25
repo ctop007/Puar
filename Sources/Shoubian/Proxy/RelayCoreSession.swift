@@ -15,6 +15,7 @@ final class RelayCoreSession {
         case helper(client: RelayHelperClient, sessionId: String, pid: pid_t)
     }
     private var handle: Handle?
+    private var stopTask: Task<Void, Never>?
     private(set) var launchedViaHelper = false
 
     init(directory: URL, tun: Bool) { self.directory = directory; self.tun = tun }
@@ -116,12 +117,14 @@ final class RelayCoreSession {
             if FileManager.default.fileExists(atPath: directory.path) {
                 try? Data().write(to: directory.appendingPathComponent("stop"), options: .atomic)
             }
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    try client.stopTun(sessionId: sessionId)
-                } catch {
-                    AppLog.warn("Proxy", "通知特权服务停止虚拟网卡失败，已回退停止标记文件",
-                                metadata: ["sessionId": sessionId, "error": error.localizedDescription])
+            if stopTask == nil {
+                stopTask = Task.detached(priority: .userInitiated) {
+                    do {
+                        try client.stopTun(sessionId: sessionId)
+                    } catch {
+                        AppLog.warn("Proxy", "通知特权服务停止虚拟网卡失败，已回退停止标记文件",
+                                    metadata: ["sessionId": sessionId, "error": error.localizedDescription])
+                    }
                 }
             }
             return
@@ -149,6 +152,10 @@ final class RelayCoreSession {
     }
 
     func waitForExit() async throws {
+        if let pendingStop = stopTask {
+            await pendingStop.value
+            stopTask = nil
+        }
         let until = ProcessInfo.processInfo.systemUptime + 5
         while isRunning {
             guard ProcessInfo.processInfo.systemUptime < until else { throw RelayError("上一次代理核心尚未退出，请稍后重试。") }

@@ -2,11 +2,11 @@
 
 ## 安装
 
-解压 [Puar-macOS.zip](../dist/Puar-macOS.zip)，将「Puar.app」拖到「应用程序」或你自己的「应用程序」文件夹，双击打开。菜单栏会出现 Puar 图标。首次使用无需登录。
+根据你的 Mac 芯片下载并解压对应的 `Puar-macOS-*-arm64.zip`（Apple Silicon）或 `Puar-macOS-*-x86_64.zip`（Intel）（或打开对应的 `.dmg`），将「Puar.app」拖到「应用程序」文件夹，双击打开。菜单栏会出现 Puar 图标，首次使用无需登录。
 
-如需核对收到的文件，将安装包、源码包和交付的 SHA256SUMS.txt 放在同一目录，在那里解压出「Puar.app」，再执行 `shasum -a 256 -c SHA256SUMS.txt`。三个结果均应为 OK。
+如需核对收到的文件，将下载的安装包和 `SHA256SUMS.txt` 放在同一目录，执行 `shasum -a 256 -c SHA256SUMS.txt` 校验结果应为 `OK`。
 
-这版面向 Apple 芯片和 macOS 15 以上。本机测试包使用开发签名。首次从旧临时签名版本升级，macOS 可能要求重新授权。在「Puar 设置 → 权限」打开辅助功能的系统设置。如果开关已开而 Puar 仍显示未授权，请移除旧的「Puar」，用「在访达中显示当前应用」找到正在运行的新版，再把它拖入授权列表并打开开关。权限页会自动刷新。
+Puar 支持 Apple Silicon 与 Intel 芯片 Mac，需要 macOS 15 或更高版本。本机测试包使用开发签名。首次从旧临时签名版本升级，macOS 可能要求重新授权。在「Puar 设置 → 权限」打开辅助功能的系统设置。如果开关已开而 Puar 仍显示未授权，请移除旧的「Puar」，用「在访达中显示当前应用」找到正在运行的新版，再把它拖入授权列表并打开开关。权限页会自动刷新。
 
 从「手作」升级时，先退出旧应用。在源码目录执行 `./script/install.sh /Applications`（安装在个人目录时用 `./script/install.sh "$HOME/Applications"`），脚本会备份同目录旧版。偏好、钥匙串、数据库及既有贴图库沿用原位置。手动安装时，将已退出的旧应用移出「应用程序」再放入 Puar.app。
 

@@ -347,7 +347,21 @@ private struct WorkspaceClipRow: View {
                 }
             }
         } else if !item.isImage {
-            Button("加入常用片段") { controller.favorite(item) }
+            if controller.hasSelectableFavoriteGroups {
+                Menu("加入常用片段") {
+                    ForEach(controller.snippetLibrary.groups) { folder in
+                        Button(folder.name) { controller.favorite(item, group: folder.name) }
+                    }
+                    Divider()
+                    Button("编辑并选择分组…") {
+                        let preferred = controller.snippetLibrary.groups.first(where: { $0.name == "常用" })?.name
+                            ?? controller.snippetLibrary.groups.first?.name ?? "常用"
+                        controller.edit(nil, group: preferred, prefilledText: item.text)
+                    }
+                }
+            } else {
+                Button("加入常用片段") { controller.favorite(item) }
+            }
         }
         if !item.isImage, let translate = controller.onTranslate { Button("翻译") { translate(item.text, {}) } }
         if !item.isImage, let todo = controller.onTodo { Button("新建待办") { todo(item.text, {}) } }
@@ -415,11 +429,39 @@ private struct WorkspaceClipDetail: View {
                     }
                 }
             }
-            HStack {
+            HStack(spacing: 8) {
                 Button { copy(.original) } label: {
                     Label(copied == .original ? "已复制" : copyTitle, systemImage: copied == .original ? "checkmark" : "doc.on.doc")
                         .foregroundStyle(copied == .original ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
                 }.buttonStyle(HandworkSecondaryButtonStyle())
+                if !snippet, !item.isImage {
+                    if controller.hasSelectableFavoriteGroups {
+                        Menu {
+                            ForEach(controller.snippetLibrary.groups) { folder in
+                                Button(folder.name) { controller.favorite(item, group: folder.name) }
+                            }
+                            Divider()
+                            Button("编辑并选择分组…") {
+                                let preferred = controller.snippetLibrary.groups.first(where: { $0.name == "常用" })?.name
+                                    ?? controller.snippetLibrary.groups.first?.name ?? "常用"
+                                close()
+                                controller.edit(nil, group: preferred, prefilledText: item.text)
+                            }
+                        } label: {
+                            Label("加入常用片段", systemImage: "bookmark")
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(HandworkSecondaryButtonStyle())
+                        .fixedSize()
+                    } else {
+                        Button {
+                            controller.favorite(item)
+                        } label: {
+                            Label("加入常用片段", systemImage: "bookmark")
+                        }
+                        .buttonStyle(HandworkSecondaryButtonStyle())
+                    }
+                }
                 Spacer()
                 Button("完成", action: close).buttonStyle(HandworkPrimaryButtonStyle()).keyboardShortcut(.defaultAction)
             }

@@ -679,9 +679,11 @@ final class AppUpdater: NSObject, ObservableObject {
                     || (stem.hasPrefix("puar-") && SemanticVersion(String(stem.dropFirst(5))) != nil),
                   !["source", "源码", "dsym", "symbols", "debug"].contains(where: lower.contains) else { continue }
             #if arch(arm64)
-            if (lower.contains("x86_64") || lower.contains("intel")) && !lower.contains("arm64") { continue }
+            let isForeignArch = (lower.contains("x86_64") || lower.contains("x86") || lower.contains("amd64") || lower.contains("intel")) && !lower.contains("arm64")
+            if isForeignArch { continue }
             #elseif arch(x86_64)
-            if lower.contains("arm64") && !lower.contains("x86_64") && !lower.contains("intel") { continue }
+            let isForeignArch = (lower.contains("arm64") || lower.contains("aarch64")) && !lower.contains("x86_64") && !lower.contains("x86") && !lower.contains("amd64") && !lower.contains("intel")
+            if isForeignArch { continue }
             #endif
             let size = (entry["size"] as? NSNumber)?.int64Value ?? 0
             guard size >= 0 else { continue }

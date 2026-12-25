@@ -70,7 +70,7 @@ final class CaptureController: NSObject {
     private(set) lazy var selectionTranslation = SelectionTranslation(board: pasteboard, client: translationClient,
         settings: { [weak self] in self?.showLanguages() })
     private(set) lazy var selectionActionButton = SelectionActionButton(
-        isBusyCapturing: { [weak self] in self?.panel != nil || self?.task != nil },
+        isBusyCapturing: { [weak self] in self?.panel != nil || self?.task != nil || self?.scrollSession != nil },
         readSelection: { [weak self] app, gesture in
             guard let self else { return nil }
             return await SelectionReader.detectForFloatingIcon(
@@ -106,11 +106,12 @@ final class CaptureController: NSObject {
         }
     }
 
-    enum TransientTool { case capture, ocr, translation, recording }
+    enum TransientTool { case capture, ocr, translation, recording, scrollCapture }
     private var transientTool: TransientTool?
     var translationEnabled: () -> Bool = { true }
     var recordingEnabled: () -> Bool = { false }
     var recordSelection: ((NSScreen, CGRect, (() -> Void)?) -> Void)?
+    private var scrollSession: ScrollCaptureSession?
     private var epoch = UUID()
     private var task: Task<Void,Never>?
     private var recognition: Task<Void, Never>?
@@ -152,8 +153,9 @@ final class CaptureController: NSObject {
         workspace.addObserver(self,selector:#selector(otherAppActivated(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
     }
     @objc private func otherAppActivated(_ note: Notification) {
-        // 截屏翻译浮层为非激活悬浮面板，用户切回原阅读窗口等待识别或译文时应保持浮层在线。
+        // 截屏翻译浮层与长截图会话期间用户需要操作底层应用，不应因前台应用切换而自动关闭。
         if transientTool == .translation, desktop != nil { return }
+        if transientTool == .scrollCapture, scrollSession != nil { return }
         // 在系统保存面板内编辑文件名时，独立的系统服务可能成为前台进程。
         if let selector = panel?.contentView as? RegionSelector, selector.canvas != nil || selector.saving { return }
         if panel?.attachedSheet != nil { return }
@@ -212,6 +214,10 @@ final class CaptureController: NSObject {
         epoch = UUID(); task?.cancel(); task = nil
         recognition?.cancel(); recognition = nil
         desktop?.cancel(); desktop = nil
+        if let activeScroll = scrollSession {
+            scrollSession = nil
+            activeScroll.cancel()
+        }
         if let toolbar = translationToolbar {
             toolbar.parent?.removeChildWindow(toolbar)
             toolbar.orderOut(nil); toolbar.contentView = nil; toolbar.close()
@@ -451,6 +457,19 @@ final class CaptureController: NSObject {
                 record(screen, global, onCancel)
                 return
             }
+            if action == .scrollCapture {
+                guard !selector.detachedFromDisplay else {
+                    selector.showError("原显示器已断开，请重新框选。"); return
+                }
+                // 对齐到整数逻辑点，确保预热截图与 ScreenCaptureKit 采集流拥有完全一致的像素网格。
+                let candidateGlobal = global.integral.intersection(screen.frame)
+                let alignedGlobal = (candidateGlobal.width >= 16 && candidateGlobal.height >= 16) ? candidateGlobal : global
+                let alignedLocal = alignedGlobal.offsetBy(dx: -display.minX, dy: -display.minY)
+                let initial = selector.snapshotForSelection?(alignedLocal)?.image ?? selector.snapshotForSelection?(local)?.image
+                self.dismissTransient()
+                self.startScrollCapture(on: screen, rect: alignedGlobal, initialImage: initial, onCancel: onCancel)
+                return
+            }
             guard let crop = selector.finalImage(in: local) else { selector.showError("无法读取该选区，请重新框选。"); return }
             if action == .copy {
                 guard Self.copy(crop, to: self.pasteboard) else {
@@ -477,6 +496,67 @@ final class CaptureController: NSObject {
         if orderFront { panel = selectionPanel }
         selectionPanel.makeFirstResponder(selector)
         return selectionPanel
+    }
+
+    private func startScrollCapture(on screen: NSScreen, rect: CGRect, initialImage: CGImage?, onCancel: (() -> Void)?) {
+        startObserving()
+        selectionActionButton.dismiss()
+        transientTool = .scrollCapture
+        let session = ScrollCaptureSession(screen: screen, selection: rect, initialImage: initialImage) { [weak self] outcome in
+            guard let self else { return }
+            self.scrollSession = nil
+            if self.transientTool == .scrollCapture { self.transientTool = nil }
+            switch outcome {
+            case .cancel:
+                onCancel?()
+            case .copy(let image):
+                if Self.copy(image, to: self.pasteboard) {
+                    self.didCopyImage?()
+                    self.toast("已复制长截图", at: rect)
+                } else {
+                    self.toast("未能写入剪贴板", at: rect, symbol: "exclamationmark.triangle")
+                }
+            case .pin(let image):
+                let pinFrame = Self.fittedPinFrame(for: image, near: rect, on: screen)
+                self.pins.add(RegionSnapshot(image: image, frame: pinFrame))
+            case .save(let image):
+                self.saveScrollCapture(image, near: rect)
+            }
+        }
+        scrollSession = session
+        session.start()
+    }
+
+    private static func fittedPinFrame(for image: CGImage, near rect: CGRect, on screen: NSScreen) -> CGRect {
+        let scale = max(1, screen.backingScaleFactor)
+        var size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        let safe = screen.visibleFrame.insetBy(dx: 24, dy: 24)
+        let maxW = max(160, safe.width * 0.8)
+        let maxH = max(160, safe.height * 0.8)
+        let ratio = min(1, min(maxW / max(1, size.width), maxH / max(1, size.height)))
+        size.width = max(60, (size.width * ratio).rounded())
+        size.height = max(60, (size.height * ratio).rounded())
+        let origin = CGPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2)
+        return CaptureGeometry.inside(CGRect(origin: origin, size: size), safe)
+    }
+
+    private func saveScrollCapture(_ image: CGImage, near rect: CGRect) {
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.png]
+        let naming = CaptureSaveName(panel: savePanel)
+        NSApp.activate(ignoringOtherApps: true)
+        savePanel.begin { [weak self] response in
+            guard let self, response == .OK, let url = savePanel.url else { return }
+            Task {
+                do {
+                    let saved = try await CapturePNG.write(image, to: url, automaticStem: naming.automaticStem(for: url))
+                    self.toast("长截图已保存", at: rect, symbol: "checkmark.circle.fill", savedFile: saved)
+                } catch {
+                    let alert = NSAlert(error: error)
+                    alert.runModal()
+                }
+            }
+        }
     }
 
     private func recognizeRegion(_ snapshot: RegionSnapshot) {
@@ -751,7 +831,7 @@ final class CaptureController: NSObject {
     }
 
     func closeCaptureTools() {
-        if transientTool == .capture || transientTool == .ocr { dismissTransient() }
+        if transientTool == .capture || transientTool == .ocr || transientTool == .scrollCapture { dismissTransient() }
         dismissStatus()
         pins.shutdown()
     }

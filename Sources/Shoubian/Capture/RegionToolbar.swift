@@ -7,7 +7,7 @@ let recordingSelectionColor = NSColor(srgbRed: 0.23, green: 0.63, blue: 1, alpha
 enum RegionAction: String {
     case annotate = "标注", oval = "椭圆", stamp = "表情", arrow = "箭头", pen = "画笔", redact = "马赛克", text = "文字"
     case counter = "序号", highlighter = "高亮"
-    case select = "选择", translate = "翻译", extract = "提取文字", redraw = "重选"
+    case select = "选择", translate = "翻译", extract = "提取文字", scrollCapture = "长截图", redraw = "重选"
     case undo = "撤销", redo = "重做", save = "存为 PNG…", pin = "贴图", share = "分享", cancel = "取消", copy = "复制"
     case record = "录屏", finishAnnotation = "完成标注"
 
@@ -25,6 +25,7 @@ enum RegionAction: String {
         case .select: return "cursorarrow"
         case .translate: return "translate"
         case .extract: return "text.viewfinder"
+        case .scrollCapture: return "rectangle.expand.vertical"
         case .redraw: return "viewfinder"
         case .undo: return "arrow.uturn.backward"
         case .redo: return "arrow.uturn.forward"
@@ -65,6 +66,7 @@ enum RegionAction: String {
         case .select: return "选择和移动标注"
         case .translate: return "截屏翻译"
         case .extract: return "提取并复制文字"
+        case .scrollCapture: return "滚动长截图"
         case .redraw: return "重新框选"
         case .record: return "录制此选区"
         case .save: return "保存为 PNG"
@@ -369,7 +371,7 @@ final class RegionToolbar: RegionPlate {
 
     convenience init(translate: Bool, record: Bool = true, availableWidth: CGFloat, target: AnyObject, action: Selector) {
         self.init(groups: [Self.drawing,
-            [.select] + (translate ? [.translate] : []) + [.extract] + (record ? [.record] : []) + [.redraw],
+            [.select] + (translate ? [.translate] : []) + [.extract, .scrollCapture] + (record ? [.record] : []) + [.redraw],
             [.undo, .redo, .save, .pin, .share, .cancel, .copy]],
             label: "截图工具", availableWidth: availableWidth, target: target, action: action)
     }
@@ -387,7 +389,7 @@ final class RegionToolbar: RegionPlate {
         let compact = availableWidth < CGFloat(count) * minimum + 8 + 6 * dividers
         let inset: CGFloat = compact ? 2 : 4
         let gap: CGFloat = compact ? 3 : 6
-        let w = min(32, max(minimum, floor((availableWidth - 2 * inset - gap * dividers) / CGFloat(count))))
+        let w = min(31, max(minimum, floor((availableWidth - 2 * inset - gap * dividers) / CGFloat(count))))
         let h: CGFloat = w >= 28 ? 34 : 30
         var positions: [(RegionAction, CGFloat, Int)] = [], rules: [(CGFloat, Int)] = []
         var x = inset, row = 0, widest: CGFloat = 0

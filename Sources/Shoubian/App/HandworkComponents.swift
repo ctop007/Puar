@@ -366,6 +366,7 @@ private struct HandworkButtonFace: View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.button)
         configuration.label
             .font(.system(size: small ? 11.5 : 13, weight: .medium))
+            .lineLimit(1)
             .foregroundStyle(ink)
             .padding(.horizontal, kind == .ghost ? 0 : (small ? 8 : 11))
             .frame(minWidth: kind == .ghost ? height : nil, minHeight: height)

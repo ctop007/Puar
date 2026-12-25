@@ -17,18 +17,25 @@ final class ProxyTunTests: XCTestCase {
     func testTunConfigUsesFakeIPAndPassesInstalledMihomoValidation() throws {
         var config = RelayCoreConfig(library: RelayLibrary(), route: .direct, port: 17893, controller: 19843, token: "test")
         let plain = try XCTUnwrap(JSONSerialization.jsonObject(with: config.data()) as? [String: Any])
-        XCTAssertNil(plain["tun"]); XCTAssertNil(plain["dns"]); XCTAssertNil(plain["sniffer"])
+        XCTAssertNil(plain["tun"]); XCTAssertNil(plain["sniffer"])
+        let plainDNS = try XCTUnwrap(plain["dns"] as? [String: Any])
+        XCTAssertEqual(plainDNS["enable"] as? Bool, true)
+        XCTAssertEqual(plainDNS["enhanced-mode"] as? String, "normal")
         config.tun = true
         let data = try config.data(), object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let tun = try XCTUnwrap(object["tun"] as? [String: Any]), dns = try XCTUnwrap(object["dns"] as? [String: Any])
-        for key in ["enable", "auto-route", "strict-route", "auto-detect-interface"] { XCTAssertEqual(tun[key] as? Bool, true, key) }
+        for key in ["enable", "auto-route", "auto-detect-interface"] { XCTAssertEqual(tun[key] as? Bool, true, key) }
+        XCTAssertEqual(tun["strict-route"] as? Bool, false)
+        XCTAssertEqual(tun["mtu"] as? Int, 1500)
         XCTAssertEqual(tun["stack"] as? String, "mixed")
-        XCTAssertEqual(tun["dns-mode"] as? String, "native")
+        XCTAssertNil(tun["dns-mode"])
         XCTAssertEqual(tun["dns-hijack"] as? [String], ["any:53", "tcp://any:53"])
         XCTAssertEqual(dns["enable"] as? Bool, true); XCTAssertEqual(dns["enhanced-mode"] as? String, "fake-ip")
         XCTAssertEqual(dns["fake-ip-range"] as? String, "198.19.0.1/16")
         XCTAssertNil(dns["fallback"], "Fake-IP 模式下不应并发查询海外 fallback 拖慢国内直连解析")
-        XCTAssertEqual(dns["proxy-server-nameserver"] as? [String], ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "223.5.5.5"])
+        let expectedNameservers = ["223.5.5.5", "119.29.29.29", "https://dns.alidns.com/dns-query"]
+        XCTAssertEqual(dns["nameserver"] as? [String], expectedNameservers)
+        XCTAssertEqual(dns["proxy-server-nameserver"] as? [String], expectedNameservers)
         XCTAssertTrue((dns["fake-ip-filter"] as? [String])?.contains("*.local") == true)
         XCTAssertTrue((dns["fake-ip-filter"] as? [String])?.contains("time.*.com") == true)
         let sniffer = try XCTUnwrap(object["sniffer"] as? [String: Any])
@@ -158,6 +165,10 @@ final class ProxyTunTests: XCTestCase {
         XCTAssertFalse(model.active)
         XCTAssertEqual(model.library.queue, [deadID, slowID, fastID])
 
+        // 模拟用户曾手选较慢节点为首选；批量测速并自动排序后，首选节点也应自动切换至最快节点而非锁死在慢节点上。
+        model.selectNode(slowID)
+        XCTAssertEqual(model.preferredNodeID, slowID)
+
         await model.probeAllQueueNodes()
         XCTAssertFalse(model.active)
         XCTAssertFalse(model.probingAll)
@@ -166,6 +177,7 @@ final class ProxyTunTests: XCTestCase {
         XCTAssertLessThan(fastMs, slowMs)
         XCTAssertNil(model.nodeLatencies[deadID]?.milliseconds)
         XCTAssertEqual(model.library.queue, [fastID, slowID, deadID], "测速后应自动按延迟升序排列，失效节点沉底")
+        XCTAssertEqual(model.preferredNodeID, fastID, "测速自动排序后应同步将首选节点更新为延迟最低的节点")
 
         // 验证临时测速核心目录已干净回收。
         for _ in 0..<40 {
@@ -243,5 +255,54 @@ final class ProxyTunTests: XCTestCase {
         XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.path).isEmpty); XCTAssertEqual(try relayLoopbackPort(port), port)
         model.changeAccess(.local); model.start(); try await settle()
         XCTAssertTrue(model.active, model.status); XCTAssertNil(model.accessError)
+    }
+
+    @MainActor func testSystemProxyAutomaticallyFallsBackWhenConfiguredPortIsTemporarilyOccupied() async throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let domain = "relay-port-fallback." + UUID().uuidString, prefs = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { prefs.removePersistentDomain(forName: domain); try? fm.removeItem(at: root) }
+
+        // 模拟前一次 root TUN 核心连接在默认端口上仍占用或处于跨 UID TIME_WAIT 保护期。
+        let occupiedFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(occupiedFD, 0)
+        defer { Darwin.close(occupiedFD) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let occupiedPort: Int = withUnsafeMutablePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+                guard Darwin.bind(occupiedFD, $0, size) == 0,
+                      Darwin.listen(occupiedFD, 1) == 0,
+                      Darwin.getsockname(occupiedFD, $0, &size) == 0 else { return -1 }
+                return Int(UInt16(bigEndian: ptr.pointee.sin_port))
+            }
+        }
+        XCTAssertGreaterThan(occupiedPort, 0)
+
+        prefs.set(try installedCore(), forKey: "relay.core")
+        prefs.set(occupiedPort, forKey: "relay.port")
+        prefs.set(RelayRoute.direct.rawValue, forKey: "relay.route")
+        prefs.set(RelayAccess.system.rawValue, forKey: "relay.access")
+        var appliedSystemPort: Int?
+        let settings = RelaySystemSettings(
+            pending: { appliedSystemPort != nil },
+            enable: { appliedSystemPort = $0 },
+            restore: { _ in appliedSystemPort = nil },
+            checkOwnership: {}
+        )
+        let model = ProxyController(defaults: prefs, sessionsRoot: root, watchExecutable: watcher, systemSettings: settings)
+        defer { model.shutdown() }
+
+        model.start()
+        for _ in 0..<240 where model.starting || model.applying {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(model.active, model.status)
+        XCTAssertEqual(model.port, occupiedPort, "不应篡改用户保存的默认端口偏好")
+        XCTAssertNotEqual(model.activePort, occupiedPort, "原端口被占用时系统代理应自动顺延至相邻空闲端口")
+        XCTAssertEqual(appliedSystemPort, model.activePort, "写入系统网络设置的代理端口必须与实际运行端口一致")
     }
 }

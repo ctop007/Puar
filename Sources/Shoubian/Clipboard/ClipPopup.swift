@@ -1017,7 +1017,24 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         }
         if !item.isImage, owner.onTranslate != nil { add("翻译所选文本", #selector(translate(_:))) }
         if !item.isImage, owner.onTodo != nil { add("新建待办…", #selector(todo(_:))) }
-        if !item.isImage && tab == 0 { add("收藏为片段", #selector(favorite(_:))) }
+        if !item.isImage && tab == 0 {
+            if owner.hasSelectableFavoriteGroups {
+                let submenu = NSMenu()
+                for folder in owner.snippetLibrary.groups {
+                    let choice = submenu.addItem(withTitle: folder.name, action: #selector(favoriteToGroup(_:)), keyEquivalent: "")
+                    choice.target = self
+                    choice.representedObject = FavoriteGroupTarget(item: item, group: folder.name)
+                }
+                submenu.addItem(.separator())
+                let custom = submenu.addItem(withTitle: "编辑并选择分组…", action: #selector(editFromHistory(_:)), keyEquivalent: "")
+                custom.target = self
+                custom.representedObject = item
+                let parent = menu.addItem(withTitle: "收藏为片段", action: nil, keyEquivalent: "")
+                parent.submenu = submenu
+            } else {
+                add("收藏为片段", #selector(favorite(_:)))
+            }
+        }
         if tab == 1 { add("编辑片段…", #selector(edit(_:))) }
         menu.addItem(.separator())
         add(tab == 1 ? "删除片段…" : "删除记录…", #selector(deleteItem(_:)))
@@ -1057,8 +1074,28 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     @objc private func todo(_ sender: NSMenuItem) {
         if let item = sender.representedObject as? ClipItem { owner.transfer(item, todo: true) }
     }
+    private final class FavoriteGroupTarget: NSObject {
+        let item: ClipItem
+        let group: String
+        init(item: ClipItem, group: String) {
+            self.item = item
+            self.group = group
+        }
+    }
+
     @objc private func favorite(_ sender: NSMenuItem) {
         if let item = sender.representedObject as? ClipItem { owner.favorite(item) }
+    }
+    @objc private func favoriteToGroup(_ sender: NSMenuItem) {
+        if let target = sender.representedObject as? FavoriteGroupTarget {
+            owner.favorite(target.item, group: target.group)
+        }
+    }
+    @objc private func editFromHistory(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? ClipItem else { return }
+        let preferred = owner.snippetLibrary.groups.first(where: { $0.name == "常用" })?.name
+            ?? owner.snippetLibrary.groups.first?.name ?? "常用"
+        owner.edit(nil, group: preferred, prefilledText: item.text)
     }
     @objc private func edit(_ sender: NSMenuItem) {
         if let item = sender.representedObject as? ClipItem { owner.edit(item) }

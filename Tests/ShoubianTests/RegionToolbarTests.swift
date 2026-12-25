@@ -60,7 +60,7 @@ final class RegionToolbarTests: XCTestCase {
         var cancelled = false, recorded = false
         selector.onCancel = { cancelled = true }
         selector.onSelect = { _, action in recorded = action == .record }
-        for action in [RegionAction.cancel, .redraw, .record] {
+        for action in [RegionAction.cancel, .redraw, .scrollCapture, .record] {
             try XCTUnwrap(buttons.first { $0.item == action }).performClick(nil)
             XCTAssertFalse(cancelled)
             XCTAssertFalse(recorded)
@@ -119,7 +119,7 @@ final class RegionToolbarTests: XCTestCase {
         auto.performClick(nil)
         XCTAssertTrue(canvas.isRedacting)
         XCTAssertNil(selector.finalImage())
-        for action in [RegionAction.copy, .pin, .share, .save, .translate, .record, .extract] {
+        for action in [RegionAction.copy, .pin, .share, .save, .translate, .record, .scrollCapture, .extract] {
             XCTAssertFalse(try button(action).isEnabled)
         }
         for (code, key) in [(8, "c"), (1, "s"), (36, "\r")] {
@@ -206,7 +206,7 @@ final class RegionToolbarTests: XCTestCase {
                                ["小", "中", "大"] + AnnotationStyle.colors.map { $0.0 })
             }
         }
-        for output in [RegionAction.translate, .record, .pin, .copy] {
+        for output in [RegionAction.translate, .scrollCapture, .record, .pin, .copy] {
             try XCTUnwrap(buttons().first { $0.title == output.rawValue }).performClick(nil)
             XCTAssertEqual(crop, original)
             XCTAssertEqual(action, output)
@@ -246,7 +246,7 @@ final class RegionToolbarTests: XCTestCase {
         let fullScreenBar = try XCTUnwrap(selector.subviews.compactMap { $0 as? RegionToolbar }.first)
         XCTAssertFalse(badge.frame.intersects(fullScreenBar.frame))
         XCTAssertEqual(Set(try buttons().map(\.title)), Set([RegionAction.annotate, .oval, .stamp, .counter, .arrow, .pen, .highlighter, .text, .redact, .select, .extract,
-            .record, .pin, .redraw, .undo, .redo, .save, .share, .cancel, .copy].map(\.rawValue)))
+            .scrollCapture, .record, .pin, .redraw, .undo, .redo, .save, .share, .cancel, .copy].map(\.rawValue)))
         selector.escape()
         selector.recordingEnabled = { false }
         try drag(origin, opposite)

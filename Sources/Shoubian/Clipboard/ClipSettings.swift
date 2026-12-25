@@ -151,6 +151,7 @@ private struct ClipTextInput: View {
 final class SnippetEditorDraft: ObservableObject {
     private let original: ClipItem?
     private let initialGroup: String
+    private let initialText: String
     @Published var title: String
     @Published var group: String
     @Published var text: String
@@ -159,16 +160,18 @@ final class SnippetEditorDraft: ObservableObject {
     @Published private(set) var conflict = false
     private(set) var savedID: UUID?
 
-    init(item: ClipItem?, group: String) {
+    init(item: ClipItem?, group: String, prefilledText: String? = nil) {
         original = item
         initialGroup = item?.group ?? group
+        let resolvedText = item?.text ?? prefilledText ?? ""
+        initialText = resolvedText
         title = item?.name ?? ""
         self.group = initialGroup
-        text = item?.text ?? ""
+        text = resolvedText
     }
 
     var hasChanges: Bool {
-        savedID == nil && (title != (original?.name ?? "") || group != initialGroup || text != (original?.text ?? ""))
+        savedID == nil && (title != (original?.name ?? "") || group != initialGroup || text != initialText)
     }
     var tooLarge: Bool { text.utf8.count > 64 * 1024 }
     var canSave: Bool {

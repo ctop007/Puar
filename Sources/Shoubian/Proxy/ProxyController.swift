@@ -180,6 +180,8 @@ final class ProxyController: ObservableObject {
     @Published private(set) var access: RelayAccess { didSet { prefs.set(access.rawValue, forKey: "relay.access") } }
     @Published private(set) var accessError: String?
     @Published var port: Int { didSet { prefs.set(port, forKey: "relay.port") } }
+    /// 当前实际生效的本地混合代理监听端口（系统代理跨 UID 端口保护期内可能临时顺延至相邻空闲端口）。
+    var activePort: Int { (active ? config?.port : nil) ?? port }
     let bundledCore: URL
     let bundledHelper: URL
     @Published var corePath: String {
@@ -258,8 +260,8 @@ final class ProxyController: ObservableObject {
     private var trafficLoop: Task<Void, Never>?
     private var standbyLoop: Task<Void, Never>?
     private static let probeBatchSize = 6
-    /// 批量测速采用滑动窗口高并发，避免少量超时节点阻塞整批进度。
-    private static let probeConcurrency = 24
+    /// 批量测速采用适度滑动窗口并发，兼顾测速速度并避免同入口多端口机场节点触发并发限流丢包。
+    private static let probeConcurrency = 10
     private static let maxControlFailuresBeforeStop = 3
     @Published private(set) var probing = false
     private var probeAfterReload = false
@@ -297,12 +299,41 @@ final class ProxyController: ObservableObject {
     private let subscriptionConfiguration: URLSessionConfiguration?
     // 订阅地址可能带有凭据，日志只记录固定提示和本地校验错误。
     private var transfers: URLSession?
-    private func subscriptionSession() -> URLSession {
+    private var proxiedTransfers: (port: Int, session: URLSession)?
+    private func directSubscriptionSession() -> URLSession {
         if let transfers { return transfers }
-        let c = subscriptionConfiguration ?? .ephemeral
-        c.httpShouldSetCookies = false; c.timeoutIntervalForRequest = 15; c.timeoutIntervalForResource = 30
+        let c = (subscriptionConfiguration?.copy() as? URLSessionConfiguration) ?? .ephemeral
+        if subscriptionConfiguration == nil {
+            c.connectionProxyDictionary = [
+                "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+                "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0
+            ]
+        }
+        c.httpShouldSetCookies = false
+        c.timeoutIntervalForRequest = 15
+        c.timeoutIntervalForResource = 30
         let session = URLSession(configuration: c, delegate: SecureSubscriptionSession(), delegateQueue: nil)
         transfers = session
+        return session
+    }
+
+    private func proxiedSubscriptionSession(port: Int) -> URLSession? {
+        guard subscriptionConfiguration == nil, (1...65535).contains(port) else { return nil }
+        if let existing = proxiedTransfers, existing.port == port {
+            return existing.session
+        }
+        proxiedTransfers?.session.invalidateAndCancel()
+        let c = URLSessionConfiguration.ephemeral
+        c.connectionProxyDictionary = [
+            "HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port,
+            "HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": port,
+            "SOCKSEnable": 0, "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0
+        ]
+        c.httpShouldSetCookies = false
+        c.timeoutIntervalForRequest = 15
+        c.timeoutIntervalForResource = 30
+        let session = URLSession(configuration: c, delegate: SecureSubscriptionSession(), delegateQueue: nil)
+        proxiedTransfers = (port, session)
         return session
     }
     init(defaults: UserDefaults = .standard, sessionsRoot: URL = RelayFiles.root,
@@ -327,7 +358,17 @@ final class ProxyController: ObservableObject {
         autoSortByLatency = defaults.object(forKey: "relay.autoSortByLatency") as? Bool ?? true
         coreLogLevel = AppLogLevel(rawValue: defaults.string(forKey: "relay.coreLogLevel") ?? "") ?? .warning
         automatic = defaults.bool(forKey:"relay.automatic")
-        probeURL = defaults.string(forKey:"relay.probeURL") ?? RelayAPI.defaultProbeURL
+        let savedProbeURL = defaults.string(forKey: "relay.probeURL")
+        if savedProbeURL == nil
+            || savedProbeURL == RelayAPI.legacyHTTPProbeURL
+            || savedProbeURL == RelayAPI.legacyHTTPSCloudflareProbeURL {
+            probeURL = RelayAPI.defaultProbeURL
+            if savedProbeURL != nil {
+                defaults.set(RelayAPI.defaultProbeURL, forKey: "relay.probeURL")
+            }
+        } else {
+            probeURL = savedProbeURL!
+        }
         probeTimeout = min(30, max(1, defaults.object(forKey: "relay.probeTimeout") as? Int ?? RelayAPI.defaultProbeTimeout))
         route = RelayRoute(rawValue: defaults.string(forKey: "relay.route") ?? "") ?? .rule
         access = RelayAccess(rawValue: defaults.string(forKey: "relay.access") ?? "") ?? .local
@@ -341,6 +382,7 @@ final class ProxyController: ObservableObject {
     deinit {
         scheduled?.cancel()
         transfers?.invalidateAndCancel()
+        proxiedTransfers?.session.invalidateAndCancel()
         if let token = activityToken { ProcessInfo.processInfo.endActivity(token) }
     }
 
@@ -583,8 +625,21 @@ final class ProxyController: ObservableObject {
                             metadata: ["kind": file != nil ? "file" : "remote",
                                        "host": remote?.host ?? "local",
                                        "replace": String(source != nil)])
-                let next = try await Self.readSubscription(file: file, remote: remote, session: remote == nil ? nil : subscriptionSession(),
-                                                           id: id, address: remote ?? source?.address, name: source?.address?.host ?? name)
+                let directSession = remote == nil ? nil : directSubscriptionSession()
+                let fallbackProxySession = (remote != nil && active && access != .tun)
+                    ? proxiedSubscriptionSession(port: activePort)
+                    : nil
+                let allowTunBypass = remote != nil && active && access == .tun && subscriptionConfiguration == nil
+                let next = try await Self.readSubscription(
+                    file: file,
+                    remote: remote,
+                    session: directSession,
+                    fallbackProxySession: fallbackProxySession,
+                    allowPhysicalInterfaceFallback: allowTunBypass,
+                    id: id,
+                    address: remote ?? source?.address,
+                    name: source?.address?.host ?? name
+                )
                 guard ticket == subscriptionVersion, !Task.isCancelled else { return }
                 if source != nil && !previewChanges { await accept(next) }
                 else { preview = next; status = "核对节点后确认导入。" }
@@ -599,32 +654,147 @@ final class ProxyController: ObservableObject {
         }
     }
 
-    /// 在非主线程读取、解析文件和订阅，仍逐字节限制下载量，取消时沿用发起请求的任务。
-    private nonisolated static func readSubscription(file: URL?, remote: URL?, session: URLSession?,
-                                                     id: UUID, address: URL?, name: String) async throws -> RelaySource {
+    private nonisolated static let subscriptionUserAgent = "clash-verge/v2.2.3 mihomo/1.19.34 (Puar)"
+
+    /// 在非主线程读取、解析文件和订阅；远程订阅支持直连、本地代理回退与 TUN 物理网卡穿透保底。
+    private nonisolated static func readSubscription(
+        file: URL?,
+        remote: URL?,
+        session: URLSession?,
+        fallbackProxySession: URLSession? = nil,
+        allowPhysicalInterfaceFallback: Bool = false,
+        id: UUID,
+        address: URL?,
+        name: String
+    ) async throws -> RelaySource {
         let data: Data
         if let file {
             let values = try file.resourceValues(forKeys: [.fileSizeKey])
             guard let length = values.fileSize, length <= RelayImport.limit else { throw RelayError("配置超过 2 MiB。") }
             data = try Data(contentsOf: file)
         } else if let remote, let session {
-            var request = URLRequest(url: remote)
-            request.setValue("clash-verge/Puar", forHTTPHeaderField: "User-Agent")
-            let (bytes, response) = try await session.bytes(for: request)
-            guard let http = response as? HTTPURLResponse else { throw RelayError("服务方未返回有效订阅。") }
-            guard (200..<300).contains(http.statusCode) else { throw RelayError("订阅服务返回 HTTP \(http.statusCode)，请检查订阅链接。") }
-            var result = Data()
-            for try await byte in bytes {
-                guard result.count < RelayImport.limit else { throw RelayError("订阅超过 2 MiB。") }
-                if result.count.isMultiple(of: 4096) { try Task.checkCancellation() }
-                result.append(byte)
+            do {
+                data = try await downloadRemoteSubscription(remote, using: session)
+            } catch let primaryError {
+                try Task.checkCancellation()
+                // 若直连因格式超限或明确 HTTP 4xx 鉴权错误失败，直接抛出；网络/TLS 阻断则尝试备用通道。
+                if let fallbackProxySession, shouldRetrySubscriptionViaFallback(primaryError) {
+                    AppLog.info("Proxy", "直连拉取订阅未通，尝试经本机活跃代理重试", metadata: ["host": remote.host ?? "remote"])
+                    data = try await downloadRemoteSubscription(remote, using: fallbackProxySession)
+                } else if allowPhysicalInterfaceFallback,
+                          shouldRetrySubscriptionViaFallback(primaryError),
+                          let bypassed = try? await downloadViaPhysicalInterface(remote) {
+                    AppLog.info("Proxy", "TUN 通道拉取订阅未通，已通过物理网卡直连获取订阅", metadata: ["host": remote.host ?? "remote"])
+                    data = bypassed
+                } else {
+                    throw primaryError
+                }
             }
-            data = result
         } else {
             throw RelayError("请选择配置文件或填写订阅地址。")
         }
         try Task.checkCancellation()
         return try RelayImport.parse(data, source: id, address: address, name: name)
+    }
+
+    private nonisolated static func shouldRetrySubscriptionViaFallback(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if let relayErr = error as? RelayError {
+            return !relayErr.message.contains("超过 2 MiB") && !relayErr.message.contains("HTTP 4")
+        }
+        return true
+    }
+
+    private nonisolated static func downloadRemoteSubscription(_ remote: URL, using session: URLSession) async throws -> Data {
+        var request = URLRequest(url: remote)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue(subscriptionUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw RelayError("服务方未返回有效订阅。") }
+        guard (200..<300).contains(http.statusCode) else { throw RelayError("订阅服务返回 HTTP \(http.statusCode)，请检查订阅链接。") }
+        var result = Data()
+        for try await byte in bytes {
+            guard result.count < RelayImport.limit else { throw RelayError("订阅超过 2 MiB。") }
+            if result.count.isMultiple(of: 4096) { try Task.checkCancellation() }
+            result.append(byte)
+        }
+        return result
+    }
+
+    /// 查找当前具备活跃 IPv4 地址的物理网络接口（如 en0 / en7），用于在 TUN 处于 REJECT 或全节点失效时穿透虚拟网卡直连刷新订阅。
+    private nonisolated static func activePhysicalInterfaces() -> [String] {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+        defer { freeifaddrs(first) }
+        var candidates: [String] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+            let flags = Int32(current.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_RUNNING) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  (flags & IFF_POINTOPOINT) == 0,
+                  let addr = current.pointee.ifa_addr,
+                  addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+            let name = String(cString: current.pointee.ifa_name)
+            guard name.hasPrefix("en"), !candidates.contains(name) else { continue }
+            candidates.append(name)
+        }
+        return candidates
+    }
+
+    /// 通过绑定物理网卡接口并配合加密 DoH 解析真实公网 IPv4（绕过 TUN Fake-IP 劫持），彻底破除虚拟网卡模式下的订阅刷新死锁。
+    private nonisolated static func downloadViaPhysicalInterface(_ remote: URL) async throws -> Data {
+        guard remote.scheme?.lowercased() == "https",
+              FileManager.default.isExecutableFile(atPath: "/usr/bin/curl") else {
+            throw URLError(.cannotConnectToHost)
+        }
+        let interfaces = activePhysicalInterfaces()
+        guard !interfaces.isEmpty else { throw URLError(.networkConnectionLost) }
+        let dohResolvers = ["https://223.5.5.5/dns-query", "https://doh.pub/dns-query", ""]
+
+        for iface in interfaces {
+            for dohURL in dohResolvers {
+                try Task.checkCancellation()
+                let data: Data? = try await Task.detached(priority: .userInitiated) {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+                    var args = [
+                        "--silent", "--show-error", "--fail", "--location",
+                        "--ipv4",
+                        "--max-redirs", "5",
+                        "--proto", "=https",
+                        "--proto-redir", "=https",
+                        "--connect-timeout", "6",
+                        "--max-time", "14",
+                        "--max-filesize", String(RelayImport.limit),
+                        "--noproxy", "*",
+                        "--interface", iface,
+                        "--user-agent", subscriptionUserAgent
+                    ]
+                    if !dohURL.isEmpty {
+                        args += ["--doh-url", dohURL]
+                    }
+                    args += ["--", remote.absoluteString]
+                    proc.arguments = args
+                    proc.standardInput = FileHandle.nullDevice
+                    let outPipe = Pipe()
+                    proc.standardOutput = outPipe
+                    proc.standardError = FileHandle.nullDevice
+                    try proc.run()
+                    let output = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    guard proc.terminationStatus == 0, !output.isEmpty, output.count <= RelayImport.limit else {
+                        return nil
+                    }
+                    return output
+                }.value
+                if let data { return data }
+            }
+        }
+        throw URLError(.cannotConnectToHost)
     }
 
     func cancelSubscription() {
@@ -633,6 +803,8 @@ final class ProxyController: ObservableObject {
         subscriptionTask = nil
         transfers?.invalidateAndCancel()
         transfers = nil
+        proxiedTransfers?.session.invalidateAndCancel()
+        proxiedTransfers = nil
         syncing = false
     }
 
@@ -801,10 +973,27 @@ final class ProxyController: ObservableObject {
         persistGroups(next, message: "节点组已删除")
     }
 
+    /// 计算核心启动、切换节点组或热重载时的初始出口：优先直挂当前未冻结的首选节点或队列首项，消除首次探测完成前全网连接被 REJECT 拒绝的断流空窗。
+    private func preferredInitialCoreOutlet(for targetLibrary: RelayLibrary, route targetRoute: RelayRoute) -> String {
+        guard targetRoute != .direct else { return "REJECT" }
+        let now = Date()
+        if let preferred = targetLibrary.preferredNodeID,
+           targetLibrary.queue.contains(preferred),
+           (frozenUntil[preferred] ?? .distantPast) <= now {
+            return "n-" + preferred
+        }
+        if let firstAvailable = targetLibrary.queue.first(where: { (frozenUntil[$0] ?? .distantPast) <= now })
+            ?? targetLibrary.queue.first {
+            return "n-" + firstAvailable
+        }
+        return "REJECT"
+    }
+
     @discardableResult private func persistGroups(_ next: RelayLibrary, message: String?, savedGroup: UUID? = nil) -> Bool {
         guard !applying, !starting, !readError else { return false }
         let groupChanged = next.selectedGroupID != library.selectedGroupID
-        let changed = next.queue != library.queue || groupChanged
+        let sameGroupPreferredChanged = !groupChanged && next.selectedGroup?.preferredNodeID != library.selectedGroup?.preferredNodeID
+        let changed = next.queue != library.queue || groupChanged || sameGroupPreferredChanged
         let needsNetworkReload = next.networkSettings != library.networkSettings
         do { try saveLibrary(next) }
         catch { event("节点组保存失败，原设置已保留。"); return false }
@@ -828,8 +1017,13 @@ final class ProxyController: ObservableObject {
                 }
             }
             do {
-                let retained = selectedNode.flatMap { next.queue.contains($0) ? $0 : nil }
-                let selection = retained.map { "n-" + $0 } ?? "REJECT"
+                let retained: String?
+                if sameGroupPreferredChanged, let updatedPreferred = next.preferredNodeID, next.queue.contains(updatedPreferred) {
+                    retained = updatedPreferred
+                } else {
+                    retained = selectedNode.flatMap { next.queue.contains($0) ? $0 : nil }
+                }
+                let selection = retained.map { "n-" + $0 } ?? preferredInitialCoreOutlet(for: next, route: route)
                 if needsNetworkReload, let config {
                     try await api.reload(config, selected: selection)
                     appliedSelection = selection
@@ -840,7 +1034,11 @@ final class ProxyController: ObservableObject {
                 if route != .direct {
                     guard version == ticket, revision == groupRevision else { return }
                     self.selectedNode = retained
-                    if retained == nil { latency = nil }
+                    if let retained {
+                        latency = nodeLatencies[retained]?.milliseconds
+                    } else {
+                        latency = nil
+                    }
                 }
             } catch {
                 AppLog.error("Proxy", "更新队列到核心失败", metadata: ["error": error.localizedDescription])
@@ -1008,8 +1206,9 @@ final class ProxyController: ObservableObject {
                 if target != .direct {
                     try await api.setSelection("GLOBAL", name: "SHOUBIAN")
                     if route == .direct {
-                        try await api.setSelection("SHOUBIAN", name: "REJECT")
-                        appliedSelection = "REJECT"
+                        let initialOutlet = preferredInitialCoreOutlet(for: library, route: target)
+                        try await api.setSelection("SHOUBIAN", name: initialOutlet)
+                        appliedSelection = initialOutlet
                         selectedNode = nil; latency = nil
                     }
                 }
@@ -1057,7 +1256,7 @@ final class ProxyController: ObservableObject {
                 // 响应丢失时核心也可能已应用新配置，因此发送前即标记需要回滚。
                 changedRuntime = true
                 let startedReload = ProcessInfo.processInfo.systemUptime
-                let targetSelection = retainedNode?.coreName ?? "REJECT"
+                let targetSelection = retainedNode?.coreName ?? preferredInitialCoreOutlet(for: next, route: updated.route)
                 try await api.reload(updated, selected: targetSelection)
                 appliedSelection = targetSelection
                 let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - startedReload) * 1000)
@@ -1117,19 +1316,36 @@ final class ProxyController: ObservableObject {
             guard version == ticket else { return }
             do {
                 guard (1...65535).contains(port) else { throw RelayError("端口应在 1 至 65535 之间。") }
+                let hadRetiring = retiringSession != nil
                 // 切换网卡或快速重连时，必须等原看护回收核心和路由，而不只是等端口空闲。
                 if let retiringSession {
                     try await retiringSession.waitForExit()
                     guard version == ticket else { return }
                     self.retiringSession = nil
                 }
-                _ = try relayLoopbackPort(port)
+                var usedFallbackPort = false
+                let effectivePort: Int
+                do {
+                    effectivePort = try await waitForRelayLoopbackPort(port, timeout: hadRetiring ? 1.8 : 0.35)
+                } catch {
+                    // 从 root 虚拟网卡切至普通用户系统代理时，旧连接可能在内核停留最多 30 秒跨 UID TIME_WAIT；
+                    // 系统代理模式下自动顺延选取相邻空闲回环端口并写入系统代理，无需用户等待。
+                    if target == .system {
+                        let fallbackPort = try fallbackRelayLoopbackPort(near: port)
+                        usedFallbackPort = true
+                        AppLog.warn("Proxy", "原端口暂处于释放保护期，系统代理自动切换至相邻空闲回环端口",
+                                    metadata: ["configuredPort": String(port), "effectivePort": String(fallbackPort)])
+                        effectivePort = fallbackPort
+                    } else {
+                        throw error
+                    }
+                }
                 var controllerPort = try relayLoopbackPort()
-                while controllerPort == port { controllerPort = try relayLoopbackPort() }
+                while controllerPort == effectivePort || controllerPort == port { controllerPort = try relayLoopbackPort() }
                 let dir = sessionsRoot.appendingPathComponent("session-" + ticket.uuidString)
                 let watch = RelayCoreSession(directory: dir, tun: target == .tun)
                 defer { if !watch.isRunning { try? FileManager.default.removeItem(at: dir) } }
-                let c = RelayCoreConfig(library: library, route: route, port: port, controller: controllerPort,
+                let c = RelayCoreConfig(library: library, route: route, port: effectivePort, controller: controllerPort,
                                         token: UUID().uuidString + UUID().uuidString, tun: watch.tun, logLevel: coreLogLevel)
                 try RelayFiles.store(c.data(), at: dir.appendingPathComponent("config.json"))
                 session = watch
@@ -1137,7 +1353,7 @@ final class ProxyController: ObservableObject {
                 AppLog.info("Proxy", "准备启动代理核心",
                             metadata: ["targetAccess": target.rawValue,
                                        "route": route.rawValue,
-                                       "port": String(port),
+                                       "port": String(effectivePort),
                                        "controllerPort": String(controllerPort),
                                        "nodes": String(library.nodes.count),
                                        "queue": String(library.queue.count),
@@ -1172,8 +1388,9 @@ final class ProxyController: ObservableObject {
                     try await Task.sleep(for: .milliseconds(100))
                 }
                 guard started else { throw RelayError("核心不兼容或未响应，请检查 Mihomo 版本。") }
-                try await local.activateGroups(for: c.library, selected: "REJECT", timeout: 5)
-                appliedSelection = "REJECT"
+                let initialSelection = preferredInitialCoreOutlet(for: c.library, route: c.route)
+                try await local.activateGroups(for: c.library, selected: initialSelection, timeout: 5)
+                appliedSelection = initialSelection
                 try await local.requireMixedPort(c.port, tun: c.tun)
                 guard version == ticket else { return }
                 // 选择组已加载，后续热重载通过已认证的本机接口传入配置。
@@ -1183,7 +1400,12 @@ final class ProxyController: ObservableObject {
                 consecutiveControlFailures = 0
                 switch target {
                 case .local: event("本机端口已连接")
-                case .system: event("已开启系统代理")
+                case .system:
+                    if usedFallbackPort {
+                        event("已开启系统代理（原端口 \(port) 暂未释放，本次自动使用 \(c.port)）")
+                    } else {
+                        event("已开启系统代理")
+                    }
                 case .tun: event(watch.launchedViaHelper ? "已开启 TUN 虚拟网卡（免密服务）" : "已开启 TUN 虚拟网卡")
                 }
                 refreshHelperState()
@@ -1312,9 +1534,12 @@ final class ProxyController: ObservableObject {
                 if !systemSleeping {
                     await probe()
                 }
-                // 精准休眠至下一探测时间或最早到期解冻节点，减少空转唤醒次数。
+                // 精准休眠至下一探测时间或最早到期解冻节点；当队列全部失联时缩短重试间隔（最长 3 秒）以加速自愈。
                 repeat {
-                    let next = started.addingTimeInterval(Double(max(1, probeInterval)))
+                    let effectiveInterval = (self.route != .direct && self.selectedNode == nil && !self.library.queue.isEmpty)
+                        ? min(3.0, Double(max(1, self.probeInterval)))
+                        : Double(max(1, self.probeInterval))
+                    let next = started.addingTimeInterval(effectiveInterval)
                     let thaw = library.queue.compactMap { self.frozenUntil[$0] }.filter { $0 > started }.min() ?? .distantFuture
                     let delay = min(next, thaw).timeIntervalSinceNow
                     guard delay > 0 else { break }
@@ -1431,9 +1656,11 @@ final class ProxyController: ObservableObject {
         let current = draftQueue ?? library.queue
         let sorted = Self.sortByLatency(current, latencies: nodeLatencies)
         let preferredNeedsUpdate: Bool = {
-            guard let first = sorted.first, nodeLatencies[first]?.milliseconds != nil else { return false }
+            guard let first = sorted.first, let fastestMs = nodeLatencies[first]?.milliseconds else { return false }
             guard let currentPreferred = library.selectedGroup?.preferredNodeID else { return false }
-            return nodeLatencies[currentPreferred]?.milliseconds == nil
+            guard currentPreferred != first else { return false }
+            guard let currentMs = nodeLatencies[currentPreferred]?.milliseconds else { return true }
+            return fastestMs < currentMs
         }()
         let canPersist = persist && !organizingQueue && draftQueue == nil && !applying && !starting && !readError
         guard sorted != current || (canPersist && preferredNeedsUpdate) else { return false }
@@ -1727,7 +1954,13 @@ final class ProxyController: ObservableObject {
             }
         }
         let now = Date()
-        let order = health.probeOrder(queue: ids, preferred: library.preferredNodeID, current: selectedNode, returnToPreferred: returnToPreferred, now: now)
+        var order = health.probeOrder(queue: ids, preferred: library.preferredNodeID, current: selectedNode, returnToPreferred: returnToPreferred, now: now)
+        // 若所有节点此前因本机网络瞬断全部进入冻结期且当前无可用出口，立即破冰重测，避免干等 120 秒断网。
+        if order.isEmpty && !ids.isEmpty && selectedNode == nil {
+            health = RelayHealth()
+            frozenUntil = [:]
+            order = health.probeOrder(queue: ids, preferred: library.preferredNodeID, current: selectedNode, returnToPreferred: returnToPreferred, now: now)
+        }
         // 识别刚刚到期解冻的节点，避免周期心跳遗漏冻结期满的节点恢复检测。
         let thawed = order.filter { id in
             guard let until = health.frozenUntil[id] else { return false }
@@ -1744,16 +1977,46 @@ final class ProxyController: ObservableObject {
         var next: String?
         var delay: Int?
         var probedIDs = Set<String>()
-        // 已有健康出口时，首轮仅探测首位候选节点（外加刚解冻的节点），不再每轮扫射全部备用节点。
+        // 已有健康出口时，首轮仅探测首位候选节点（外加刚解冻的节点）；若当前活跃出口单次超时，快速复测一次过滤偶发抖动。
         if let primary = order.first, selectedNode != nil {
-            var initial = [primary]
-            for id in thawed where id != primary { initial.append(id) }
-            guard let results = await probeBatch(initial[...], using: api, ticket: ticket, revision: probeRevision),
-                  probeIsCurrent(ticket, revision: probeRevision) else { return }
-            probedIDs.formUnion(initial)
-            if let latencyValue = results[primary], latencyValue >= 0 {
-                next = primary
-                delay = latencyValue
+            if primary == selectedNode {
+                let firstTry = await api.delay(for: primary, url: probeURL, timeout: probeTimeout, revision: probeRevision)
+                guard probeIsCurrent(ticket, revision: probeRevision) else { return }
+                if firstTry == .controllerUnavailable { return }
+                var finalOutcome = firstTry
+                if finalOutcome.milliseconds == nil {
+                    try? await Task.sleep(for: .milliseconds(220))
+                    guard probeIsCurrent(ticket, revision: probeRevision) else { return }
+                    let secondTry = await api.delay(for: primary, url: probeURL, timeout: probeTimeout, revision: probeRevision)
+                    guard probeIsCurrent(ticket, revision: probeRevision) else { return }
+                    if secondTry == .controllerUnavailable { return }
+                    finalOutcome = secondTry
+                }
+                probedIDs.insert(primary)
+                if nodeLatencies[primary] != finalOutcome { nodeLatencies[primary] = finalOutcome }
+                let ms = finalOutcome.milliseconds ?? -1
+                health.record([primary: ms], now: .now, freezeSeconds: max(1, freezeSeconds))
+                if frozenUntil != health.frozenUntil { frozenUntil = health.frozenUntil }
+                if ms >= 0 {
+                    next = primary
+                    delay = ms
+                }
+                let extraThawed = thawed.filter { $0 != primary }
+                if !extraThawed.isEmpty {
+                    _ = await probeBatch(extraThawed[...], using: api, ticket: ticket, revision: probeRevision)
+                    guard probeIsCurrent(ticket, revision: probeRevision) else { return }
+                    probedIDs.formUnion(extraThawed)
+                }
+            } else {
+                var initial = [primary]
+                for id in thawed where id != primary { initial.append(id) }
+                guard let results = await probeBatch(initial[...], using: api, ticket: ticket, revision: probeRevision),
+                      probeIsCurrent(ticket, revision: probeRevision) else { return }
+                probedIDs.formUnion(initial)
+                if let latencyValue = results[primary], latencyValue >= 0 {
+                    next = primary
+                    delay = latencyValue
+                }
             }
         }
         if next == nil {
@@ -1851,6 +2114,10 @@ final class ProxyController: ObservableObject {
         }
         let previous = session
         if let previous, previous.isRunning {
+            if let closingAPI = api {
+                // 停止核心前尝试通知 Mihomo 主动释放活跃连接，减少 root 端留存跨 UID TIME_WAIT 套接字。
+                Task { _ = try? await closingAPI.request("/connections", method: "DELETE", deadline: 0.4) }
+            }
             do { try previous.requestStop() }
             catch {
                 let detail = "未能通知看护断开，请检查会话目录权限并重试。"
@@ -1884,7 +2151,8 @@ final class ProxyController: ObservableObject {
         active = false; starting = false; needsRecovery = systemSettings.pending(); selectedNode = nil; latency = nil
         let waiting = previous?.tun == true && previous?.isRunning == true && reason == "已断开"
         event(waiting ? "正在回收虚拟网卡与路由" : result)
-        if let previous, retiringSession === previous {
+        // 切换接入方式时由紧随其后的 start(using:) 统一串行等待 retiringSession 退出，避免双任务并发争抢。
+        if !changingAccess, let previous, retiringSession === previous {
             let ticket = version
             Task {
                 do {

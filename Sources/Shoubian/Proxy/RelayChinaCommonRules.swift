@@ -1258,6 +1258,15 @@ DOMAIN-SUFFIX,minimaxi.com
 DOMAIN-SUFFIX,minimax.chat
 DOMAIN-SUFFIX,siliconflow.cn
 DOMAIN-SUFFIX,moonshot.cn
+DOMAIN-SUFFIX,doubao.com
+DOMAIN-SUFFIX,doubaocdn.com
+DOMAIN-SUFFIX,bdurl.net
+DOMAIN-SUFFIX,byteimg.com
+DOMAIN-SUFFIX,bytedance.com
+DOMAIN-SUFFIX,volcengine.com
+DOMAIN-SUFFIX,volccdn.com
+DOMAIN-SUFFIX,larkoffice.com
+DOMAIN-SUFFIX,szyunjizn.top
 DOMAIN,cn.bing.com
 """#
 }

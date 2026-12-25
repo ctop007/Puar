@@ -9,6 +9,7 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, ObservableObject {
     let shortcuts = Shortcuts()
     let windows = WindowManager()
+    let mouseScroll = MouseScrollReverser()
     private var ignoresFrontApp = false
     let organizer: OrganizerController
 
@@ -252,6 +253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         AppUpdater.shared.checkSilentlyIfNeeded()
     }
     func applicationDidBecomeActive(_ notification: Notification) {
+        mouseScroll.refresh()
         if awaitingFirstActivation { presentInitialWindow() }
     }
     private func presentInitialWindow() {
@@ -357,6 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     @objc private func systemDidWake(_ note: Notification) {
         AppLog.info("System", "系统已唤醒", metadata: ["relayActive": String(relayActive)])
+        mouseScroll.refresh(rebuild: true)
         existingTransfer?.setDiscoveryPaused(false)
         existingTransfer?.refreshNetwork()
     }
@@ -795,6 +798,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         shortcuts.sync(hotKeyEnabled)
         windows.dragEnabled = true
         windows.restoreOnDrag = true
+        mouseScroll.reset()
         clip.resetInteractionPreferences()
         prefs.removeObject(forKey:"capture.translation.target"); prefs.removeObject(forKey:"menu.collapsed")
         settingMessage = keysReset ? "已恢复默认偏好。" : "有默认组合键已被占用，快捷键保留原设置。"
@@ -888,6 +892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         windowObservers.forEach(NotificationCenter.default.removeObserver)
         windowObservers.removeAll()
         windows.enabled = false
+        mouseScroll.shutdown()
         brightnessController?.stop()
         DisplayColorTable.shared.restoreAll()
         shortcuts.shutdown(); menu.close(restore:false); clip.shutdown(); capture.shutdown(); relay?.shutdown(); existingTransfer?.shutdown()

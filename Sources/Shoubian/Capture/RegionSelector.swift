@@ -299,6 +299,7 @@ final class RegionSelector: NSView {
             switch self {
             case .escape: return "再按一次 Esc 放弃标注"
             case .toolbar(.record): return "再点一次“录屏”放弃标注并录制选区"
+            case .toolbar(.scrollCapture): return "再点一次“长截图”放弃标注并开始滚动截图"
             case .toolbar(let action): return "再点一次“\(action.rawValue)”放弃标注"
             }
         }
@@ -714,7 +715,7 @@ final class RegionSelector: NSView {
             if action == .cancel { canvas?.cancelRedaction() }
             return
         }
-        if [.cancel, .redraw, .record].contains(action), !allowsDiscard(.toolbar(action)) { return }
+        if [.cancel, .redraw, .record, .scrollCapture].contains(action), !allowsDiscard(.toolbar(action)) { return }
         cancelRecognition()
         if let tool = action.tool {
             if canvas == nil {

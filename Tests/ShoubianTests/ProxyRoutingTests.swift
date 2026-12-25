@@ -92,7 +92,7 @@ final class ProxyRoutingTests: XCTestCase {
         XCTAssertEqual(preset.title, "国内通用")
         XCTAssertEqual(preset.defaultAction, .direct)
         XCTAssertNil(preset.source)
-        XCTAssertEqual(preset.entries.count, 1252)
+        XCTAssertEqual(preset.entries.count, 1261)
         let wired = preset.wire(action: .direct)
         XCTAssertEqual(wired.count, preset.entries.count)
         XCTAssertTrue(wired.contains("DOMAIN,erp.yuduhulian.com,DIRECT"))
@@ -105,6 +105,8 @@ final class ProxyRoutingTests: XCTestCase {
         XCTAssertTrue(wired.contains("DOMAIN-SUFFIX,minimax.chat,DIRECT"))
         XCTAssertTrue(wired.contains("DOMAIN-SUFFIX,siliconflow.cn,DIRECT"))
         XCTAssertTrue(wired.contains("DOMAIN-SUFFIX,moonshot.cn,DIRECT"))
+        XCTAssertTrue(wired.contains("DOMAIN-SUFFIX,doubao.com,DIRECT"))
+        XCTAssertTrue(wired.contains("DOMAIN-SUFFIX,bdurl.net,DIRECT"))
         XCTAssertTrue(wired.contains("DOMAIN,cn.bing.com,DIRECT"))
         for line in wired {
             XCTAssertNoThrow(try RelayRuleText(line), "预设规则格式无效：\(line)")
@@ -138,7 +140,41 @@ final class ProxyRoutingTests: XCTestCase {
         XCTAssertEqual(obj["log-level"] as? String, "error")
         XCTAssertEqual(obj["rules"] as? [String], ["MATCH,SHOUBIAN"])
         XCTAssertNil(obj["tun"])
-        XCTAssertNil(obj["dns"])
+        XCTAssertNil(obj["sniffer"])
+        let probeDNS = try XCTUnwrap(obj["dns"] as? [String: Any])
+        XCTAssertEqual(probeDNS["enhanced-mode"] as? String, "normal")
+        XCTAssertNil(probeDNS["fake-ip-range"])
+        XCTAssertEqual(obj["tcp-concurrent"] as? Bool, true)
+
+        // 业务核心配置在 MATCH,SHOUBIAN 后应追加 MATCH,REJECT，防止不支持 UDP 的节点将海外 QUIC 流量裸奔回退至 DIRECT 黑洞。
+        let liveCfg = RelayCoreConfig(library: library, route: .rule, port: 17893, controller: 19843, token: "t", tun: false)
+        let liveObj = try XCTUnwrap(JSONSerialization.jsonObject(with: liveCfg.data()) as? [String: Any])
+        let liveRules = try XCTUnwrap(liveObj["rules"] as? [String])
+        XCTAssertEqual(Array(liveRules.suffix(2)), ["MATCH,SHOUBIAN", "MATCH,REJECT"])
+    }
+
+    @MainActor func testLatencySortUpdatesSlowPreferredNodeToFastestCandidate() async throws {
+        let domain = "relay-sort-preferred-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let model = ProxyController(defaults: defaults, systemSettings: .init(pending: { false }), saveLibrary: { _ in })
+        model.corePath = ""
+        let fixture = #"""
+        {"proxies":[
+            {"name":"慢节点","type":"http","server":"127.0.0.1","port":18001},
+            {"name":"快节点","type":"http","server":"127.0.0.1","port":18002}
+        ]}
+        """#
+        let source = try RelayImport.parse(Data(fixture.utf8), source: UUID(), address: nil, name: "延迟排序首选更新")
+        await model.accept(source)
+        let slowID = source.nodes[0].id
+        let fastID = source.nodes[1].id
+        model.selectNode(slowID)
+        XCTAssertEqual(model.preferredNodeID, slowID)
+
+        // 使用内部排序规则：当慢节点只是延迟偏高而未超时，按延迟排序后也应自动将首选出口更新为最快节点。
+        let sorted = ProxyController.sortByLatency([slowID, fastID], latencies: [slowID: .measured(1800), fastID: .measured(195)])
+        XCTAssertEqual(sorted, [fastID, slowID])
     }
 
     @MainActor func testSelectNodeWorksWhileDisconnectedAndPrioritizesPreferredInProbeOrder() async throws {

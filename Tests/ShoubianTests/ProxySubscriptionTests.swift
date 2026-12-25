@@ -40,8 +40,9 @@ final class ProxySubscriptionTests: XCTestCase {
             XCTAssertEqual(outcome, expected)
         }
         XCTAssertTrue(RelayAPI.validProbeURL(RelayAPI.defaultProbeURL))
+        XCTAssertTrue(RelayAPI.defaultProbeURL.hasPrefix("https://"))
         XCTAssertFalse(RelayAPI.validProbeURL("https://user:password@example.invalid"))
-        XCTAssertThrowsError(try RelayImport.remote(RelayAPI.defaultProbeURL))
+        XCTAssertThrowsError(try RelayImport.remote(RelayAPI.legacyHTTPProbeURL))
     }
     @MainActor func testReplacingRemoteSnapshotPreviewsCredentialChangesAndKeepsSavedGroups() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -94,20 +95,21 @@ final class ProxySubscriptionTests: XCTestCase {
         let second = try source(true, true)
         library.replace(first)
         library.replace(second)
-        func check(_ expected: Bool) throws {
+        func check(ipv6 expectedIPv6: Bool, unified expectedUnified: Bool) throws {
             let data = try RelayCoreConfig(library: library, route: .rule, port: 17000, controller: 17001, token: "test").data()
             let config = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            XCTAssertEqual(config["ipv6"] as? Bool, expected)
-            XCTAssertEqual(config["unified-delay"] as? Bool, expected)
+            XCTAssertEqual(config["ipv6"] as? Bool, expectedIPv6)
+            XCTAssertEqual(config["unified-delay"] as? Bool, expectedUnified)
+            XCTAssertEqual(config["tcp-concurrent"] as? Bool, true)
         }
-        try check(false)
+        try check(ipv6: false, unified: false)
         library.queue = [second.nodes[0].id]
-        try check(true)
+        try check(ipv6: true, unified: true)
         first.ipv6 = nil
         first.unifiedDelay = nil
         library.replace(first)
         library.queue = [first.nodes[0].id]
-        try check(true)
+        try check(ipv6: false, unified: true)
     }
     private func b64(_ text: String) -> String {
         Data(text.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-")
@@ -604,7 +606,9 @@ final class ProxySubscriptionTests: XCTestCase {
             let wire = RelayCoreConfig(library: library, route: .rule, port: 17893, controller: 19843, token: "test")
             let config = try XCTUnwrap(JSONSerialization.jsonObject(with: wire.data()) as? [String:Any])
             let final = fallback == "My Group" ? "SHOUBIAN" : fallback
-            XCTAssertEqual(config["rules"] as? [String], ["DOMAIN,one.invalid,DIRECT","DOMAIN,two.invalid,REJECT","MATCH," + final])
+            var expectedRules = ["DOMAIN,one.invalid,DIRECT", "DOMAIN,two.invalid,REJECT", "MATCH," + final]
+            if final == "SHOUBIAN" { expectedRules.append("MATCH,REJECT") }
+            XCTAssertEqual(config["rules"] as? [String], expectedRules)
         }
     }
 }

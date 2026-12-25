@@ -60,7 +60,18 @@ def stage_mihomo(resources, host, helper, identity, stage):
         shutil.copyfile(vendor / name, notices / name)
 
 
+def binary_architectures(path):
+    archs = subprocess.check_output(["/usr/bin/lipo", "-archs", str(path)], text=True).split()
+    if not archs:
+        raise SystemExit(f"未能识别可执行文件的 CPU 架构：{path}")
+    return archs
+
+
 binary, finder_binary = map(Path, sys.argv[1:3])
+extra_args = sys.argv[3:]
+package_filename = next((arg for arg in extra_args if not arg.startswith("--")), "Puar-macOS.zip")
+package_only = "--package-only" in extra_args
+expected_arch = next((arg.split("=", 1)[1] for arg in extra_args if arg.startswith("--expect-arch=")), None)
 root = Path(__file__).resolve().parents[1]
 dist = root / "dist"
 dist.mkdir(exist_ok=True)
@@ -120,9 +131,15 @@ with (dist / ".build.lock").open("w") as lock, tempfile.TemporaryDirectory(dir=d
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity, "--entitlements", finder_rights, plugin], check=True)
     subprocess.run(["/usr/bin/codesign", "--force", "--sign", identity,
                     "--entitlements", host_rights, "--identifier", "com.tiwei.puar", str(app)], check=True)
+    host_archs = set(binary_architectures(macos / "Puar"))
+    if expected_arch and host_archs != {expected_arch}:
+        raise SystemExit(f"主程序架构校验未通过：期望单架构 [{expected_arch}]，实际为 {sorted(host_archs)}。")
+    for component in (contents / "Helpers/mihomo", standalone_helper, extension):
+        if set(binary_architectures(component)) != host_archs:
+            raise SystemExit(f"应用包内组件架构不一致：{component.name} 与主程序架构 {sorted(host_archs)} 不匹配。")
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
 
-    package = stage / "Puar-macOS.zip"
+    package = stage / package_filename
     with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for path in sorted(app.rglob("*")):
             if path.is_file():
@@ -131,14 +148,15 @@ with (dist / ".build.lock").open("w") as lock, tempfile.TemporaryDirectory(dir=d
                 entry.external_attr = path.stat().st_mode << 16
                 archive.writestr(entry, path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
-    previous = stage / "previous.app"
-    destination = dist / app.name
-    if destination.exists():
-        destination.rename(previous)
-    try:
-        app.rename(destination)
-    except OSError:
-        if previous.exists():
-            previous.rename(destination)
-        raise
+    if not package_only:
+        previous = stage / "previous.app"
+        destination = dist / app.name
+        if destination.exists():
+            destination.rename(previous)
+        try:
+            app.rename(destination)
+        except OSError:
+            if previous.exists():
+                previous.rename(destination)
+            raise
     os.replace(package, dist / package.name)
