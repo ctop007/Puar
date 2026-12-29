@@ -248,6 +248,9 @@ public final class PuarApiClient: Sendable {
         } catch let err as PuarApiError {
             throw err
         } catch {
+            if Self.isCancellationError(error) {
+                throw CancellationError()
+            }
             throw PuarApiError("文件发送中断：\(error.localizedDescription)", connectionLost: true)
         }
     }
@@ -448,7 +451,7 @@ public final class PuarApiClient: Sendable {
         return try await streamDownloadToFile(url: url, token: token, destinationURL: destinationURL, onProgress: nil)
     }
 
-    // MARK: - 底层流式文件传输与 JSON 请求辅助
+    // ─── 底层流式文件传输与 JSON 请求辅助
 
     private func streamPutMediaFile(
         url: URL,
@@ -481,6 +484,9 @@ public final class PuarApiClient: Sendable {
         } catch let err as PuarApiError {
             throw err
         } catch {
+            if Self.isCancellationError(error) {
+                throw CancellationError()
+            }
             throw PuarApiError("媒体流上传失败：\(error.localizedDescription)", connectionLost: true)
         }
     }
@@ -551,6 +557,9 @@ public final class PuarApiClient: Sendable {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
+            if Self.isCancellationError(error) {
+                throw CancellationError()
+            }
             throw PuarApiError("无法连接电脑：\(error.localizedDescription)", connectionLost: true)
         }
 
@@ -578,6 +587,13 @@ public final class PuarApiClient: Sendable {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
+    fileprivate static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let nsError = error as NSError
+        return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
     }
 }
 
@@ -710,7 +726,11 @@ private final class StreamingDownloadRunner: NSObject, URLSessionDownloadDelegat
         if let capturedMoveError {
             cont.resume(throwing: capturedMoveError)
         } else if let error {
-            cont.resume(throwing: PuarApiError("流式下载中断：\(error.localizedDescription)", connectionLost: true))
+            if PuarApiClient.isCancellationError(error) {
+                cont.resume(throwing: CancellationError())
+            } else {
+                cont.resume(throwing: PuarApiError("流式下载中断：\(error.localizedDescription)", connectionLost: true))
+            }
         } else {
             cont.resume(returning: destinationURL)
         }

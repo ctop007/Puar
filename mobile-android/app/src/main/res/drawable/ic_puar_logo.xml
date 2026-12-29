@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Puar 松青手作风格应用图标矢量图 -->
+<!-- Puar 灵动松绿手作品牌应用图标矢量图 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#2E7D5B"
+        android:fillColor="#0B8762"
         android:pathData="M24,12L84,12A12,12 0,0 1,96 24L96,84A12,12 0,0 1,84 96L24,96A12,12 0,0 1,12 84L12,24A12,12 0,0 1,24 12z" />
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M36,32L60,32C69.94,32 76,38.06 76,47C76,55.94 69.94,62 60,62L46,62L46,76L36,76L36,32ZM46,41L46,53L59,53C63.42,53 66,50.5 66,47C66,43.5 63.42,41 59,41L46,41Z" />
     <path
-        android:fillColor="#A7E0C4"
+        android:fillColor="#8EE6C8"
         android:pathData="M65,67L77,67L77,76L65,76Z" />
 </vector>

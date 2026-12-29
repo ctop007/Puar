@@ -3,6 +3,7 @@ package com.tiwei.puar.repository
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -141,6 +142,9 @@ class PuarWorkspaceContainer(context: Context) {
     private val _floatingBubbleEnabled = MutableStateFlow(prefsStore.isFloatingBubbleEnabled())
     val floatingBubbleEnabled: StateFlow<Boolean> = _floatingBubbleEnabled.asStateFlow()
 
+    private val _themeAccentRgb = MutableStateFlow(prefsStore.getThemeAccentRgb())
+    val themeAccentRgb: StateFlow<Int> = _themeAccentRgb.asStateFlow()
+
     /** 待办与笔记活跃记录流（自动过滤软删除墓碑）。 */
     val activeDeskRecords: StateFlow<List<SyncDeskRecord>> = database.deskRecordDao()
         .observeActiveRecords()
@@ -220,11 +224,11 @@ class PuarWorkspaceContainer(context: Context) {
 
     // ==================== 一、设备发现、首次授权配对与永久同网自动连接 ====================
 
-    /** 主动发送局域网探测包并尝试无感重连已绑定电脑。 */
-    fun triggerDiscoveryAndReconnect() {
+    /** 主动发送局域网探测包并尝试无感重连已绑定电脑（默认静默核验，避免前台切换时顶栏闪烁）。 */
+    fun triggerDiscoveryAndReconnect(userInitiated: Boolean = false) {
         discoveryMonitor.sendImmediateProbe()
         scope.launch {
-            reconnectMachine.attemptReconnect()
+            reconnectMachine.attemptReconnect(userInitiated = userInitiated)
         }
     }
 
@@ -488,7 +492,7 @@ class PuarWorkspaceContainer(context: Context) {
                 tempCopy?.delete()
             }
         } catch (e: PuarApiException) {
-            if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+            if (e.connectionLost) reconnectMachine.reportTransientNetworkError(e.message)
             updateTransferJob(job.id) {
                 it.copy(status = TransferJobStatus.FAILED, errorMessage = e.message)
             }
@@ -507,7 +511,7 @@ class PuarWorkspaceContainer(context: Context) {
             val items = apiClient.fetchOutbox(active.second, active.third, active.first.token)
             _outboxItems.value = items
         } catch (e: PuarApiException) {
-            if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+            if (e.connectionLost) reconnectMachine.reportTransientNetworkError(e.message)
             if (!silent) postToast(e.message)
         }
     }
@@ -572,7 +576,7 @@ class PuarWorkspaceContainer(context: Context) {
                 refreshOutbox(silent = true)
                 postToast("已接收「${destFile.name}」")
             } catch (e: PuarApiException) {
-                if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+                if (e.connectionLost) reconnectMachine.reportTransientNetworkError(e.message)
                 updateTransferJob(jobId) {
                     it.copy(status = TransferJobStatus.FAILED, errorMessage = e.message)
                 }
@@ -925,7 +929,7 @@ class PuarWorkspaceContainer(context: Context) {
                 _lastSyncSummary.value = "笔记与待办已同步"
                 if (!silent) postToast("笔记与图床媒体双向同步完成")
             } catch (e: PuarApiException) {
-                if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+                if (e.connectionLost) reconnectMachine.reportTransientNetworkError(e.message)
                 if (!silent && e.statusCode != 404) postToast("笔记同步失败：${e.message}")
             } finally {
                 _isSyncingNotes.value = false
@@ -1015,7 +1019,7 @@ class PuarWorkspaceContainer(context: Context) {
                 _lastSyncSummary.value = "剪贴板与片段已同步"
                 if (!silent) postToast("已同步电脑剪贴板与常用片段")
             } catch (e: PuarApiException) {
-                if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+                if (e.connectionLost) reconnectMachine.reportTransientNetworkError(e.message)
                 if (!silent && e.statusCode != 404) postToast("剪贴板同步失败：${e.message}")
             } finally {
                 _isSyncingClipboard.value = false
@@ -1255,6 +1259,216 @@ class PuarWorkspaceContainer(context: Context) {
             return
         }
         setFloatingBubbleEnabled(!_floatingBubbleEnabled.value)
+    }
+
+    /** 切换并持久化全局 Handwork 主题色（对齐桌面端 6 套主题色预设）。 */
+    fun selectThemeAccent(rgb: Int) {
+        val normalized = rgb and 0xFFFFFF
+        if (_themeAccentRgb.value == normalized) return
+        prefsStore.setThemeAccentRgb(normalized)
+        _themeAccentRgb.value = normalized
+        if (_floatingBubbleEnabled.value && FloatingQuickPasteManager.canDrawOverlays(appContext)) {
+            floatingOverlay.hideAll()
+            floatingOverlay.showBubble()
+        }
+    }
+
+    /** 一键并发同步全站（笔记与待办图床 + 跨端剪贴板与常用片段 + 电脑待收收件箱）。 */
+    fun syncAllNow() {
+        scope.launch {
+            if (activeEndpointOrNull() == null) {
+                val ok = reconnectMachine.attemptReconnect()
+                if (!ok) {
+                    postToast("尚未连接到电脑，请确认处于同一局域网")
+                    return@launch
+                }
+            }
+            launch { syncNotesNow(silent = true) }
+            launch { syncClipboardNow(silent = true) }
+            launch { refreshOutbox(silent = true) }
+            postToast("正在同步全站待办、笔记、剪贴板与快传队列…")
+        }
+    }
+
+    /** 删除单条快传收发记录。 */
+    fun deleteTransferHistoryItem(id: String) {
+        scope.launch(Dispatchers.IO) {
+            database.transferHistoryDao().deleteById(id)
+            _transferJobs.value = _transferJobs.value.filterNot { it.id == id && it.status != TransferJobStatus.RUNNING }
+        }
+    }
+
+    /** 一键清空全部快传历史记录。 */
+    fun clearAllTransferHistory() {
+        scope.launch(Dispatchers.IO) {
+            database.transferHistoryDao().clearAll()
+            _transferJobs.value = _transferJobs.value.filter { it.status == TransferJobStatus.RUNNING || it.status == TransferJobStatus.QUEUED }
+            postToast("已清空快传历史记录")
+        }
+    }
+
+    /** 解析已接收或已发送记录对应的本地 File（仅当本地真实文件存在时返回）。 */
+    fun resolveLocalTransferFile(savedPath: String?): File? {
+        val path = savedPath?.trim().orEmpty()
+        if (path.isEmpty() || path.startsWith("content://")) return null
+        val file = if (path.startsWith("file://")) {
+            runCatching { File(Uri.parse(path).path.orEmpty()) }.getOrNull()
+        } else {
+            File(path)
+        }
+        return file?.takeIf { it.exists() && it.isFile }
+    }
+
+    /** 将快传记录的保存路径包装为可供系统打开或分享的安全 Uri。 */
+    fun resolveTransferShareableUri(savedPath: String?): Uri? {
+        val raw = savedPath?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        if (raw.startsWith("content://")) {
+            return runCatching { Uri.parse(raw) }.getOrNull()
+        }
+        val localFile = resolveLocalTransferFile(raw) ?: return null
+        return runCatching {
+            FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                localFile,
+            )
+        }.getOrNull()
+    }
+
+    /** 通过系统关联应用直接打开已落盘的快传文件。 */
+    fun openTransferredFile(context: Context, savedPath: String?, fileName: String) {
+        val uri = resolveTransferShareableUri(savedPath)
+        if (uri == null) {
+            postToast("原文件已移动或无法直接访问")
+            return
+        }
+        val mime = PuarFormatters.guessMimeType(fileName)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(viewIntent, "打开「$fileName」").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            postToast("未找到可打开此类型文件的应用，请尝试分享导出")
+        }
+    }
+
+    /** 调起系统分享菜单导出快传文件。 */
+    fun shareTransferredFile(context: Context, savedPath: String?, fileName: String) {
+        val uri = resolveTransferShareableUri(savedPath)
+        if (uri == null) {
+            postToast("原文件已移动或无法分享")
+            return
+        }
+        val mime = PuarFormatters.guessMimeType(fileName)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "分享导出「$fileName」").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            postToast("无法调起系统分享菜单")
+        }
+    }
+
+    /** 为指定待办事项一键创建一篇关联的 Markdown 笔记，并立即落盘与同步。 */
+    fun createLinkedNoteForTodo(todo: SyncDeskRecord): SyncDeskRecord {
+        val now = System.currentTimeMillis()
+        val cleanTodoTitle = todo.title.trim().ifEmpty { "待办事项" }
+        val newNote = SyncDeskRecord(
+            id = UUID.randomUUID().toString().lowercase(),
+            kind = SyncDeskRecord.KIND_NOTE,
+            title = "$cleanTodoTitle · 关联笔记",
+            body = buildString {
+                appendLine("# $cleanTodoTitle")
+                appendLine()
+                if (todo.body.isNotBlank()) {
+                    appendLine("> ${todo.body.trim().replace("\n", "\n> ")}")
+                    appendLine()
+                }
+                appendLine("- [ ] 记录执行进展与要点")
+            },
+            created = now,
+            updated = now,
+            tags = listOf("待办关联"),
+        )
+        saveDeskRecord(newNote)
+        val updatedTodo = todo.copy(
+            noteIDs = (todo.noteIDs + newNote.id).distinct(),
+            updated = now + 1L,
+        )
+        saveDeskRecord(updatedTodo)
+        postToast("已创建并关联笔记「${newNote.title}」")
+        return newNote
+    }
+
+    /** 将剪贴板文本条目一键另存为 Markdown 笔记。 */
+    fun saveClipTextAsNote(text: String, sourceDevice: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val firstLine = trimmed.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val cleanTitle = firstLine
+            .removePrefix("#")
+            .trim()
+            .take(30)
+            .ifEmpty { "剪贴板摘录" }
+        val note = SyncDeskRecord(
+            id = UUID.randomUUID().toString().lowercase(),
+            kind = SyncDeskRecord.KIND_NOTE,
+            title = cleanTitle,
+            body = buildString {
+                appendLine(trimmed)
+                appendLine()
+                appendLine("---")
+                appendLine("摘自：$sourceDevice · #剪贴板")
+            },
+            created = now,
+            updated = now,
+            tags = listOf("剪贴板"),
+        )
+        saveDeskRecord(note)
+        postToast("已存为笔记「$cleanTitle」")
+    }
+
+    /** 通过系统分享导出单篇 `.md` Markdown 笔记文稿。 */
+    fun shareMarkdownNote(context: Context, note: SyncDeskRecord) {
+        scope.launch(Dispatchers.IO) {
+            notesVault.writeRecordMarkdown(note)
+            val safeId = PuarFormatters.sanitizeFileName(note.id, fallbackPrefix = "note")
+            val mdFile = File(notesVault.notesDir, "$safeId.md")
+            withContext(Dispatchers.Main) {
+                if (mdFile.exists()) {
+                    val uri = runCatching {
+                        FileProvider.getUriForFile(
+                            appContext,
+                            "${appContext.packageName}.fileprovider",
+                            mdFile,
+                        )
+                    }.getOrNull()
+                    if (uri != null) {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/markdown"
+                            putExtra(Intent.EXTRA_SUBJECT, "${note.title}.md")
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_TEXT, "# ${note.title}\n\n${note.body}")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(intent, "导出笔记「${note.title}.md」").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure {
+                            postToast("调起导出菜单失败")
+                        }
+                        return@withContext
+                    }
+                }
+                postToast("导出笔记文件失败")
+            }
+        }
     }
 
     // ==================== 辅助工具方法 ====================

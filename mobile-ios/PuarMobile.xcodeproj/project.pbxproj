@@ -14,6 +14,7 @@
 		AA0000010000000000000006 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/TransferTabView.swift; sourceTree = "<group>"; };
 		AA0000010000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/TodoAndNotesViews.swift; sourceTree = "<group>"; };
 		AA0000010000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/ClipboardTabView.swift; sourceTree = "<group>"; };
+		AA0000010000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views/TodoTabView.swift; sourceTree = "<group>"; };
 		AA0000010000000000000009 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AA0000010000000000000010 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		AA0000010000000000000011 = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PuarMobile.entitlements; sourceTree = "<group>"; };
@@ -39,6 +40,7 @@
 		BB0000010000000000000009 = {isa = PBXBuildFile; fileRef = AA0000010000000000000009; };
 		BB0000010000000000000010 = {isa = PBXBuildFile; productRef = PP0000010000000000000002; };
 		BB0000010000000000000011 = {isa = PBXBuildFile; fileRef = AA0000090000000000000002; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		BB0000010000000000000012 = {isa = PBXBuildFile; fileRef = AA0000010000000000000012; };
 
 		BB0000020000000000000001 = {isa = PBXBuildFile; fileRef = AA0000020000000000000001; };
 		BB0000020000000000000002 = {isa = PBXBuildFile; productRef = PP0000010000000000000003; };
@@ -66,6 +68,7 @@
 				AA0000010000000000000005,
 				AA0000010000000000000006,
 				AA0000010000000000000007,
+				AA0000010000000000000012,
 				AA0000010000000000000008,
 				AA0000010000000000000009,
 				AA0000010000000000000010,
@@ -114,6 +117,7 @@
 				BB0000010000000000000005,
 				BB0000010000000000000006,
 				BB0000010000000000000007,
+				BB0000010000000000000012,
 				BB0000010000000000000008,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

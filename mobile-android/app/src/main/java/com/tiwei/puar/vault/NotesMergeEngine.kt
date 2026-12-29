@@ -22,8 +22,7 @@ data class NotesMergeOutcome(
  * 1. 若某 `id` 本机不存在：若 `deletedAt == null` 直接插入；若 `deletedAt != null` 记录软删除墓碑防止复活。
  * 2. 若某 `id` 双端均存在：
  *    - 比较有效变更时间 `max(updated, deletedAt ?: 0)`，时间戳较新的一方成为主记录；
- *    - 若双端在同一同步周期内均修改了同一篇笔记的正文且内容不同
- *      （`local.updated > sinceMillis && incoming.updated > sinceMillis && local.body != incoming.body && incoming.deletedAt == null && local.deletedAt == null`），
+ *    - 若双端在同一同步周期内均修改了同一篇笔记的正文且内容不同（双方更新时间均晚于同步游标且均未软删除），
  *      保留较新版本为主记录，同时自动将另一版本另存为 `「<标题>（同步冲突副本）」` 新 UUID 记录，确保用户一字一句绝不丢失！
  */
 object NotesMergeEngine {

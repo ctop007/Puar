@@ -291,6 +291,9 @@ class LanDiscoveryMonitor(
         multicastLock = null
     }
 
+    @Volatile
+    private var lastCallbackAtMillis: Long = 0L
+
     private suspend fun recordDiscovered(computer: DiscoveredComputer) {
         val existing = discoveredMap[computer.deviceId]
         val merged = if (existing == null) {
@@ -305,9 +308,28 @@ class LanDiscoveryMonitor(
                 hosts = combinedHosts,
             )
         }
+        val meaningfullyChanged = existing == null ||
+            existing.deviceName != merged.deviceName ||
+            existing.host != merged.host ||
+            existing.hosts != merged.hosts ||
+            existing.port != merged.port ||
+            existing.requiresPasscode != merged.requiresPasscode
+
         discoveredMap[merged.deviceId] = merged
-        publishSnapshot()
-        onComputerFound(_computers.value)
+        // 仅当设备拓扑或元数据发生实质变化时才推送 UI 列表快照，避免高频广播引起界面无意义重组
+        if (meaningfullyChanged) {
+            publishSnapshot()
+        }
+        val now = System.currentTimeMillis()
+        if (meaningfullyChanged || now - lastCallbackAtMillis >= 8_000L) {
+            lastCallbackAtMillis = now
+            val snapshot = if (meaningfullyChanged) {
+                _computers.value
+            } else {
+                discoveredMap.values.sortedByDescending { it.lastSeenAtMillis }
+            }
+            onComputerFound(snapshot)
+        }
     }
 
     private fun pruneExpiredDevices() {

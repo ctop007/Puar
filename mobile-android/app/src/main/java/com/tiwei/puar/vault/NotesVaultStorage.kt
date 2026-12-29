@@ -16,7 +16,7 @@ sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class Paragraph(val text: String) : MarkdownBlock
     data class BulletItem(val text: String) : MarkdownBlock
-    data class TaskItem(val checked: Boolean, val text: String) : MarkdownBlock
+    data class TaskItem(val checked: Boolean, val text: String, val taskIndex: Int = 0) : MarkdownBlock
     data class Quote(val text: String) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
     data class ImageMedia(val altText: String, val relativePath: String, val fileName: String) : MarkdownBlock
@@ -73,6 +73,106 @@ object MarkdownMediaParser {
     }
 
     /**
+     * 自动清洗 Markdown 正文中的 `#`、`**`、`` ` ``、`![...](media/...)`、代码块围栏与列表前缀，
+     * 生成干净温润的纯文本阅读摘要，绝不在卡片摘要上裸露原始 Markdown 语法符号。
+     */
+    fun extractCleanSummary(markdownBody: String, maxLength: Int = 120): String {
+        if (markdownBody.isBlank()) return ""
+        val lines = markdownBody.replace("\r\n", "\n").lines()
+        val cleanedParts = mutableListOf<String>()
+        var inCodeFence = false
+
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.startsWith("```")) {
+                inCodeFence = !inCodeFence
+                continue
+            }
+            if (inCodeFence) {
+                if (trimmed.isNotEmpty()) cleanedParts.add(trimmed)
+                continue
+            }
+            if (trimmed == "---" || trimmed == "***" || trimmed == "___") continue
+
+            var text = trimmed
+            // 移除图床图片与视频以及普通图片引用 ![alt](url)
+            text = text.replace(Regex("""!\[[^\]]*]\([^)]*\)"""), " ")
+            // 将普通超链接 [文字](url) 替换为纯文字
+            text = text.replace(Regex("""\[([^\]]+)]\([^)]*\)"""), "$1")
+            // 移除行首 Markdown 标题井号
+            text = text.replace(Regex("""^#{1,6}\s+"""), "")
+            // 移除行首引用符号
+            text = text.replace(Regex("""^>+\s*"""), "")
+            // 移除任务复选列表前缀
+            text = text.replace(Regex("""^[-*]\s+\[[ xX]]\s+"""), "")
+            // 移除无序与有序列表前缀
+            text = text.replace(Regex("""^([-*+]|\d+\.)\s+"""), "")
+            // 移除加粗、斜体、删除线与行内反引号包裹符
+            text = text.replace(Regex("""\*\*([^*]+)\*\*"""), "$1")
+            text = text.replace(Regex("""__([^_]+)__"""), "$1")
+            text = text.replace(Regex("""~~([^~]+)~~"""), "$1")
+            text = text.replace(Regex("""`([^`]+)`"""), "$1")
+            text = text.replace(Regex("""(?<!\*)\*([^*\n]+)\*(?!\*)"""), "$1")
+            text = text.replace(Regex("""\s+"""), " ").trim()
+
+            if (text.isNotEmpty()) {
+                cleanedParts.add(text)
+            }
+            if (cleanedParts.sumOf { it.length } >= maxLength * 2) break
+        }
+
+        val joined = cleanedParts.joinToString(" · ").replace(Regex("""\s+"""), " ").trim()
+        return if (joined.length <= maxLength) joined else joined.take(maxLength).trimEnd() + "…"
+    }
+
+    /**
+     * 查找笔记或待办记录关联的首个图床媒体引用，供笔记摘要卡右侧展示高清圆角封面缩略图。
+     */
+    fun findCoverMediaRef(record: SyncDeskRecord, mediaDir: File? = null): SyncMediaRef? {
+        if (record.mediaRefs.isNotEmpty()) {
+            return record.mediaRefs.firstOrNull { PuarFormatters.isSafeMediaFileName(it.fileName) }
+        }
+        return extractMediaRefs(record.body, mediaDir).firstOrNull()
+    }
+
+    /**
+     * 在阅读态直接点击第 `targetTaskIndex` 个 `- [ ]` / `- [x]` 任务项时，
+     * 自动原地切换该行的勾选状态并返回更新后的 Markdown 正文（自动跳过代码块内部内容）。
+     */
+    fun toggleTaskItemInMarkdown(markdownBody: String, targetTaskIndex: Int): String {
+        if (targetTaskIndex < 0 || markdownBody.isBlank()) return markdownBody
+        val lines = markdownBody.replace("\r\n", "\n").lines().toMutableList()
+        var inCodeFence = false
+        var currentTaskIdx = 0
+
+        for (i in lines.indices) {
+            val raw = lines[i]
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("```")) {
+                inCodeFence = !inCodeFence
+                continue
+            }
+            if (inCodeFence) continue
+
+            val isUnchecked = trimmed.startsWith("- [ ] ") || trimmed.startsWith("* [ ] ")
+            val isChecked = trimmed.startsWith("- [x] ", ignoreCase = true) || trimmed.startsWith("* [x] ", ignoreCase = true)
+            if (!isUnchecked && !isChecked) continue
+
+            if (currentTaskIdx == targetTaskIndex) {
+                val bracketPos = raw.indexOf('[')
+                if (bracketPos >= 0 && bracketPos + 2 < raw.length && raw[bracketPos + 2] == ']') {
+                    val replacementChar = if (isUnchecked) 'x' else ' '
+                    lines[i] = raw.substring(0, bracketPos + 1) + replacementChar + raw.substring(bracketPos + 2)
+                }
+                break
+            }
+            currentTaskIdx++
+        }
+        return lines.joinToString("\n")
+    }
+
+    /**
      * 将 Markdown 文本拆分为结构化渲染块，供阅读器渲染原生排版、内联高清图片与视频播放器。
      */
     fun parseBlocks(markdownBody: String): List<MarkdownBlock> {
@@ -80,6 +180,7 @@ object MarkdownMediaParser {
         val blocks = mutableListOf<MarkdownBlock>()
         val lines = markdownBody.replace("\r\n", "\n").lines()
         var index = 0
+        var taskCounter = 0
         while (index < lines.size) {
             val rawLine = lines[index]
             val trimmed = rawLine.trim()
@@ -153,12 +254,12 @@ object MarkdownMediaParser {
 
             // 待办复选列表项
             if (trimmed.startsWith("- [ ] ") || trimmed.startsWith("* [ ] ")) {
-                blocks.add(MarkdownBlock.TaskItem(checked = false, text = trimmed.substring(6).trim()))
+                blocks.add(MarkdownBlock.TaskItem(checked = false, text = trimmed.substring(6).trim(), taskIndex = taskCounter++))
                 index++
                 continue
             }
             if (trimmed.startsWith("- [x] ", ignoreCase = true) || trimmed.startsWith("* [x] ", ignoreCase = true)) {
-                blocks.add(MarkdownBlock.TaskItem(checked = true, text = trimmed.substring(6).trim()))
+                blocks.add(MarkdownBlock.TaskItem(checked = true, text = trimmed.substring(6).trim(), taskIndex = taskCounter++))
                 index++
                 continue
             }

@@ -156,7 +156,7 @@ public final class SharedAppGroupStorage: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: receivedFilesDirURL, withIntermediateDirectories: true)
     }
 
-    // MARK: - 设备标识与同步游标
+    // ─── 设备标识与同步游标
 
     public func getOrCreateClientId() -> String {
         if let existing = defaults.string(forKey: "puar.client.id"), !existing.isEmpty {
@@ -193,7 +193,22 @@ public final class SharedAppGroupStorage: @unchecked Sendable {
         set { defaults.set(max(0, Int(newValue)), forKey: "puar.clipboard.since.ms") }
     }
 
-    // MARK: - 受信任电脑凭证（Keychain 主存储 + App Group 扩展镜像）
+    /// 主应用与 `PuarKeyboardExtension` 共享的品牌主题色 RGB（默认松绿 `0x0B8762`）。
+    public var accentThemeRGB: UInt32 {
+        get {
+            guard let saved = defaults.object(forKey: "puar.appearance.accentRGB") as? NSNumber else {
+                return PuarThemeAccentPreset.pineGreenRGB
+            }
+            let raw = saved.int64Value
+            return (0...0xFFFFFF).contains(raw) ? UInt32(raw) : PuarThemeAccentPreset.pineGreenRGB
+        }
+        set {
+            let safe = newValue <= 0xFFFFFF ? newValue : PuarThemeAccentPreset.pineGreenRGB
+            defaults.set(Int(safe), forKey: "puar.appearance.accentRGB")
+        }
+    }
+
+    // ─── 受信任电脑凭证（Keychain 主存储 + App Group 扩展镜像）
 
     public func loadPairedComputer() -> PairedComputer? {
         if let fromKeychain = PuarKeychainStore.loadPairedComputer() {
@@ -216,7 +231,7 @@ public final class SharedAppGroupStorage: @unchecked Sendable {
         }
     }
 
-    // MARK: - 待办与 Markdown 笔记索引持久化
+    // ─── 待办与 Markdown 笔记索引持久化
 
     public func loadStoredDeskRecords() -> [StoredDeskRecord] {
         lock.lock()
@@ -235,7 +250,7 @@ public final class SharedAppGroupStorage: @unchecked Sendable {
         try? data.write(to: deskIndexFileURL, options: .atomic)
     }
 
-    // MARK: - 主应用与 `PuarKeyboardExtension` 共享剪贴板及常用片段缓存
+    // ─── 主应用与 `PuarKeyboardExtension` 共享剪贴板及常用片段缓存
 
     public func loadClipboardSnapshot() -> SharedClipboardSnapshot {
         lock.lock()
@@ -254,7 +269,7 @@ public final class SharedAppGroupStorage: @unchecked Sendable {
         try? data.write(to: clipboardSnapshotFileURL, options: .atomic)
     }
 
-    // MARK: - 快传历史记录
+    // ─── 快传历史记录
 
     public func loadTransferHistory() -> [TransferHistoryRecord] {
         lock.lock()
@@ -272,10 +287,25 @@ public final class SharedAppGroupStorage: @unchecked Sendable {
         if current.count > 100 {
             current = Array(current.prefix(100))
         }
+        saveTransferHistory(current)
+    }
+
+    public func saveTransferHistory(_ records: [TransferHistoryRecord]) {
         lock.lock()
         defer { lock.unlock() }
-        if let data = try? JSONEncoder().encode(current) {
+        if let data = try? JSONEncoder().encode(records) {
             try? data.write(to: transferHistoryFileURL, options: .atomic)
         }
+    }
+
+    public func deleteTransferHistory(id: String) {
+        let filtered = loadTransferHistory().filter { $0.id != id }
+        saveTransferHistory(filtered)
+    }
+
+    public func clearTransferHistory() {
+        lock.lock()
+        defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: transferHistoryFileURL)
     }
 }

@@ -8,31 +8,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -49,15 +45,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
-import com.tiwei.puar.discovery.PuarConnectionState
+import com.tiwei.puar.protocol.SyncDeskRecord
 import com.tiwei.puar.repository.PuarWorkspaceContainer
 import com.tiwei.puar.ui.clipboard.ClipboardTabScreen
+import com.tiwei.puar.ui.components.HandworkBottomDock
+import com.tiwei.puar.ui.components.HandworkDockTabSpec
+import com.tiwei.puar.ui.components.HandworkTopBar
 import com.tiwei.puar.ui.organizer.NotesTabScreen
 import com.tiwei.puar.ui.organizer.TodoTabScreen
 import com.tiwei.puar.ui.pairing.PairingAndConnectionSheet
@@ -68,10 +66,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Puar Android 原生主界面 Activity：
- * - 统一承载「快传」「待办」「笔记」「剪贴板」四大模块；
+ * Puar Android 原生旗舰客户端主界面 Activity：
+ * - 统一承载「快传」「待办」「笔记」「剪贴板」四大 Handwork 模块；
+ * - 实时响应 6 套桌面端同款主题色动态切换；
  * - 接收从其他应用发起的「分享到 Puar」（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）直达发送；
- * - 接收 `puardrop://pair?...` DeepLink 一键授权配对；
+ * - 接收 `puardrop://pair?...` 一键授权配对；
  * - 前台恢复时自动触发同局域网无感重连与双向同步。
  */
 class MainActivity : ComponentActivity() {
@@ -85,8 +84,9 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent, workspace)
 
         setContent {
-            PuarHandworkTheme {
-                val externalTab by requestedTabFlow.collectAsState()
+            val accentRgb by workspace.themeAccentRgb.collectAsState()
+            val externalTab by requestedTabFlow.collectAsState()
+            PuarHandworkTheme(accentRgb = accentRgb) {
                 PuarMainRootScreen(
                     workspace = workspace,
                     requestedTab = externalTab,
@@ -172,11 +172,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class NavTabSpec(
-    val title: String,
-    val icon: ImageVector,
-)
-
 @Composable
 private fun PuarMainRootScreen(
     workspace: PuarWorkspaceContainer,
@@ -185,6 +180,8 @@ private fun PuarMainRootScreen(
 ) {
     val hw = LocalHandworkColors.current
     val connectionState by workspace.connectionState.collectAsState()
+    val outboxItems by workspace.outboxItems.collectAsState()
+    val deskRecords by workspace.activeDeskRecords.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
@@ -204,45 +201,88 @@ private fun PuarMainRootScreen(
         }
     }
 
-    val tabs = remember {
+    val pendingOutboxCount = outboxItems.size
+    val activeTodoCount = remember(deskRecords) {
+        deskRecords.count { it.kind == SyncDeskRecord.KIND_TODO && it.completed == null }
+    }
+
+    val dockTabs = remember(pendingOutboxCount, activeTodoCount) {
         listOf(
-            NavTabSpec("快传", Icons.Outlined.SwapHoriz),
-            NavTabSpec("待办", Icons.Outlined.CheckBox),
-            NavTabSpec("笔记", Icons.Outlined.Description),
-            NavTabSpec("剪贴板", Icons.Outlined.ContentPaste),
+            HandworkDockTabSpec(
+                title = "快传",
+                icon = Icons.Outlined.SwapHoriz,
+                selectedIcon = Icons.Filled.SwapHoriz,
+                badgeCount = pendingOutboxCount,
+            ),
+            HandworkDockTabSpec(
+                title = "待办",
+                icon = Icons.Outlined.CheckCircle,
+                selectedIcon = Icons.Filled.CheckCircle,
+                badgeCount = activeTodoCount,
+            ),
+            HandworkDockTabSpec(
+                title = "笔记",
+                icon = Icons.Outlined.Description,
+                selectedIcon = Icons.Filled.Description,
+            ),
+            HandworkDockTabSpec(
+                title = "剪贴板",
+                icon = Icons.Outlined.ContentPaste,
+                selectedIcon = Icons.Filled.ContentPaste,
+            ),
         )
     }
 
+    val moduleTitle = when (currentTab) {
+        0 -> "快传"
+        1 -> "待办"
+        2 -> "笔记"
+        else -> "剪贴板"
+    }
+
     Scaffold(
-        containerColor = hw.canvasBackground,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            HandworkTopConnectionBar(
-                connectionState = connectionState,
-                onClick = { showPairingSheet = true },
-            )
-        },
-        bottomBar = {
-            NavigationBar(
-                containerColor = hw.cardSurface,
-                tonalElevation = 0.dp,
-            ) {
-                tabs.forEachIndexed { index, spec ->
-                    NavigationBarItem(
-                        selected = currentTab == index,
-                        onClick = { currentTab = index },
-                        icon = { Icon(spec.icon, contentDescription = spec.title) },
-                        label = { Text(spec.title, fontWeight = if (currentTab == index) FontWeight.Bold else FontWeight.Normal) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = hw.pineAccent,
-                            selectedTextColor = hw.pineAccent,
-                            indicatorColor = hw.pineSoft,
-                            unselectedIconColor = hw.inkSecondary,
-                            unselectedTextColor = hw.inkSecondary,
-                        ),
+        containerColor = hw.canvas,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Row(
+                    modifier = Modifier
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .shadow(4.dp, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(hw.surfaceElevated)
+                        .border(0.8.dp, hw.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(hw.accent),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = data.visuals.message,
+                        color = hw.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
+        },
+        topBar = {
+            HandworkTopBar(
+                moduleTitle = moduleTitle,
+                connectionState = connectionState,
+                onConnectionClick = { showPairingSheet = true },
+            )
+        },
+        bottomBar = {
+            HandworkBottomDock(
+                tabs = dockTabs,
+                selectedIndex = currentTab,
+                onSelectTab = { currentTab = it },
+            )
         },
     ) { innerPadding ->
         Box(
@@ -250,7 +290,11 @@ private fun PuarMainRootScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            Crossfade(targetState = currentTab, label = "puar_main_tab") { tabIdx ->
+            Crossfade(
+                targetState = currentTab,
+                animationSpec = tween(durationMillis = 180),
+                label = "puar_main_tab",
+            ) { tabIdx ->
                 when (tabIdx) {
                     0 -> TransferTabScreen(
                         workspace = workspace,
@@ -279,82 +323,5 @@ private fun PuarMainRootScreen(
             workspace = workspace,
             onDismiss = { showPairingSheet = false },
         )
-    }
-}
-
-@Composable
-private fun HandworkTopConnectionBar(
-    connectionState: PuarConnectionState,
-    onClick: () -> Unit,
-) {
-    val hw = LocalHandworkColors.current
-    val (dotColor, statusTitle, statusAction) = when (connectionState) {
-        is PuarConnectionState.Connected ->
-            Triple(hw.onlineGreen, "已连接 · ${connectionState.computer.deviceName}", "同网互通")
-        is PuarConnectionState.Verifying ->
-            Triple(hw.warningAmber, "正在连接 ${connectionState.paired.deviceName}…", "验证中")
-        is PuarConnectionState.Searching ->
-            Triple(hw.warningAmber, "守候 ${connectionState.paired.deviceName}", "自动重连")
-        is PuarConnectionState.AuthRevoked ->
-            Triple(hw.dangerRed, "凭证已失效 · 请重新配对", "去绑定")
-        is PuarConnectionState.Paused ->
-            Triple(hw.inkSecondary, "跨端自动连接已暂停", "点击恢复")
-        PuarConnectionState.Unpaired ->
-            Triple(hw.inkSecondary, "未配对 Mac 电脑", "扫码连接")
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(hw.canvasBackground)
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(hw.pineAccent),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("P", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-            }
-            Spacer(Modifier.width(10.dp))
-            Text("Puar", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = hw.inkPrimary)
-        }
-
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
-                .background(hw.cardSurface)
-                .border(1.dp, hw.cardBorder, RoundedCornerShape(20.dp))
-                .clickable { onClick() }
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = statusTitle,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = hw.inkPrimary,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = statusAction,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = hw.pineAccent,
-            )
-        }
     }
 }

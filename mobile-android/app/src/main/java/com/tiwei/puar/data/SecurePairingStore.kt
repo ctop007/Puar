@@ -30,6 +30,12 @@ interface PairingPreferencesStore {
     fun setBackgroundServiceEnabled(enabled: Boolean)
     fun isFloatingBubbleEnabled(): Boolean
     fun setFloatingBubbleEnabled(enabled: Boolean)
+    fun getThemeAccentRgb(): Int = DEFAULT_THEME_ACCENT_RGB
+    fun setThemeAccentRgb(rgb: Int) {}
+
+    companion object {
+        const val DEFAULT_THEME_ACCENT_RGB: Int = 0x0B8762
+    }
 }
 
 /**
@@ -122,6 +128,16 @@ class SecurePairingStore(context: Context) : PairingPreferencesStore {
         prefs.edit().putBoolean(KEY_FLOATING_BUBBLE_ENABLED, enabled).apply()
     }
 
+    override fun getThemeAccentRgb(): Int {
+        val saved = prefs.getInt(KEY_THEME_ACCENT_RGB, PairingPreferencesStore.DEFAULT_THEME_ACCENT_RGB)
+        return if (saved in 0..0xFFFFFF) saved else PairingPreferencesStore.DEFAULT_THEME_ACCENT_RGB
+    }
+
+    override fun setThemeAccentRgb(rgb: Int) {
+        val normalized = rgb and 0xFFFFFF
+        prefs.edit().putInt(KEY_THEME_ACCENT_RGB, normalized).apply()
+    }
+
     companion object {
         private const val PREF_FILE_NAME = "puar_secure_pairing_v2"
         private const val KEY_CLIENT_ID = "client_id"
@@ -132,6 +148,7 @@ class SecurePairingStore(context: Context) : PairingPreferencesStore {
         private const val KEY_CLIPBOARD_CONFIG = "clipboard_sync_config_json"
         private const val KEY_BG_SERVICE_ENABLED = "background_service_enabled"
         private const val KEY_FLOATING_BUBBLE_ENABLED = "floating_bubble_enabled"
+        private const val KEY_THEME_ACCENT_RGB = "appearance_accent_rgb"
 
         private fun createEncryptedOrFallbackPrefs(context: Context): SharedPreferences {
             return runCatching {

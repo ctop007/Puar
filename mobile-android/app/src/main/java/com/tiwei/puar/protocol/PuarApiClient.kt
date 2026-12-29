@@ -640,6 +640,8 @@ class PuarApiClient(
             throw PuarApiException(err, statusCode = code)
         } catch (e: PuarApiException) {
             throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             throw PuarApiException("无法连接电脑：${e.message ?: "请检查同网状态"}", connectionLost = true)
         } finally {

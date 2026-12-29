@@ -282,6 +282,9 @@ interface TransferHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(record: TransferHistoryEntity)
 
+    @Query("DELETE FROM transfer_history WHERE id = :id")
+    suspend fun deleteById(id: String)
+
     @Query("DELETE FROM transfer_history")
     suspend fun clearAll()
 }

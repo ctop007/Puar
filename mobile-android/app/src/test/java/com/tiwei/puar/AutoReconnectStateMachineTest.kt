@@ -186,4 +186,76 @@ class AutoReconnectStateMachineTest {
         assertFalse(ok)
         assertTrue(machine.state.value is PuarConnectionState.AuthRevoked)
     }
+
+    @Test
+    fun `已连接状态下高频收到局域网广播与偶发单次网络抖动时绝不闪烁跳变状态栏`() = runTest {
+        var nowMillis = 1_735_440_000_000L
+        var pingCallCount = 0
+        var shouldFailPing = false
+
+        val gateway = object : ComputerProbeGateway {
+            override suspend fun fetchInfo(host: String, port: Int): ComputerPublicInfo {
+                if (shouldFailPing) throw PuarApiException("瞬时网络抖动", connectionLost = true)
+                return ComputerPublicInfo("mac-stable", "ctop MacBook Pro", requiresPasscode = true)
+            }
+
+            override suspend fun ping(host: String, port: Int, token: String): PingResult {
+                pingCallCount++
+                if (shouldFailPing) throw PuarApiException("瞬时网络抖动", connectionLost = true)
+                return PingResult(
+                    deviceId = "mac-stable",
+                    deviceName = "ctop MacBook Pro",
+                    clientName = "Xiaomi 15",
+                    saveDirName = "Downloads",
+                    canRename = true,
+                )
+            }
+        }
+
+        val machine = AutoReconnectStateMachine(
+            gateway = gateway,
+            clockMillis = { nowMillis },
+            keepAliveCooldownMs = 15_000L,
+            disconnectFailureThreshold = 2,
+        )
+        val paired = PairedComputer(
+            deviceId = "mac-stable",
+            deviceName = "ctop MacBook Pro",
+            token = "tok-123",
+            lastHosts = listOf("192.168.3.5"),
+            port = 52310,
+        )
+        machine.bindPairedComputer(paired, markConnectedHost = "192.168.3.5")
+        assertTrue(machine.state.value is PuarConnectionState.Connected)
+
+        val broadcast = DiscoveredComputer(
+            deviceId = "mac-stable",
+            deviceName = "ctop MacBook Pro",
+            host = "192.168.3.5",
+            hosts = listOf("192.168.3.5"),
+            port = 52310,
+            requiresPasscode = true,
+        )
+
+        // 1. 冷却窗口（15 秒）内连续收到 UDP 广播：零 HTTP 请求、零 Verifying 闪烁
+        nowMillis += 3_000L
+        assertTrue(machine.onDiscoveredComputers(listOf(broadcast)))
+        assertTrue(machine.state.value is PuarConnectionState.Connected)
+        assertEquals(0, pingCallCount)
+
+        // 2. 超过冷却窗口后收到广播：后台静默执行 1 次 ping，但状态始终保持 Connected，绝不跳到 Verifying
+        nowMillis += 16_000L
+        assertTrue(machine.onDiscoveredComputers(listOf(broadcast)))
+        assertTrue(machine.state.value is PuarConnectionState.Connected)
+        assertEquals(1, pingCallCount)
+
+        // 3. 模拟偶发单次网络抖动：第 1 次失败应容错保持 Connected，不立即掉线闪烁
+        shouldFailPing = true
+        machine.reportTransientNetworkError("单次请求超时")
+        assertTrue(machine.state.value is PuarConnectionState.Connected)
+
+        // 4. 连续第 2 次确认不可达后，才平滑切换到 Searching 同网待命状态
+        machine.reportTransientNetworkError("再次核验超时")
+        assertTrue(machine.state.value is PuarConnectionState.Searching)
+    }
 }

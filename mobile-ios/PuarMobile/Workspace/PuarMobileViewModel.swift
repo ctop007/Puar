@@ -48,11 +48,13 @@ final class PuarMobileViewModel {
     private func configureActorsAndMonitors() {
         let client = self.apiClient
         let storage = self.sharedStorage
+        // 仅当设备视图状态发生实质变化时才触发主线程观察更新，避免重复相同状态刷新界面
         self.reconnectActor = AutoReconnectActor(
             gateway: HttpComputerProbeGateway(apiClient: client),
             onStateChange: { [weak self] newState in
                 await MainActor.run {
-                    self?.connectionState = newState
+                    guard let self, self.connectionState != newState else { return }
+                    self.connectionState = newState
                 }
             },
             onPersistPaired: { updated in
@@ -101,10 +103,11 @@ final class PuarMobileViewModel {
 
     func onAppBecameActive() {
         discoveryService.sendImmediateProbe()
-        // 刷新可能在自定义快捷键盘扩展中变更的共享剪贴板快照
+        // 同步最新主题色与可能在自定义快捷键盘扩展中变更的共享剪贴板快照
+        HandworkThemeManager.shared.reloadFromStorage()
         clipboardSnapshot = sharedStorage.loadClipboardSnapshot()
         Task {
-            _ = await reconnectActor.attemptReconnect()
+            _ = await reconnectActor.attemptReconnect(userInitiated: false)
         }
     }
 
@@ -118,6 +121,23 @@ final class PuarMobileViewModel {
         }
     }
 
+    /// 手动触发跨端全量双向同步（待办与笔记图床 + 剪贴板与常用片段 + 电脑待收收件箱）。
+    func triggerManualFullSync() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task {
+            guard case .connected = connectionState else {
+                showToast("尚未连接 Mac，正在尝试自动发现重连…")
+                _ = await reconnectActor.attemptReconnect()
+                return
+            }
+            async let n: Void = syncNotesNow(silent: true)
+            async let c: Void = syncClipboardNow(silent: true)
+            async let o: Void = refreshOutbox(silent: true)
+            _ = await (n, c, o)
+            showToast("已完成全量跨端同步")
+        }
+    }
+
     private func triggerFullAutoSync() {
         Task {
             async let n: Void = syncNotesNow(silent: true)
@@ -127,12 +147,12 @@ final class PuarMobileViewModel {
         }
     }
 
-    // MARK: - 一、配对授权与一次授权永久同网自动连接
+    // ─── 一、配对授权与一次授权永久同网自动连接
 
-    func triggerImmediateReconnect() {
+    func triggerImmediateReconnect(userInitiated: Bool = true) {
         discoveryService.sendImmediateProbe()
         Task {
-            _ = await reconnectActor.attemptReconnect()
+            _ = await reconnectActor.attemptReconnect(userInitiated: userInitiated)
         }
     }
 
@@ -309,7 +329,7 @@ final class PuarMobileViewModel {
         return nil
     }
 
-    // MARK: - 二、双向高速流式文件快传
+    // ─── 二、双向高速流式文件快传
 
     func enqueueUploadFiles(_ files: [(fileURL: URL, displayName: String, deleteAfterUpload: Bool)]) {
         guard !files.isEmpty else { return }
@@ -410,7 +430,7 @@ final class PuarMobileViewModel {
             sharedStorage.prependTransferHistory(hist)
             transferHistory = sharedStorage.loadTransferHistory()
         } catch let err as PuarApiError {
-            if err.connectionLost { await reconnectActor.markConnectionLost(reason: err.message) }
+            if err.connectionLost { await reconnectActor.reportTransientNetworkError(reason: err.message) }
             updateJob(id: jobId) {
                 $0.status = .failed
                 $0.errorMessage = err.message
@@ -429,10 +449,10 @@ final class PuarMobileViewModel {
         do {
             outboxItems = try await apiClient.fetchOutbox(host: host, port: port, token: comp.token)
         } catch let err as PuarApiError {
-            if err.connectionLost { await reconnectActor.markConnectionLost(reason: err.message) }
+            if err.connectionLost { await reconnectActor.reportTransientNetworkError(reason: err.message) }
             if !silent { showToast(err.message) }
         } catch {
-            if !silent { showToast(error.localizedDescription) }
+            if !(error is CancellationError) && !silent { showToast(error.localizedDescription) }
         }
     }
 
@@ -593,7 +613,7 @@ final class PuarMobileViewModel {
         transferJobs[idx] = copy
     }
 
-    // MARK: - 三、Todo 与 Markdown 笔记 + 本地目录图床双向同步
+    // ─── 三、Todo 与 Markdown 笔记 + 本地目录图床双向同步
 
     private func bootstrapNotesVault() {
         var existing = sharedStorage.loadStoredDeskRecords()
@@ -811,14 +831,14 @@ final class PuarMobileViewModel {
             }
             if !silent { showToast("笔记与本地图床双向同步完成") }
         } catch let err as PuarApiError {
-            if err.connectionLost { await reconnectActor.markConnectionLost(reason: err.message) }
+            if err.connectionLost { await reconnectActor.reportTransientNetworkError(reason: err.message) }
             if !silent && err.statusCode != 404 { showToast("笔记同步失败：\(err.message)") }
         } catch {
-            if !silent { showToast("笔记同步异常：\(error.localizedDescription)") }
+            if !(error is CancellationError) && !silent { showToast("笔记同步异常：\(error.localizedDescription)") }
         }
     }
 
-    // MARK: - 四、跨端剪贴板、常用片段与 App Group 自定义快捷键盘共享
+    // ─── 四、跨端剪贴板、常用片段与 App Group 自定义快捷键盘共享
 
     func syncClipboardNow(silent: Bool = false) async {
         guard case let .connected(computer, host, port) = connectionState else {
@@ -888,10 +908,10 @@ final class PuarMobileViewModel {
             }
             if !silent { showToast("剪贴板与常用片段已同步至快捷键盘") }
         } catch let err as PuarApiError {
-            if err.connectionLost { await reconnectActor.markConnectionLost(reason: err.message) }
+            if err.connectionLost { await reconnectActor.reportTransientNetworkError(reason: err.message) }
             if !silent && err.statusCode != 404 { showToast(err.message) }
         } catch {
-            if !silent { showToast(error.localizedDescription) }
+            if !(error is CancellationError) && !silent { showToast(error.localizedDescription) }
         }
     }
 
@@ -1023,6 +1043,180 @@ final class PuarMobileViewModel {
                 showToast("已复制到剪贴板")
             }
         }
+    }
+
+    // ─── 五、工作台高阶交互增强（快传预览管理、1秒待办速记、关联笔记与剪贴板联动）
+
+    /// 解析已接收历史条目在本地 `ReceivedFiles/` 下的真实文件路径（文件存在时返回 URL）。
+    func resolvedReceivedFileURL(for record: TransferHistoryRecord) -> URL? {
+        guard record.direction == .download,
+              let saved = record.savedFileName,
+              !saved.isEmpty else {
+            return nil
+        }
+        let cleanName = (saved as NSString).lastPathComponent
+        let fileURL = sharedStorage.receivedFilesDirURL.appendingPathComponent(cleanName, isDirectory: false)
+        return FileManager.default.fileExists(atPath: fileURL.path) ? fileURL : nil
+    }
+
+    /// 删除单条快传收发记录。
+    func deleteTransferHistoryRecord(_ record: TransferHistoryRecord) {
+        sharedStorage.deleteTransferHistory(id: record.id)
+        transferHistory = sharedStorage.loadTransferHistory()
+    }
+
+    /// 清空全部快传收发动态历史。
+    func clearAllTransferHistory() {
+        sharedStorage.clearTransferHistory()
+        transferHistory = []
+        showToast("已清空快传收发动态")
+    }
+
+    /// 清理已完成或失败的实时传输队列条目。
+    func clearFinishedTransferJobs() {
+        transferJobs.removeAll { $0.status == .completed || $0.status == .failed }
+    }
+
+    /// 1 秒速记创建待办并立即触发跨端增量同步。
+    @discardableResult
+    func quickCreateTodo(
+        title: String,
+        priority: TodoPriority,
+        scheduledMillis: Int64? = nil
+    ) -> SyncDeskRecord? {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let record = SyncDeskRecord(
+            kind: SyncDeskRecord.kindTodo,
+            title: cleaned,
+            body: "",
+            created: now,
+            updated: now,
+            scheduled: scheduledMillis,
+            priority: priority.rawValue
+        )
+        saveDeskRecord(record)
+        showToast("已添加待办「\(cleaned)」")
+        return record
+    }
+
+    /// 快捷更新待办事项优先级档位。
+    func setTodoPriority(_ todo: SyncDeskRecord, priority: TodoPriority) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        var copy = todo
+        copy.priority = priority.rawValue
+        copy.updated = Int64(Date().timeIntervalSince1970 * 1000)
+        saveDeskRecord(copy)
+    }
+
+    /// 为指定待办一键新建关联的 Markdown 笔记，并支持自动跳转到笔记创作页。
+    @discardableResult
+    func createLinkedNote(for todo: SyncDeskRecord, navigateToNote: Bool = true) -> SyncDeskRecord {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let cleanTitle = todo.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let noteTitle = cleanTitle.isEmpty ? "待办关联笔记" : cleanTitle
+        let newNote = SyncDeskRecord(
+            kind: SyncDeskRecord.kindNote,
+            title: noteTitle,
+            body: todo.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? ""
+                : "> 关联待办备注：\(todo.body)\n\n",
+            created: now,
+            updated: now,
+            tags: ["待办关联"]
+        )
+        saveDeskRecord(newNote)
+
+        var updatedTodo = todo
+        if !updatedTodo.noteIDs.contains(newNote.id) {
+            updatedTodo.noteIDs.append(newNote.id)
+        }
+        updatedTodo.updated = now + 1
+        saveDeskRecord(updatedTodo)
+
+        if navigateToNote {
+            jumpToNoteId = newNote.id
+            selectedMainTab = 2
+        }
+        showToast("已新建并关联笔记「\(noteTitle)」")
+        return newNote
+    }
+
+    /// 新建独立 Markdown 笔记并返回（供编辑抽屉内联新建并勾选关联使用）。
+    @discardableResult
+    func createStandaloneNote(title: String, body: String = "", tags: [String] = []) -> SyncDeskRecord {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = SyncDeskRecord(
+            kind: SyncDeskRecord.kindNote,
+            title: cleanTitle.isEmpty ? "未命名笔记" : cleanTitle,
+            body: body,
+            created: now,
+            updated: now,
+            tags: tags
+        )
+        saveDeskRecord(note)
+        return note
+    }
+
+    /// 将剪贴板文本一键保存为本地 Markdown 笔记并触发双向同步。
+    @discardableResult
+    func saveClipTextAsNote(_ rawText: String) -> SyncDeskRecord? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let firstLine = trimmed
+            .components(separatedBy: .newlines)
+            .first?
+            .replacingOccurrences(of: "#", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let autoTitle = firstLine.isEmpty
+            ? "剪贴板摘录"
+            : (firstLine.count > 28 ? String(firstLine.prefix(28)) + "…" : firstLine)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let note = SyncDeskRecord(
+            kind: SyncDeskRecord.kindNote,
+            title: autoTitle,
+            body: trimmed,
+            created: now,
+            updated: now,
+            tags: ["剪贴板摘录"]
+        )
+        saveDeskRecord(note)
+        showToast("已存入 Markdown 笔记「\(autoTitle)」")
+        return note
+    }
+
+    /// 获取或从已连接电脑按需流式下载剪贴板原图/原视频本地 URL（供全屏灯箱与播放器预览）。
+    func resolveOrDownloadClipMediaURL(for entry: SyncClipEntry) async -> URL? {
+        guard let mediaId = entry.mediaId, PuarFormatters.isSafeMediaFileName(mediaId) else {
+            return nil
+        }
+        let localURL = sharedStorage.clipboardMediaDirURL.appendingPathComponent(mediaId, isDirectory: false)
+        if FileManager.default.fileExists(atPath: localURL.path) {
+            return localURL
+        }
+        guard case let .connected(comp, host, port) = connectionState else {
+            return nil
+        }
+        return try? await apiClient.downloadClipboardMediaStream(
+            host: host,
+            port: port,
+            token: comp.token,
+            mediaId: mediaId,
+            destinationURL: localURL
+        )
+    }
+
+    /// 从本地剪贴板快照中移除指定条目。
+    func deleteClipEntry(_ entry: SyncClipEntry) {
+        clipboardSnapshot.macItems.removeAll { $0.id == entry.id }
+        clipboardSnapshot.phoneItems.removeAll { $0.id == entry.id }
+        clipboardSnapshot.updatedAtMillis = Int64(Date().timeIntervalSince1970 * 1000)
+        sharedStorage.saveClipboardSnapshot(clipboardSnapshot)
     }
 
     private func prependLocalPhoneClip(_ entry: SyncClipEntry) {
