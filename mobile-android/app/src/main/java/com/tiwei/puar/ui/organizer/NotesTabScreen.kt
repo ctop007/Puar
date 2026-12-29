@@ -18,15 +18,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +49,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,6 +59,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -72,6 +82,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FormatBold
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Movie
@@ -82,6 +93,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -98,6 +110,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,8 +123,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -133,20 +148,21 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.tiwei.puar.discovery.PuarConnectionState
 import com.tiwei.puar.protocol.PuarFormatters
 import com.tiwei.puar.protocol.SyncDeskRecord
 import com.tiwei.puar.protocol.SyncMediaRef
 import com.tiwei.puar.repository.PuarWorkspaceContainer
 import com.tiwei.puar.ui.components.HandworkBadge
 import com.tiwei.puar.ui.components.HandworkCard
+import com.tiwei.puar.ui.components.HandworkCompactSearchField
 import com.tiwei.puar.ui.components.HandworkDestructiveButton
-import com.tiwei.puar.ui.components.HandworkEmptyState
 import com.tiwei.puar.ui.components.HandworkFilterPill
 import com.tiwei.puar.ui.components.HandworkFullscreenImageViewer
 import com.tiwei.puar.ui.components.HandworkGhostIconButton
+import com.tiwei.puar.ui.components.HandworkHeaderIconButton
 import com.tiwei.puar.ui.components.HandworkSecondaryButton
-import com.tiwei.puar.ui.components.HandworkSectionHeader
-import com.tiwei.puar.ui.components.HandworkSearchField
+import com.tiwei.puar.ui.components.HandworkTabHeader
 import com.tiwei.puar.ui.theme.HandworkExtendedColors
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
@@ -237,7 +253,10 @@ fun NotesTabScreen(
     workspace: PuarWorkspaceContainer,
     externalSelectedNoteId: String?,
     onClearExternalSelection: () -> Unit,
+    onDetailModeChanged: (Boolean) -> Unit = {},
+    onOpenSettings: () -> Unit,
 ) {
+    val connectionState by workspace.connectionState.collectAsState()
     val activeRecords by workspace.activeDeskRecords.collectAsState()
     val isSyncingNotes by workspace.isSyncingNotes.collectAsState()
 
@@ -249,10 +268,14 @@ fun NotesTabScreen(
     var selectedTag by remember { mutableStateOf<String?>(null) }
     var sortMode by remember { mutableStateOf(NoteSortMode.RECENT_UPDATED) }
 
-    // 当前处于详情画布中的笔记基准对象与初始模式（为空时展示卡片流列表态）
+    // 当前处于详情画布中的笔记基准对象与初始模式（为空时展示列表态）
     var openedNoteSeed by remember { mutableStateOf<SyncDeskRecord?>(null) }
     var openedPreferEdit by remember { mutableStateOf(false) }
     var openedIsFreshNew by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openedNoteSeed?.id) {
+        onDetailModeChanged(openedNoteSeed != null)
+    }
 
     // 统计所有笔记中的合并标签及每个标签下的文章篇数
     val tagStats = remember(allNotes) {
@@ -342,6 +365,7 @@ fun NotesTabScreen(
         if (targetNoteId == null || activeSeed == null) {
             NotesCardStreamView(
                 workspace = workspace,
+                connectionState = connectionState,
                 allNotesCount = allNotes.size,
                 filteredNotes = filteredNotes,
                 tagStats = tagStats,
@@ -352,8 +376,9 @@ fun NotesTabScreen(
                 searchQuery = searchQuery,
                 onSearchQueryChange = { searchQuery = it },
                 sortMode = sortMode,
-                onToggleSortMode = { sortMode = sortMode.next() },
+                onSelectSortMode = { sortMode = it },
                 isSyncingNotes = isSyncingNotes,
+                onOpenSettings = onOpenSettings,
                 onOpenNote = { note ->
                     openedNoteSeed = note
                     openedPreferEdit = false
@@ -401,11 +426,23 @@ fun NotesTabScreen(
 // ==================== 一、列表态：图文并茂的笔记卡片流 ====================
 
 /**
- * 列表态主容器：包含顶部搜索/排序/同步栏、标签计数筛选胶囊流、置顶与文稿卡片流及悬浮新建按钮。
+ * 列表展示布局模式：默认双列错落瀑布流画廊，支持一键切换清爽单列。
+ */
+private enum class NoteLayoutMode {
+    STAGGERED_GRID,
+    SINGLE_COLUMN,
+}
+
+/**
+ * 列表态主容器（致敬并超越小米笔记 HyperOS Notes）：
+ * - 大气 30sp 顶栏 + 双列瀑布流/清爽单列一键切换 + 排序同步菜单 + 设置入口；
+ * - 44dp 全圆角无边框胶囊搜索栏与无框柔色标签筛选条；
+ * - 默认双列错落瀑布流画廊（20dp 无框大圆角纯白浮卡 + 贴顶高清封面图 + 舒适排版）与 56dp 完美正圆悬浮新建按钮。
  */
 @Composable
 private fun NotesCardStreamView(
     workspace: PuarWorkspaceContainer,
+    connectionState: PuarConnectionState,
     allNotesCount: Int,
     filteredNotes: List<SyncDeskRecord>,
     tagStats: List<NoteTagStat>,
@@ -414,14 +451,18 @@ private fun NotesCardStreamView(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     sortMode: NoteSortMode,
-    onToggleSortMode: () -> Unit,
+    onSelectSortMode: (NoteSortMode) -> Unit,
     isSyncingNotes: Boolean,
+    onOpenSettings: () -> Unit,
     onOpenNote: (SyncDeskRecord) -> Unit,
     onCreateNewNote: () -> Unit,
     onResetFilters: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    var showSortSyncMenu by remember { mutableStateOf(false) }
+    var layoutMode by rememberSaveable { mutableStateOf(NoteLayoutMode.STAGGERED_GRID) }
 
     val pinnedNotes = remember(filteredNotes) { filteredNotes.filter { it.pinned } }
     val regularNotes = remember(filteredNotes) { filteredNotes.filterNot { it.pinned } }
@@ -432,134 +473,280 @@ private fun NotesCardStreamView(
             .background(hw.canvas),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 顶部操作行：搜索框 + 排序胶囊切换 + 双向同步按钮
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HandworkSearchField(
-                    value = searchQuery,
-                    onValueChange = onSearchQueryChange,
-                    placeholder = "搜索标题、正文或 #标签…",
-                    modifier = Modifier.weight(1f),
-                )
-
-                // 排序切换胶囊按钮
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(hw.surface)
-                        .border(0.8.dp, hw.stroke, RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button, onClick = onToggleSortMode)
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.SwapVert,
-                        contentDescription = "切换排序",
-                        tint = hw.inkAccent,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = sortMode.label,
-                        color = hw.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                }
-
-                // 双向图床同步按钮
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isSyncingNotes) hw.softAccent else hw.surface)
-                        .border(
-                            width = 0.8.dp,
-                            color = if (isSyncingNotes) hw.accent.copy(alpha = 0.35f) else hw.stroke,
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        .clickable(enabled = !isSyncingNotes, role = Role.Button) {
-                            coroutineScope.launch {
-                                workspace.syncNotesNow(silent = false)
+            // 1. 澎湃大气 30sp 顶栏：「笔记」 + 视图切换 + 排序/同步菜单 + 设置
+            HandworkTabHeader(
+                title = "笔记",
+                connectionState = connectionState,
+                onOpenSettings = onOpenSettings,
+                actions = {
+                    HandworkHeaderIconButton(
+                        icon = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
+                            Icons.Outlined.ViewAgenda
+                        } else {
+                            Icons.Outlined.GridView
+                        },
+                        contentDescription = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
+                            "切换清爽单列视图"
+                        } else {
+                            "切换双列瀑布流视图"
+                        },
+                        onClick = {
+                            layoutMode = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
+                                NoteLayoutMode.SINGLE_COLUMN
+                            } else {
+                                NoteLayoutMode.STAGGERED_GRID
                             }
                         },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isSyncingNotes) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(17.dp),
-                            strokeWidth = 2.dp,
-                            color = hw.accent,
+                    )
+                    Box {
+                        HandworkHeaderIconButton(
+                            icon = Icons.Outlined.SwapVert,
+                            contentDescription = "排序与同步",
+                            loading = isSyncingNotes,
+                            onClick = { showSortSyncMenu = true },
                         )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Outlined.Sync,
-                            contentDescription = "双向同步笔记与图床",
-                            tint = hw.inkAccent,
-                            modifier = Modifier.size(18.dp),
+                        DropdownMenu(
+                            expanded = showSortSyncMenu,
+                            onDismissRequest = { showSortSyncMenu = false },
+                            modifier = Modifier.background(hw.surfaceElevated),
+                        ) {
+                            NoteSortMode.entries.forEach { mode ->
+                                val active = sortMode == mode
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "按${mode.label}排序",
+                                            color = if (active) hw.inkAccent else hw.textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    trailingIcon = if (active) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Check,
+                                                contentDescription = null,
+                                                tint = hw.accent,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        onSelectSortMode(mode)
+                                        showSortSyncMenu = false
+                                    },
+                                )
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = hw.stroke)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "立即同步图床笔记",
+                                        color = hw.inkAccent,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Sync,
+                                        contentDescription = null,
+                                        tint = hw.inkAccent,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showSortSyncMenu = false
+                                    coroutineScope.launch { workspace.syncNotesNow(silent = false) }
+                                },
+                            )
+                        }
+                    }
+                },
+            )
+
+            // 2. 全圆角无边框 44dp 胶囊搜索栏
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+            ) {
+                HandworkCompactSearchField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = "搜索笔记、正文或 #标签",
+                )
+            }
+
+            // 3. 条件性横向无边框标签筛选条（无标签零占位）
+            if (tagStats.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item(key = "__all_notes_pill__") {
+                        HandworkFilterPill(
+                            label = "全部",
+                            selected = selectedTag == null,
+                            onClick = { onSelectTag(null) },
+                        )
+                    }
+                    items(
+                        items = tagStats,
+                        key = { "tag_${it.tag}" },
+                    ) { stat ->
+                        HandworkFilterPill(
+                            label = "#${stat.tag}",
+                            selected = selectedTag == stat.tag,
+                            onClick = { onSelectTag(stat.tag) },
                         )
                     }
                 }
             }
 
-            // 横向灵动 #标签 筛选胶囊栏（附带每个标签下的文章计数）
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                item(key = "__all_notes_pill__") {
-                    HandworkFilterPill(
-                        label = "全部",
-                        selected = selectedTag == null,
-                        count = allNotesCount,
-                        onClick = { onSelectTag(null) },
-                    )
-                }
-                items(
-                    items = tagStats,
-                    key = { "tag_${it.tag}" },
-                ) { stat ->
-                    HandworkFilterPill(
-                        label = "#${stat.tag}",
-                        selected = selectedTag == stat.tag,
-                        count = stat.count,
-                        onClick = { onSelectTag(stat.tag) },
-                    )
-                }
-            }
-
-            // 笔记摘要卡片流或精致空状态
+            // 4. 笔记画廊（默认双列错落瀑布流，可一键切换清爽单列）
             if (filteredNotes.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = 64.dp),
+                        .padding(horizontal = 24.dp, vertical = 64.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (allNotesCount == 0) {
-                        HandworkEmptyState(
-                            icon = Icons.Outlined.BookmarkBorder,
-                            title = "开启温润的跨端知识库",
-                            detail = "所有文稿均以原生 .md 保存在本地 NotesVault 目录，插入的照片与视频按哈希存入本地图床，连接电脑时自动无感同步。",
-                            actionTitle = "新建第一篇笔记",
-                            onAction = onCreateNewNote,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(hw.softAccent.copy(alpha = 0.65f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.BookmarkBorder,
+                                contentDescription = null,
+                                tint = hw.inkAccent,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                        Text(
+                            text = if (allNotesCount == 0) "开始记录灵感" else "没有匹配的笔记",
+                            color = hw.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
-                    } else {
-                        HandworkEmptyState(
-                            icon = Icons.Outlined.BookmarkBorder,
-                            title = "未找到匹配的笔记",
-                            detail = "当前搜索词或 #标签 筛选下暂无匹配文稿，可清除筛选查看全部内容。",
-                            actionTitle = "清除筛选条件",
-                            onAction = onResetFilters,
+                        Text(
+                            text = if (allNotesCount == 0) {
+                                "点击右下角悬浮笔写下第一篇笔记，自动与电脑双向同步"
+                            } else {
+                                "试试换个关键词，或清除当前筛选条件"
+                            },
+                            color = hw.textSecondary,
+                            fontSize = 13.sp,
                         )
+                        if (allNotesCount > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            HandworkSecondaryButton(
+                                text = "清除筛选",
+                                compact = true,
+                                tintAccent = true,
+                                onClick = onResetFilters,
+                            )
+                        }
+                    }
+                }
+            } else if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = 96.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalItemSpacing = 10.dp,
+                ) {
+                    if (pinnedNotes.isNotEmpty()) {
+                        item(
+                            key = "grid_pinned_header",
+                            span = StaggeredGridItemSpan.FullLine,
+                        ) {
+                            Text(
+                                text = "置顶",
+                                color = hw.textSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+                            )
+                        }
+                        staggeredItems(
+                            items = pinnedNotes,
+                            key = { "grid_pinned_${it.id}" },
+                        ) { note ->
+                            NoteStaggeredGalleryCard(
+                                note = note,
+                                workspace = workspace,
+                                onClick = { onOpenNote(note) },
+                                onTogglePin = {
+                                    workspace.saveDeskRecord(
+                                        note.copy(pinned = !note.pinned, updated = System.currentTimeMillis()),
+                                    )
+                                },
+                                onCopyMarkdown = {
+                                    val full = "# ${note.title}\n\n${note.body}".trim()
+                                    workspace.quickUsePlainText(full, preferDirectInsert = false)
+                                    workspace.postToast("已复制 Markdown 全文")
+                                },
+                                onShareMarkdown = { workspace.shareMarkdownNote(context, note) },
+                                onDeleteNote = { workspace.softDeleteDeskRecord(note.id) },
+                            )
+                        }
+                    }
+
+                    if (regularNotes.isNotEmpty()) {
+                        if (pinnedNotes.isNotEmpty()) {
+                            item(
+                                key = "grid_regular_header",
+                                span = StaggeredGridItemSpan.FullLine,
+                            ) {
+                                Text(
+                                    text = "全部",
+                                    color = hw.textSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+                                )
+                            }
+                        }
+                        staggeredItems(
+                            items = regularNotes,
+                            key = { "grid_regular_${it.id}" },
+                        ) { note ->
+                            NoteStaggeredGalleryCard(
+                                note = note,
+                                workspace = workspace,
+                                onClick = { onOpenNote(note) },
+                                onTogglePin = {
+                                    workspace.saveDeskRecord(
+                                        note.copy(pinned = !note.pinned, updated = System.currentTimeMillis()),
+                                    )
+                                },
+                                onCopyMarkdown = {
+                                    val full = "# ${note.title}\n\n${note.body}".trim()
+                                    workspace.quickUsePlainText(full, preferDirectInsert = false)
+                                    workspace.postToast("已复制 Markdown 全文")
+                                },
+                                onShareMarkdown = { workspace.shareMarkdownNote(context, note) },
+                                onDeleteNote = { workspace.softDeleteDeskRecord(note.id) },
+                            )
+                        }
                     }
                 }
             } else {
@@ -568,17 +755,19 @@ private fun NotesCardStreamView(
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
-                        top = 6.dp,
+                        top = 8.dp,
                         bottom = 96.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (pinnedNotes.isNotEmpty()) {
                         item(key = "section_pinned_header") {
-                            HandworkSectionHeader(
-                                title = "置顶精选",
-                                count = pinnedNotes.size,
-                                modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+                            Text(
+                                text = "置顶",
+                                color = hw.textSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp),
                             )
                         }
                         items(
@@ -591,6 +780,18 @@ private fun NotesCardStreamView(
                                 activeFilterTag = selectedTag,
                                 onTagClick = { clickedTag -> onSelectTag(clickedTag) },
                                 onClick = { onOpenNote(note) },
+                                onTogglePin = {
+                                    workspace.saveDeskRecord(
+                                        note.copy(pinned = !note.pinned, updated = System.currentTimeMillis()),
+                                    )
+                                },
+                                onCopyMarkdown = {
+                                    val full = "# ${note.title}\n\n${note.body}".trim()
+                                    workspace.quickUsePlainText(full, preferDirectInsert = false)
+                                    workspace.postToast("已复制 Markdown 全文")
+                                },
+                                onShareMarkdown = { workspace.shareMarkdownNote(context, note) },
+                                onDeleteNote = { workspace.softDeleteDeskRecord(note.id) },
                             )
                         }
                     }
@@ -598,10 +799,12 @@ private fun NotesCardStreamView(
                     if (regularNotes.isNotEmpty()) {
                         if (pinnedNotes.isNotEmpty()) {
                             item(key = "section_regular_header") {
-                                HandworkSectionHeader(
-                                    title = "全部文稿",
-                                    count = regularNotes.size,
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                Text(
+                                    text = "全部",
+                                    color = hw.textSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(start = 4.dp, top = 6.dp),
                                 )
                             }
                         }
@@ -615,6 +818,18 @@ private fun NotesCardStreamView(
                                 activeFilterTag = selectedTag,
                                 onTagClick = { clickedTag -> onSelectTag(clickedTag) },
                                 onClick = { onOpenNote(note) },
+                                onTogglePin = {
+                                    workspace.saveDeskRecord(
+                                        note.copy(pinned = !note.pinned, updated = System.currentTimeMillis()),
+                                    )
+                                },
+                                onCopyMarkdown = {
+                                    val full = "# ${note.title}\n\n${note.body}".trim()
+                                    workspace.quickUsePlainText(full, preferDirectInsert = false)
+                                    workspace.postToast("已复制 Markdown 全文")
+                                },
+                                onShareMarkdown = { workspace.shareMarkdownNote(context, note) },
+                                onDeleteNote = { workspace.softDeleteDeskRecord(note.id) },
                             )
                         }
                     }
@@ -622,18 +837,18 @@ private fun NotesCardStreamView(
             }
         }
 
-        // 右下角高颜值松绿悬浮新建按钮
+        // 右下角小米笔记标志性 56dp 完美正圆主题色悬浮按钮
         FloatingCreateNoteButton(
             onClick = onCreateNewNote,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 18.dp),
+                .padding(end = 20.dp, bottom = 20.dp),
         )
     }
 }
 
 /**
- * 右下角松绿主题圆角 16dp 柔和阴影悬浮新建按钮。
+ * 右下角 56dp 完美正圆主题色悬浮新建按钮（带同色系柔和弥散投影）。
  */
 @Composable
 private fun FloatingCreateNoteButton(
@@ -641,49 +856,321 @@ private fun FloatingCreateNoteButton(
     modifier: Modifier = Modifier,
 ) {
     val hw = LocalHandworkColors.current
-    val shape = RoundedCornerShape(16.dp)
 
-    Row(
+    Box(
         modifier = modifier
+            .size(56.dp)
             .shadow(
-                elevation = if (hw.isDark) 4.dp else 8.dp,
-                shape = shape,
+                elevation = if (hw.isDark) 6.dp else 12.dp,
+                shape = CircleShape,
                 ambientColor = hw.accent.copy(alpha = 0.28f),
-                spotColor = hw.accent.copy(alpha = 0.36f),
+                spotColor = hw.accent.copy(alpha = 0.42f),
             )
-            .clip(shape)
+            .clip(CircleShape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(hw.accent, hw.accentHover),
                 ),
             )
-            .border(0.8.dp, Color.White.copy(alpha = 0.22f), shape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.Outlined.Edit,
             contentDescription = "写笔记",
             tint = hw.onAccent,
-            modifier = Modifier.size(18.dp),
-        )
-        Text(
-            text = "写笔记",
-            color = hw.onAccent,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.size(23.dp),
         )
     }
 }
 
 /**
- * 高质感图文笔记摘要卡片：
- * - 左侧：松绿置顶标识、粗体标题、清洗后零语法残留的温润纯文本摘要；
- * - 右侧：若存在本地图床图片或视频，异步解码展示 68x68dp 圆角 10dp 高清封面缩略图；
- * - 底部：智能相对修改时间、图床媒体计数徽章与 #标签 微胶囊。
+ * 双列错落瀑布流画廊卡片（效仿并超越小米笔记经典卡片美学）：
+ * - 20dp 连续大圆角无框纯白浮卡 + 柔和微阴影；
+ * - 含图床图片/视频时贴顶满宽展示高清圆角封面图（视频右上角带毛玻璃播放标）；
+ * - 正文区 14dp 舒适内边距，随正文长短自然形成错落瀑布流节奏，长按支持快捷菜单。
  */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NoteStaggeredGalleryCard(
+    note: SyncDeskRecord,
+    workspace: PuarWorkspaceContainer,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onCopyMarkdown: () -> Unit,
+    onShareMarkdown: () -> Unit,
+    onDeleteNote: () -> Unit,
+) {
+    val hw = LocalHandworkColors.current
+    val haptics = LocalHapticFeedback.current
+    var showLongPressMenu by remember { mutableStateOf(false) }
+
+    val cleanSummary = remember(note.body) {
+        MarkdownMediaParser.extractCleanSummary(note.body, maxLength = 150)
+    }
+    val allMediaRefs = remember(note.body, note.mediaRefs) {
+        if (note.mediaRefs.isNotEmpty()) {
+            note.mediaRefs
+        } else {
+            MarkdownMediaParser.extractMediaRefs(note.body, workspace.notesVault.mediaDir)
+        }
+    }
+    val coverRef = remember(note.id, note.updated, note.body) {
+        MarkdownMediaParser.findCoverMediaRef(note, workspace.notesVault.mediaDir)
+    }
+    val coverFile = remember(coverRef?.fileName, note.updated) {
+        coverRef?.let { ref ->
+            workspace.notesVault.resolveMediaFile(ref.fileName)?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        }
+    }
+    val isCoverVideo = remember(coverRef) {
+        coverRef?.let { ref ->
+            ref.mimeType.startsWith("video/", ignoreCase = true) ||
+                MarkdownMediaParser.isVideoReference("", ref.fileName)
+        } ?: false
+    }
+    val relativeTime = remember(note.updated) { formatRelativeNoteTime(note.updated) }
+    val shape = RoundedCornerShape(20.dp)
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = if (hw.isDark) 0.dp else 2.dp,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = 0.05f),
+                    spotColor = Color.Black.copy(alpha = 0.05f),
+                )
+                .clip(shape)
+                .background(hw.surface)
+                .let { mod ->
+                    if (hw.isDark) mod.border(0.8.dp, Color.White.copy(alpha = 0.055f), shape) else mod
+                }
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showLongPressMenu = true
+                    },
+                ),
+        ) {
+            // 贴顶满宽高清圆角封面图（视频右上角带精致毛玻璃播放标）
+            if (coverFile != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(126.dp),
+                ) {
+                    VaultMediaThumbnail(
+                        mediaFile = coverFile,
+                        isVideo = isCoverVideo,
+                        targetDecodePx = 420,
+                        showVideoOverlay = false,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (isCoverVideo) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.52f))
+                                .border(0.7.dp, Color.White.copy(alpha = 0.32f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = "视频封面",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 14dp 舒适留白正文区
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = note.title.ifBlank { "未命名笔记" },
+                    color = hw.textPrimary,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 21.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                if (cleanSummary.isNotBlank()) {
+                    Text(
+                        text = cleanSummary,
+                        color = hw.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        maxLines = if (coverFile != null) 3 else 5,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (allMediaRefs.isEmpty()) {
+                    Text(
+                        text = "空白笔记",
+                        color = hw.textTertiary,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                    )
+                }
+
+                Spacer(Modifier.height(2.dp))
+
+                // 极轻底部时间与置顶图钉行
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = relativeTime,
+                        color = hw.textTertiary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (allMediaRefs.size > 1) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                tint = hw.textTertiary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                        if (note.pinned) {
+                            Icon(
+                                imageVector = Icons.Outlined.PushPin,
+                                contentDescription = "已置顶",
+                                tint = hw.accent,
+                                modifier = Modifier.size(12.5.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        NoteCardContextMenu(
+            expanded = showLongPressMenu,
+            isPinned = note.pinned,
+            onDismiss = { showLongPressMenu = false },
+            onTogglePin = onTogglePin,
+            onCopyMarkdown = onCopyMarkdown,
+            onShareMarkdown = onShareMarkdown,
+            onDeleteNote = onDeleteNote,
+        )
+    }
+}
+
+/**
+ * 笔记卡片长按快捷操作菜单（双列瀑布流与清爽单列共用）。
+ */
+@Composable
+private fun NoteCardContextMenu(
+    expanded: Boolean,
+    isPinned: Boolean,
+    onDismiss: () -> Unit,
+    onTogglePin: () -> Unit,
+    onCopyMarkdown: () -> Unit,
+    onShareMarkdown: () -> Unit,
+    onDeleteNote: () -> Unit,
+) {
+    val hw = LocalHandworkColors.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.background(hw.surfaceElevated),
+    ) {
+        DropdownMenuItem(
+            text = {
+                Text(
+                    text = if (isPinned) "取消置顶" else "置顶笔记",
+                    color = hw.textPrimary,
+                    fontSize = 13.5.sp,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.PushPin,
+                    contentDescription = null,
+                    tint = hw.inkAccent,
+                    modifier = Modifier.size(17.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onTogglePin()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text("复制 Markdown", color = hw.textPrimary, fontSize = 13.5.sp) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = null,
+                    tint = hw.textSecondary,
+                    modifier = Modifier.size(17.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onCopyMarkdown()
+            },
+        )
+        DropdownMenuItem(
+            text = { Text("分享 .md 文稿", color = hw.textPrimary, fontSize = 13.5.sp) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.Share,
+                    contentDescription = null,
+                    tint = hw.textSecondary,
+                    modifier = Modifier.size(17.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onShareMarkdown()
+            },
+        )
+        HorizontalDivider(thickness = 0.5.dp, color = hw.stroke)
+        DropdownMenuItem(
+            text = { Text("删除笔记", color = hw.dangerInk, fontSize = 13.5.sp) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = null,
+                    tint = hw.dangerInk,
+                    modifier = Modifier.size(17.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onDeleteNote()
+            },
+        )
+    }
+}
+
+/**
+ * 清爽单列图文笔记浮卡（20dp 无框大圆角 + 右侧 68dp 大圆角缩略图）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NoteSummaryCard(
     note: SyncDeskRecord,
@@ -691,8 +1178,14 @@ private fun NoteSummaryCard(
     activeFilterTag: String?,
     onTagClick: (String) -> Unit,
     onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onCopyMarkdown: () -> Unit,
+    onShareMarkdown: () -> Unit,
+    onDeleteNote: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
+    val haptics = LocalHapticFeedback.current
+    var showLongPressMenu by remember { mutableStateOf(false) }
 
     val cleanSummary = remember(note.body) {
         MarkdownMediaParser.extractCleanSummary(note.body, maxLength = 110)
@@ -725,158 +1218,149 @@ private fun NoteSummaryCard(
         formatRelativeNoteTime(note.updated)
     }
 
-    HandworkCard(
-        elevated = note.pinned,
-        borderColor = if (note.pinned) hw.accent.copy(alpha = 0.34f) else hw.stroke,
-        contentPadding = PaddingValues(15.dp),
-        onClick = onClick,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(13.dp),
+    val shape = RoundedCornerShape(20.dp)
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = if (hw.isDark) 0.dp else 2.dp,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = 0.05f),
+                    spotColor = Color.Black.copy(alpha = 0.05f),
+                )
+                .clip(shape)
+                .background(hw.surface)
+                .let { mod ->
+                    if (hw.isDark) mod.border(0.8.dp, Color.White.copy(alpha = 0.055f), shape) else mod
+                }
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showLongPressMenu = true
+                    },
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(13.dp),
             ) {
-                // 标题与置顶图钉微徽章行
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    if (note.pinned) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(hw.softAccent),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (note.pinned) {
                             Icon(
                                 imageVector = Icons.Outlined.PushPin,
                                 contentDescription = "已置顶",
-                                tint = hw.inkAccent,
-                                modifier = Modifier.size(12.dp),
+                                tint = hw.accent,
+                                modifier = Modifier.size(13.dp),
                             )
                         }
+                        Text(
+                            text = note.title.ifBlank { "未命名笔记" },
+                            color = hw.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    val fallbackSummary = when {
+                        cleanSummary.isNotBlank() -> cleanSummary
+                        allMediaRefs.isNotEmpty() -> "包含 ${allMediaRefs.size} 项图床媒体"
+                        else -> "空白笔记"
                     }
                     Text(
-                        text = note.title.ifBlank { "未命名笔记" },
-                        color = hw.textPrimary,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        text = fallbackSummary,
+                        color = if (cleanSummary.isNotBlank()) hw.textSecondary else hw.textTertiary,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                    if (note.pinned) {
-                        HandworkBadge(
-                            text = "置顶",
-                            tone = HandworkTone.ACCENT,
+
+                    Spacer(Modifier.height(2.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = relativeTime,
+                            color = hw.textTertiary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
                         )
-                    }
-                }
-
-                // 干净温润的纯文本阅读摘要
-                val fallbackSummary = when {
-                    cleanSummary.isNotBlank() -> cleanSummary
-                    allMediaRefs.isNotEmpty() -> "包含 ${allMediaRefs.size} 项本地图床媒体内容"
-                    else -> "空白文稿，点击开始记录…"
-                }
-                Text(
-                    text = fallbackSummary,
-                    color = if (cleanSummary.isNotBlank()) hw.textSecondary else hw.textTertiary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            // 右侧 68x68dp 圆角 10dp 高清图床封面缩略图
-            if (coverFile != null) {
-                VaultMediaThumbnail(
-                    mediaFile = coverFile,
-                    isVideo = isCoverVideo,
-                    targetDecodePx = 240,
-                    playIconContainerSize = 24.dp,
-                    playIconSize = 14.dp,
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(0.8.dp, hw.stroke, RoundedCornerShape(10.dp)),
-                )
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // 卡片底部：智能相对时间 + 图床媒体数徽章 + #标签 微胶囊
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Text(
-                    text = relativeTime,
-                    color = hw.textTertiary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                )
-                if (allMediaRefs.isNotEmpty()) {
-                    HandworkBadge(
-                        text = "${allMediaRefs.size} 媒体",
-                        tone = HandworkTone.IMAGE,
-                        icon = if (isCoverVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
-                    )
-                }
-            }
-
-            if (mergedTags.isNotEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    val visibleTags = mergedTags.take(2)
-                    visibleTags.forEach { tag ->
-                        val isHighlighted = activeFilterTag == tag
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (isHighlighted) hw.softAccent else hw.subtleSurface)
-                                .border(
-                                    width = 0.6.dp,
-                                    color = if (isHighlighted) hw.accent.copy(alpha = 0.35f) else Color.Transparent,
-                                    shape = CircleShape,
+                        if (allMediaRefs.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isCoverVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
+                                    contentDescription = null,
+                                    tint = hw.textTertiary,
+                                    modifier = Modifier.size(12.dp),
                                 )
-                                .clickable(role = Role.Button) { onTagClick(tag) }
-                                .padding(horizontal = 7.5.dp, vertical = 2.5.dp),
-                        ) {
-                            Text(
-                                text = "#$tag",
-                                color = if (isHighlighted) hw.inkAccent else hw.textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (isHighlighted) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1,
-                            )
+                                Text(
+                                    text = allMediaRefs.size.toString(),
+                                    color = hw.textTertiary,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+                        }
+                        if (mergedTags.isNotEmpty()) {
+                            mergedTags.take(2).forEach { tag ->
+                                val highlighted = activeFilterTag == tag
+                                Text(
+                                    text = "#$tag",
+                                    color = if (highlighted) hw.inkAccent else hw.textTertiary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable(role = Role.Button) { onTagClick(tag) },
+                                )
+                            }
                         }
                     }
-                    if (mergedTags.size > 2) {
-                        Text(
-                            text = "+${mergedTags.size - 2}",
-                            color = hw.textTertiary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
+                }
+
+                if (coverFile != null) {
+                    VaultMediaThumbnail(
+                        mediaFile = coverFile,
+                        isVideo = isCoverVideo,
+                        targetDecodePx = 240,
+                        playIconContainerSize = 22.dp,
+                        playIconSize = 13.dp,
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(RoundedCornerShape(14.dp)),
+                    )
                 }
             }
         }
+
+        NoteCardContextMenu(
+            expanded = showLongPressMenu,
+            isPinned = note.pinned,
+            onDismiss = { showLongPressMenu = false },
+            onTogglePin = onTogglePin,
+            onCopyMarkdown = onCopyMarkdown,
+            onShareMarkdown = onShareMarkdown,
+            onDeleteNote = onDeleteNote,
+        )
     }
 }
 
@@ -935,6 +1419,7 @@ private fun ImmersiveNoteDetailScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
     var isImportingMedia by remember { mutableStateOf(false) }
+    var filmstripExpanded by remember(seedNote.id) { mutableStateOf(false) }
 
     // 交互式新增标签内联输入框状态
     var isAddingTagInline by remember { mutableStateOf(false) }
@@ -1188,10 +1673,12 @@ private fun ImmersiveNoteDetailScreen(
         handleSaveAndBack()
     }
 
+    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(hw.canvas)
+            .background(paperBg)
             .imePadding(),
     ) {
         // 顶部极简沉浸式工具栏
@@ -1249,14 +1736,12 @@ private fun ImmersiveNoteDetailScreen(
             },
         )
 
-        HorizontalDivider(thickness = 0.6.dp, color = hw.stroke)
-
-        // 中部全屏纯净纸张画布（阅读态与编辑态平滑过渡）
+        // 中部全屏微暖象牙纸画布（阅读态与编辑态平滑过渡）
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(hw.surface),
+                .background(paperBg),
         ) {
             if (isEditMode) {
                 ImmersivePaperEditorCanvas(
@@ -1336,9 +1821,13 @@ private fun ImmersiveNoteDetailScreen(
             }
         }
 
-        // 编辑态底部：本文图床媒体胶片条 + 悬浮圆角毛玻璃感创作工具栏
+        // 编辑态底部：按需折叠的媒体胶片条 + 紧贴键盘上方的单行可横向滑动精简创作工具栏
         if (isEditMode) {
-            if (liveMediaRefs.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = liveMediaRefs.isNotEmpty() && filmstripExpanded,
+                enter = fadeIn(tween(140)) + expandVertically(tween(160)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+            ) {
                 NoteMediaFilmstripBar(
                     workspace = workspace,
                     mediaRefs = liveMediaRefs,
@@ -1361,6 +1850,9 @@ private fun ImmersiveNoteDetailScreen(
 
             FrostedMarkdownCreationToolbar(
                 isImportingMedia = isImportingMedia,
+                mediaCount = liveMediaRefs.size,
+                filmstripExpanded = filmstripExpanded,
+                onToggleFilmstrip = { filmstripExpanded = !filmstripExpanded },
                 onApplyFormat = { action ->
                     draftBodyField = applyMarkdownFormatAction(draftBodyField, action)
                 },
@@ -1415,8 +1907,8 @@ private fun ImmersiveNoteDetailScreen(
 }
 
 /**
- * 详情页顶部极简工具栏：
- * 左侧返回与字数/图床微统计，右侧置顶图钉、阅读/编辑双态胶囊切换器与更多操作菜单。
+ * 详情页顶部极简无边界顶栏：
+ * 左侧返回，中间紧凑「阅读/编辑」小切换，右侧置顶与更多菜单。
  */
 @Composable
 private fun NoteDetailTopToolbar(
@@ -1436,65 +1928,64 @@ private fun NoteDetailTopToolbar(
     onRequestDelete: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
+    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(hw.surface)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .background(paperBg)
+            .statusBarsPadding()
+            .height(54.dp)
+            .padding(horizontal = 8.dp),
     ) {
-        // 左侧：返回按钮 + 字数与图床媒体实时微统计
+        // 左侧返回与导入状态轻提示
         Row(
+            modifier = Modifier.align(Alignment.CenterStart),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             HandworkGhostIconButton(
                 icon = Icons.AutoMirrored.Outlined.ArrowBack,
                 contentDescription = "保存并返回列表",
+                size = 38.dp,
                 onClick = onBack,
             )
-
-            val statsText = remember(charCount, mediaCount, isImportingMedia) {
-                when {
-                    isImportingMedia -> "正在写入图床…"
-                    mediaCount > 0 -> "$charCount 字 · $mediaCount 媒体"
-                    else -> "$charCount 字"
-                }
+            if (isImportingMedia) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 1.8.dp,
+                    color = hw.accent,
+                )
             }
-            Text(
-                text = statsText,
-                color = if (isImportingMedia) hw.inkAccent else hw.textSecondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        }
+
+        // 中央紧凑「阅读 / 编辑」双态小切换
+        Box(modifier = Modifier.align(Alignment.Center)) {
+            NoteReadEditModeCapsule(
+                isEditMode = isEditMode,
+                onSelectEditMode = onToggleMode,
             )
         }
 
-        // 右侧：置顶图钉 + 阅读/编辑双态胶囊切换器 + 更多菜单
+        // 右侧置顶图钉 + 更多菜单
         Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             HandworkGhostIconButton(
                 icon = Icons.Outlined.PushPin,
                 contentDescription = if (isPinned) "取消置顶" else "置顶笔记",
                 active = isPinned,
+                size = 36.dp,
                 onClick = onTogglePin,
-            )
-
-            NoteReadEditModeCapsule(
-                isEditMode = isEditMode,
-                onSelectEditMode = onToggleMode,
             )
 
             Box {
                 HandworkGhostIconButton(
                     icon = Icons.Outlined.MoreHoriz,
                     contentDescription = "更多笔记操作",
+                    size = 36.dp,
                     onClick = onOpenMoreMenu,
                 )
 
@@ -1675,17 +2166,18 @@ private fun ImmersivePaperEditorCanvas(
     bodyFocusRequester: FocusRequester,
 ) {
     val hw = LocalHandworkColors.current
+    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
     val scrollState = rememberScrollState()
     val paperTapInteraction = remember { MutableInteractionSource() }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(hw.surface)
+            .background(paperBg)
             .verticalScroll(scrollState)
-            .padding(horizontal = 20.dp, vertical = 18.dp),
+            .padding(horizontal = 22.dp, vertical = 18.dp),
     ) {
-        // 1. 顶部无边框大字号粗体标题输入区
+        // 1. 顶部无边框大字号粗体标题输入区（26sp Bold 澎湃纸感排版）
         BasicTextField(
             value = title,
             onValueChange = { next ->
@@ -1704,9 +2196,9 @@ private fun ImmersivePaperEditorCanvas(
             ),
             textStyle = TextStyle(
                 color = hw.textPrimary,
-                fontSize = 22.sp,
+                fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
-                lineHeight = 30.sp,
+                lineHeight = 34.sp,
             ),
             decorationBox = { innerTextField ->
                 Box(
@@ -1717,9 +2209,9 @@ private fun ImmersivePaperEditorCanvas(
                         Text(
                             text = "输入笔记标题…",
                             color = hw.textTertiary,
-                            fontSize = 22.sp,
+                            fontSize = 26.sp,
                             fontWeight = FontWeight.Bold,
-                            lineHeight = 30.sp,
+                            lineHeight = 34.sp,
                         )
                     }
                     innerTextField()
@@ -1919,17 +2411,17 @@ private fun ImmersivePaperEditorCanvas(
                 ),
                 textStyle = TextStyle(
                     color = hw.textPrimary,
-                    fontSize = 15.sp,
-                    lineHeight = 24.sp,
+                    fontSize = 15.5.sp,
+                    lineHeight = 26.sp,
                 ),
                 decorationBox = { innerTextField ->
                     Box(modifier = Modifier.fillMaxWidth()) {
                         if (bodyField.text.isEmpty()) {
                             Text(
-                                text = "在温润的纸面上开始书写 Markdown…\n支持 #标签、- [ ] 待办清单、代码块与底部本地图床照片视频。",
+                                text = "在温润的象牙纸面上开始书写 Markdown…\n支持 #标签、- [ ] 待办清单、代码块与底部本地图床照片视频。",
                                 color = hw.textTertiary,
-                                fontSize = 15.sp,
-                                lineHeight = 24.sp,
+                                fontSize = 15.5.sp,
+                                lineHeight = 26.sp,
                             )
                         }
                         innerTextField()
@@ -2079,13 +2571,14 @@ private enum class MarkdownFormatShortcut {
 }
 
 /**
- * 底部悬浮圆角毛玻璃感创作工具栏：
- * - 第一排：横向滚动 Markdown 格式快捷键（H1、H2、粗体、清单、引用、代码、分割线）；
- * - 第二排：四路本地图床导入柔和色彩底座胶囊组（拍照、相册图、录视频、相册视频）。
+ * 紧贴键盘上方的悬浮无边框圆角胶囊创作工具栏（最大化写作视窗，支持按需折叠展开图床胶片条）。
  */
 @Composable
 private fun FrostedMarkdownCreationToolbar(
     isImportingMedia: Boolean,
+    mediaCount: Int,
+    filmstripExpanded: Boolean,
+    onToggleFilmstrip: () -> Unit,
     onApplyFormat: (MarkdownFormatShortcut) -> Unit,
     onCapturePhoto: () -> Unit,
     onPickAlbumPhoto: () -> Unit,
@@ -2093,113 +2586,118 @@ private fun FrostedMarkdownCreationToolbar(
     onPickAlbumVideo: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
-    val panelShape = RoundedCornerShape(18.dp)
+    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(hw.surface)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .background(paperBg)
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(48.dp)
                 .shadow(
-                    elevation = if (hw.isDark) 2.dp else 6.dp,
-                    shape = panelShape,
-                    ambientColor = Color.Black.copy(alpha = 0.08f),
-                    spotColor = Color.Black.copy(alpha = 0.12f),
+                    elevation = if (hw.isDark) 0.dp else 4.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.06f),
+                    spotColor = Color.Black.copy(alpha = 0.07f),
                 )
-                .clip(panelShape)
-                .background(hw.surfaceElevated.copy(alpha = 0.96f))
-                .border(0.8.dp, hw.strokeStrong.copy(alpha = 0.55f), panelShape)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+                .clip(CircleShape)
+                .background(hw.surface)
+                .let { mod ->
+                    if (hw.isDark) mod.border(0.8.dp, Color.White.copy(alpha = 0.06f), CircleShape) else mod
+                }
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 第一排：Markdown 格式快捷键横向滚动条
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FormatShortcutChip(
-                    label = "H1",
-                    emphasizeLabel = true,
-                    onClick = { onApplyFormat(MarkdownFormatShortcut.HEADING_1) },
-                )
-                FormatShortcutChip(
-                    label = "H2",
-                    emphasizeLabel = true,
-                    onClick = { onApplyFormat(MarkdownFormatShortcut.HEADING_2) },
-                )
-                FormatShortcutChip(
-                    label = "粗体",
-                    icon = Icons.Outlined.FormatBold,
-                    onClick = { onApplyFormat(MarkdownFormatShortcut.BOLD) },
-                )
-                FormatShortcutChip(
-                    label = "清单",
-                    icon = Icons.Outlined.CheckBox,
-                    onClick = { onApplyFormat(MarkdownFormatShortcut.TASK_LIST) },
-                )
-                FormatShortcutChip(
-                    label = "引用",
-                    prefixSymbol = "❝",
-                    onClick = { onApplyFormat(MarkdownFormatShortcut.QUOTE) },
-                )
-                FormatShortcutChip(
-                    label = "代码",
-                    icon = Icons.Outlined.Code,
-                    onClick = { onApplyFormat(MarkdownFormatShortcut.CODE) },
-                )
-                FormatShortcutChip(
-                    label = "分割线",
-                    prefixSymbol = "—",
-                    onClick = { onApplyFormat(MarkdownFormatShortcut.DIVIDER) },
-                )
-            }
-
-            HorizontalDivider(thickness = 0.5.dp, color = hw.stroke.copy(alpha = 0.75f))
-
-            // 第二排：多媒体图床导入柔和色彩底座胶囊组
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            if (mediaCount > 0) {
                 MediaImportTonePill(
-                    label = "拍照",
-                    icon = Icons.Outlined.PhotoCamera,
-                    tone = HandworkTone.ACCENT,
-                    enabled = !isImportingMedia,
-                    onClick = onCapturePhoto,
-                )
-                MediaImportTonePill(
-                    label = "相册图",
+                    label = if (filmstripExpanded) "收起图床" else "图床 $mediaCount",
                     icon = Icons.Outlined.Image,
-                    tone = HandworkTone.IMAGE,
-                    enabled = !isImportingMedia,
-                    onClick = onPickAlbumPhoto,
-                )
-                MediaImportTonePill(
-                    label = "录视频",
-                    icon = Icons.Outlined.Videocam,
-                    tone = HandworkTone.PURPLE,
-                    enabled = !isImportingMedia,
-                    onClick = onCaptureVideo,
-                )
-                MediaImportTonePill(
-                    label = "相册视频",
-                    icon = Icons.Outlined.Movie,
-                    tone = HandworkTone.INFO,
-                    enabled = !isImportingMedia,
-                    onClick = onPickAlbumVideo,
+                    tone = if (filmstripExpanded) HandworkTone.ACCENT else HandworkTone.IMAGE,
+                    enabled = true,
+                    onClick = onToggleFilmstrip,
                 )
             }
+
+            // 多媒体图床四路采集按钮（精简紧凑）
+            MediaImportTonePill(
+                label = "相册图",
+                icon = Icons.Outlined.Image,
+                tone = HandworkTone.ACCENT,
+                enabled = !isImportingMedia,
+                onClick = onPickAlbumPhoto,
+            )
+            MediaImportTonePill(
+                label = "拍照",
+                icon = Icons.Outlined.PhotoCamera,
+                tone = HandworkTone.NEUTRAL,
+                enabled = !isImportingMedia,
+                onClick = onCapturePhoto,
+            )
+            MediaImportTonePill(
+                label = "视频",
+                icon = Icons.Outlined.Movie,
+                tone = HandworkTone.NEUTRAL,
+                enabled = !isImportingMedia,
+                onClick = onPickAlbumVideo,
+            )
+            MediaImportTonePill(
+                label = "录像",
+                icon = Icons.Outlined.Videocam,
+                tone = HandworkTone.NEUTRAL,
+                enabled = !isImportingMedia,
+                onClick = onCaptureVideo,
+            )
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(hw.stroke),
+            )
+
+            // Markdown 快捷格式按钮
+            FormatShortcutChip(
+                label = "H1",
+                emphasizeLabel = true,
+                onClick = { onApplyFormat(MarkdownFormatShortcut.HEADING_1) },
+            )
+            FormatShortcutChip(
+                label = "H2",
+                emphasizeLabel = true,
+                onClick = { onApplyFormat(MarkdownFormatShortcut.HEADING_2) },
+            )
+            FormatShortcutChip(
+                label = "粗体",
+                icon = Icons.Outlined.FormatBold,
+                onClick = { onApplyFormat(MarkdownFormatShortcut.BOLD) },
+            )
+            FormatShortcutChip(
+                label = "清单",
+                icon = Icons.Outlined.CheckBox,
+                onClick = { onApplyFormat(MarkdownFormatShortcut.TASK_LIST) },
+            )
+            FormatShortcutChip(
+                label = "引用",
+                prefixSymbol = "❝",
+                onClick = { onApplyFormat(MarkdownFormatShortcut.QUOTE) },
+            )
+            FormatShortcutChip(
+                label = "代码",
+                icon = Icons.Outlined.Code,
+                onClick = { onApplyFormat(MarkdownFormatShortcut.CODE) },
+            )
+            FormatShortcutChip(
+                label = "分割线",
+                prefixSymbol = "—",
+                onClick = { onApplyFormat(MarkdownFormatShortcut.DIVIDER) },
+            )
         }
     }
 }
@@ -2213,13 +2711,12 @@ private fun FormatShortcutChip(
     emphasizeLabel: Boolean = false,
 ) {
     val hw = LocalHandworkColors.current
-    val shape = RoundedCornerShape(9.dp)
+    val shape = CircleShape
 
     Row(
         modifier = Modifier
             .clip(shape)
-            .background(hw.surface)
-            .border(0.7.dp, hw.stroke, shape)
+            .background(hw.subtleSurface.copy(alpha = 0.72f))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2267,7 +2764,6 @@ private fun MediaImportTonePill(
         modifier = Modifier
             .clip(shape)
             .background(fill)
-            .border(0.8.dp, ink.copy(alpha = 0.22f), shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 11.5.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2315,6 +2811,7 @@ private fun ImmersivePaperReaderCanvas(
     onSwitchToEdit: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
+    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
     val coroutineScope = rememberCoroutineScope()
     val blocks = remember(body) { MarkdownMediaParser.parseBlocks(body) }
     val formattedUpdateTime = remember(updatedMillis) { formatDetailedNoteTime(updatedMillis) }
@@ -2322,9 +2819,9 @@ private fun ImmersivePaperReaderCanvas(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(hw.surface),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(paperBg),
+        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {
         // 顶部标题、更新时间、标签胶囊与极细分割线
         item(key = "reader_header_$noteId") {
@@ -2332,9 +2829,9 @@ private fun ImmersivePaperReaderCanvas(
                 Text(
                     text = title.ifBlank { "未命名笔记" },
                     color = hw.textPrimary,
-                    fontSize = 23.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Bold,
-                    lineHeight = 31.sp,
+                    lineHeight = 34.sp,
                 )
 
                 Row(

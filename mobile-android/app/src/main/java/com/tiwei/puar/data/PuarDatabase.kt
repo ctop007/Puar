@@ -221,11 +221,17 @@ interface ClipEntryDao {
     @Query("SELECT * FROM clip_entries ORDER BY createdAt DESC")
     suspend fun getAllClipsSnapshot(): List<ClipEntryEntity>
 
+    @Query("SELECT * FROM clip_entries WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): ClipEntryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<ClipEntryEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: ClipEntryEntity)
+
+    @Query("DELETE FROM clip_entries WHERE id = :id")
+    suspend fun deleteById(id: String)
 
     @Query("DELETE FROM clip_entries WHERE origin = :origin")
     suspend fun deleteByOrigin(origin: String)

@@ -3,10 +3,10 @@ import PuarShared
 import SwiftUI
 import UIKit
 
-// ─── 原生自定义快捷输入键盘主控制器
+// ─── 一、原生自定义快捷输入键盘主控制器
 
 /// iOS 原生自定义快捷键盘扩展入口控制器（`PuarKeyboardExtension`）。
-/// 用户在任意应用输入框轻点地球键切换至此键盘，即可浏览并一键上屏电脑剪贴板、手机历史与常用片段。
+/// 在任意应用输入框切换至此键盘即可浏览并一键上屏电脑剪贴板、手机历史与常用片段。
 final class KeyboardViewController: UIInputViewController {
     private var hostingController: UIHostingController<PuarQuickKeyboardPanel>?
 
@@ -17,7 +17,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        // 每次唤起键盘时通知面板从 App Group 同步最新剪贴板快照与动态品牌主题色
+        // 每次唤起键盘时从 App Group 同步最新剪贴板快照与动态主题色
         NotificationCenter.default.post(name: .puarKeyboardShouldReload, object: nil)
     }
 
@@ -65,9 +65,9 @@ extension Notification.Name {
     static let puarKeyboardShouldReload = Notification.Name("com.tiwei.puar.keyboard.reload")
 }
 
-// ─── 键盘动态主题色与系统键盘分层色板
+// ─── 二、精修键盘动态主题与高对比分层色板
 
-/// 与主应用共享 `PuarAccentRGBPalette` 6 套品牌主题色与 `ClipPalette` 语义色调的键盘色板。
+/// 与主应用深浅色画布与 6 套品牌主题色完全一致的键盘分层色板。
 private struct KeyboardThemeColors {
     let scheme: ColorScheme
     let palette: PuarAccentRGBPalette
@@ -88,61 +88,59 @@ private struct KeyboardThemeColors {
         )
     }
 
-    // 系统键盘分层底色（浅色 #D4D8DD / #E5E8EC，深色 #1B1E1D / #2A2F2D）
-    var trayBackground: Color { pick(light: 0xD4D8DD, dark: 0x1B1E1D) }
-    var barTrackFill: Color { pick(light: 0xE5E8EC, dark: 0x2A2F2D) }
-    var barTrackStroke: Color { pick(light: 0xC4C9D0, dark: 0x383F3C) }
+    // 键盘托盘底色与顶部控制轨（同步主应用澎湃暖纸 #F4F4F2 与深炭黑 #0E0F0F）
+    var trayBackground: Color { pick(light: 0xF4F4F2, dark: 0x0E0F0F) }
+    var barTrackFill: Color { pick(light: 0xE9E9E6, dark: 0x1E1F1E) }
+    var barTrackStroke: Color { pick(light: 0xDDDCD8, dark: 0x2A2C2B) }
 
-    // 立体键帽与高密度语义卡片表面色
-    var regularKeycapFill: Color { pick(light: 0xFFFFFF, dark: 0x2D3330) }
-    var regularKeycapPressed: Color { pick(light: 0xECEFF3, dark: 0x39403D) }
-    var functionKeycapFill: Color { pick(light: 0xBCC2CC, dark: 0x3A413E) }
-    var functionKeycapPressed: Color { pick(light: 0xAAB1BC, dark: 0x48504C) }
+    // 立体键帽与无框大圆角卡片表面色
+    var regularKeycapFill: Color { pick(light: 0xFFFFFF, dark: 0x262827) }
+    var regularKeycapPressed: Color { pick(light: 0xEFEFEC, dark: 0x313432) }
+    var functionKeycapFill: Color { pick(light: 0xE2E2DE, dark: 0x2E3130) }
+    var functionKeycapPressed: Color { pick(light: 0xD4D4CF, dark: 0x3B3E3D) }
     var keycapBottomShadow: Color {
-        scheme == .dark ? Color.black.opacity(0.50) : Color(red: 0.36, green: 0.39, blue: 0.44).opacity(0.42)
+        scheme == .dark ? Color.black.opacity(0.55) : Color.black.opacity(0.11)
     }
-    var cardSurface: Color { pick(light: 0xFFFFFF, dark: 0x262B29) }
-    var cardStroke: Color { pick(light: 0xCFD5DC, dark: 0x38403D) }
+    var cardSurface: Color { pick(light: 0xFFFFFF, dark: 0x1B1C1B) }
+    var cardStroke: Color { pick(light: 0xE6E6E2, dark: 0x2B2D2C) }
 
     // 文本层级
     var textPrimary: Color { pick(light: 0x181C1A, dark: 0xEEF2F0) }
     var textSecondary: Color { pick(light: 0x5A635E, dark: 0x9CA8A2) }
     var textTertiary: Color { pick(light: 0x828C86, dark: 0x6E7A74) }
 
-    // 动态品牌主题色（松绿 / 海蓝 / 靛紫 / 玫红 / 陶橙 / 石墨）
+    // 动态品牌主题色（实时共享主应用 6 套主题）
     var accentFill: Color { pick(light: palette.fill.light, dark: palette.fill.dark) }
     var accentHover: Color { pick(light: palette.hover.light, dark: palette.hover.dark) }
     var accentInk: Color { pick(light: palette.ink.light, dark: palette.ink.dark) }
     var accentSoft: Color { pick(light: palette.soft.light, dark: palette.soft.dark) }
     var onAccent: Color { pick(light: palette.onFill.light, dark: palette.onFill.dark) }
 
-    // 剪贴板智能语义色（链接靛蓝、图片暖琥珀、片段森绿、颜色靛紫、透明棋盘格）
+    // 语义色（链接靛蓝、图片暖琥珀、片段森绿、颜色靛紫、棋盘格）
     var linkInk: Color { pick(light: 0x485BA7, dark: 0xACBCFF) }
-    var linkTint: Color { pick(light: 0xECEFFE, dark: 0x262D42) }
+    var linkTint: Color { pick(light: 0xECEFFE, dark: 0x242B40) }
     var mediaInk: Color { pick(light: 0x85571B, dark: 0xEDBF80) }
-    var mediaTint: Color { pick(light: 0xFAF0DE, dark: 0x3A2E20) }
+    var mediaTint: Color { pick(light: 0xFAF0DE, dark: 0x352A1D) }
     var snippetInk: Color { pick(light: 0x386A42, dark: 0xA4DCA6) }
-    var snippetTint: Color { pick(light: 0xEDF5E9, dark: 0x29392A) }
+    var snippetTint: Color { pick(light: 0xEDF5E9, dark: 0x243426) }
     var colorInk: Color { pick(light: 0x6A47A6, dark: 0xC7ADFF) }
-    var colorTint: Color { pick(light: 0xF2ECFB, dark: 0x2C243B) }
+    var colorTint: Color { pick(light: 0xF2ECFB, dark: 0x2B233A) }
     var checkerBase: Color { pick(light: 0xF8F8F8, dark: 0x393939) }
     var checkerAlt: Color { pick(light: 0xDADADA, dark: 0x515151) }
 }
 
-// ─── 立体阴影圆角键帽组件
+// ─── 三、立体键帽组件
 
-/// 立体键帽视觉角色枚举。
 private enum KeyboardKeycapRole {
     case regular
     case function
     case accent
 }
 
-/// 仿原生 iOS 键盘质感的立体圆角键帽按钮（含顶部微高光内描边与底部 1pt 真实按压阴影）。
 private struct KeyboardKeycapButton<LabelContent: View>: View {
     let role: KeyboardKeycapRole
     let colors: KeyboardThemeColors
-    var height: CGFloat = 37
+    var height: CGFloat = 36
     var horizontalPadding: CGFloat = 11
     var isDisabled: Bool = false
     let action: () -> Void
@@ -151,7 +149,7 @@ private struct KeyboardKeycapButton<LabelContent: View>: View {
     init(
         role: KeyboardKeycapRole = .regular,
         colors: KeyboardThemeColors,
-        height: CGFloat = 37,
+        height: CGFloat = 36,
         horizontalPadding: CGFloat = 11,
         isDisabled: Bool = false,
         action: @escaping () -> Void,
@@ -223,24 +221,20 @@ private struct KeyboardKeycapSurfaceStyle: ButtonStyle {
             .frame(height: height)
             .background {
                 ZStack {
-                    // 底部 1pt 真实立体底座阴影，按下时平滑收起
                     shape
                         .fill(colors.keycapBottomShadow)
-                        .offset(y: pressed ? 0.25 : 1.15)
-
-                    // 键帽主体表面
+                        .offset(y: pressed ? 0.2 : 1.0)
                     shape
                         .fill(surfaceFill)
-                        .offset(y: pressed ? 0.75 : 0)
+                        .offset(y: pressed ? 0.65 : 0)
                 }
             }
             .overlay {
-                // 顶部柔和微高光描边
                 shape
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(colors.scheme == .dark ? 0.16 : 0.72),
+                                Color.white.opacity(colors.scheme == .dark ? 0.14 : 0.75),
                                 Color.clear
                             ],
                             startPoint: .top,
@@ -248,20 +242,18 @@ private struct KeyboardKeycapSurfaceStyle: ButtonStyle {
                         ),
                         lineWidth: hairline
                     )
-                    .offset(y: pressed ? 0.75 : 0)
+                    .offset(y: pressed ? 0.65 : 0)
                     .allowsHitTesting(false)
             }
             .scaleEffect(pressed ? 0.975 : 1.0)
-            .opacity(isDisabled ? 0.48 : 1.0)
-            .animation(.easeOut(duration: 0.11), value: pressed)
+            .opacity(isDisabled ? 0.45 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: pressed)
     }
 }
 
-// ─── 快捷输入键盘主面板视图
+// ─── 四、快捷输入键盘主面板视图（300pt 高效可视化空间）
 
-/// Puar 跨端速贴原生键盘面板（顶部分段与筛选栏 + 中部高密度语义卡片流 + 底部人机工学立体键行）。
 struct PuarQuickKeyboardPanel: View {
-    /// 顶部分区枚举。
     private enum PanelSection: Int, CaseIterable, Hashable {
         case mac = 0
         case phone = 1
@@ -271,12 +263,11 @@ struct PuarQuickKeyboardPanel: View {
             switch self {
             case .mac: "电脑"
             case .phone: "手机"
-            case .snippets: "常用片段"
+            case .snippets: "片段"
             }
         }
     }
 
-    /// 剪贴板语义快速筛选枚举。
     private enum SemanticFilter: String, CaseIterable, Identifiable {
         case all = "全部"
         case link = "链接"
@@ -328,20 +319,16 @@ struct PuarQuickKeyboardPanel: View {
         let colors = theme
 
         ZStack(alignment: .top) {
-            VStack(spacing: 5) {
-                // 一、顶部紧凑胶囊分段栏 + 右侧快速筛选芯片 + 局域网直连刷新旋转按钮
-                topCapsuleToolbar(colors: colors)
+            VStack(spacing: 6) {
+                topCompactToolbar(colors: colors)
 
-                // 二、中部高密度智能语义卡片流
                 middleSemanticCardStream(colors: colors)
 
-                // 三、底部人机工学立体功能键行
                 bottomErgonomicKeyRow(colors: colors)
             }
             .padding(.top, 6)
             .padding(.bottom, 6)
 
-            // 顶部轻量悬浮胶囊提示（例如「图片已复制，长按输入框粘贴」）
             if let tip = bannerTip {
                 HStack(spacing: 5) {
                     Image(systemName: "checkmark.circle.fill")
@@ -352,15 +339,15 @@ struct PuarQuickKeyboardPanel: View {
                 }
                 .foregroundStyle(colors.onAccent)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 5.5)
+                .padding(.vertical, 5)
                 .background(colors.accentFill, in: Capsule())
                 .shadow(color: .black.opacity(0.16), radius: 5, y: 2)
-                .padding(.top, 7)
+                .padding(.top, 6)
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .background(colors.trayBackground)
-        .animation(.easeOut(duration: 0.18), value: bannerTip)
+        .animation(.easeOut(duration: 0.16), value: bannerTip)
         .onAppear {
             reloadFromAppGroup()
         }
@@ -369,13 +356,12 @@ struct PuarQuickKeyboardPanel: View {
         }
     }
 
-    // ─── 一、顶部紧凑胶囊分段栏与筛选芯片
+    // ─── 顶栏：极简克制分段胶囊 + 类型/分组微芯片 + 直连刷新
 
-    private func topCapsuleToolbar(colors: KeyboardThemeColors) -> some View {
+    private func topCompactToolbar(colors: KeyboardThemeColors) -> some View {
         let hairline = 1.0 / max(1.0, displayScale)
 
         return HStack(spacing: 6) {
-            // 左侧：电脑 / 手机 / 常用片段紧凑滑动分段胶囊（自动同步动态主题色）
             HStack(spacing: 2) {
                 ForEach(visibleSections, id: \.rawValue) { tab in
                     let isSelected = (section == tab)
@@ -384,36 +370,33 @@ struct PuarQuickKeyboardPanel: View {
                     Button {
                         guard section != tab else { return }
                         UISelectionFeedbackGenerator().selectionChanged()
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                             section = tab
                         }
                     } label: {
-                        HStack(spacing: 3.5) {
+                        HStack(spacing: 3) {
                             Text(verbatim: tab.shortTitle)
-                                .font(.system(size: 11.5, weight: isSelected ? .bold : .medium))
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                                 .lineLimit(1)
 
-                            Text(String(itemCount))
-                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(isSelected ? colors.accentInk : colors.textTertiary)
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    isSelected ? colors.cardSurface.opacity(0.88) : colors.trayBackground.opacity(0.75),
-                                    in: Capsule()
-                                )
+                            if itemCount > 0 {
+                                Text(String(itemCount))
+                                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(isSelected ? colors.accentInk : colors.textTertiary)
+                            }
                         }
-                        .foregroundStyle(isSelected ? colors.accentInk : colors.textSecondary)
-                        .padding(.horizontal, 7.5)
+                        .foregroundStyle(isSelected ? colors.textPrimary : colors.textSecondary)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .background {
                             if isSelected {
                                 Capsule()
-                                    .fill(colors.accentSoft)
-                                    .overlay {
-                                        Capsule()
-                                            .strokeBorder(colors.accentFill.opacity(0.42), lineWidth: hairline)
-                                    }
+                                    .fill(colors.cardSurface)
+                                    .shadow(
+                                        color: colors.scheme == .dark ? .clear : .black.opacity(0.06),
+                                        radius: 3,
+                                        y: 1
+                                    )
                                     .matchedGeometryEffect(id: "kb_section_pill", in: tabNamespace)
                             }
                         }
@@ -423,21 +406,12 @@ struct PuarQuickKeyboardPanel: View {
             }
             .padding(2.5)
             .background(colors.barTrackFill, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(colors.barTrackStroke, lineWidth: hairline)
-            }
             .fixedSize(horizontal: true, vertical: false)
 
-            // 右侧：语义快速筛选芯片（全部/链接/颜色/图片）或常用片段分组筛选芯片
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4.5) {
                     if section == .snippets {
-                        filterChipButton(
-                            title: "全部",
-                            isActive: selectedGroupId == nil,
-                            colors: colors
-                        ) {
+                        filterChipButton(title: "全部", isActive: selectedGroupId == nil, colors: colors) {
                             selectedGroupId = nil
                         }
                         ForEach(snapshot.snippetGroups) { group in
@@ -464,7 +438,6 @@ struct PuarQuickKeyboardPanel: View {
                 .padding(.vertical, 1)
             }
 
-            // 最右侧：局域网直连刷新旋转按钮
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task { await refreshDirectlyFromPairedMac() }
@@ -476,9 +449,8 @@ struct PuarQuickKeyboardPanel: View {
                             Circle()
                                 .strokeBorder(colors.barTrackStroke, lineWidth: hairline)
                         }
-
                     Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(colors.accentInk)
                         .rotationEffect(.degrees(isRefreshingRemote ? 360 : 0))
                         .animation(
@@ -513,21 +485,12 @@ struct PuarQuickKeyboardPanel: View {
                 .font(.system(size: 11, weight: isActive ? .semibold : .medium))
                 .foregroundStyle(isActive ? colors.accentInk : colors.textSecondary)
                 .lineLimit(1)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 8.5)
                 .padding(.vertical, 4.5)
-                .background(
-                    isActive ? colors.accentSoft : colors.barTrackFill,
-                    in: Capsule()
-                )
-                .overlay {
-                    Capsule()
-                        .strokeBorder(
-                            isActive ? colors.accentFill.opacity(0.40) : colors.barTrackStroke,
-                            lineWidth: hairline
-                        )
-                }
+                .background(isActive ? colors.accentSoft : colors.cardSurface, in: Capsule())
         }
         .buttonStyle(.plain)
+        .overlay { let _ = hairline }
     }
 
     private func countForSection(_ tab: PanelSection) -> Int {
@@ -538,30 +501,30 @@ struct PuarQuickKeyboardPanel: View {
         }
     }
 
-    // ─── 二、中部高密度智能语义卡片流
+    // ─── 中部：高呼吸感清晰语义卡片流
 
     private func middleSemanticCardStream(colors: KeyboardThemeColors) -> some View {
         ScrollView {
-            LazyVStack(spacing: 5.5) {
+            LazyVStack(spacing: 6) {
                 switch section {
                 case .mac:
                     clipCardList(
                         items: filteredMacEntries,
                         emptyTitle: semanticFilter == .all
-                            ? "暂无电脑同步剪贴板"
-                            : "当前筛选下暂无「\(semanticFilter.rawValue)」条目",
+                            ? "暂无电脑剪贴板"
+                            : "暂无「\(semanticFilter.rawValue)」条目",
                         emptySubtitle: semanticFilter == .all
-                            ? "轻点右上角旋转按钮直连 Mac 拉取，或打开 Puar 配对电脑"
-                            : "轻点顶部「全部」芯片查看完整剪贴板",
+                            ? "点右上角刷新按钮直连 Mac 拉取，或在 Puar 中绑定电脑"
+                            : "轻点「全部」查看所有剪贴板记录",
                         colors: colors
                     )
                 case .phone:
                     clipCardList(
                         items: filteredPhoneEntries,
                         emptyTitle: semanticFilter == .all
-                            ? "暂无本机剪贴板历史"
-                            : "当前筛选下暂无「\(semanticFilter.rawValue)」条目",
-                        emptySubtitle: "在 Puar 主应用轻点「投送本机剪贴板」即可加入速贴队列",
+                            ? "暂无手机历史"
+                            : "暂无「\(semanticFilter.rawValue)」条目",
+                        emptySubtitle: "在 Puar 剪贴板页右上角投送系统剪贴板即可加入队列",
                         colors: colors
                     )
                 case .snippets:
@@ -569,7 +532,7 @@ struct PuarQuickKeyboardPanel: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 2)
+            .padding(.vertical, 1)
         }
     }
 
@@ -589,7 +552,6 @@ struct PuarQuickKeyboardPanel: View {
         }
     }
 
-    /// 根据 `ClipContentClassifier.classify(item)` 渲染颜色、链接、图片或文本语义速贴卡片。
     private func semanticClipRowCard(item: SyncClipEntry, colors: KeyboardThemeColors) -> some View {
         let kind = ClipContentClassifier.classify(item)
 
@@ -599,26 +561,20 @@ struct PuarQuickKeyboardPanel: View {
             keyboardCardContainer(colors: colors) {
                 switch kind {
                 case .color(let swatch):
-                    HStack(spacing: 9) {
+                    HStack(spacing: 10) {
                         KeyboardSwatchPreview(swatch: swatch, colors: colors, size: 32, cornerRadius: 8)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
-                                semanticMicroBadge(
-                                    title: "颜色",
-                                    icon: "eyedropper",
-                                    ink: colors.colorInk,
-                                    tint: colors.colorTint
-                                )
+                            HStack(spacing: 6) {
                                 Text(verbatim: swatch.hexString)
-                                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
                                     .foregroundStyle(colors.textPrimary)
                                 Text(verbatim: swatch.rgbString)
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundStyle(colors.textSecondary)
                                     .lineLimit(1)
                             }
-                            Text(verbatim: "\(item.deviceName) · 轻点上屏色值")
+                            Text(verbatim: item.deviceName)
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(colors.textTertiary)
                                 .lineLimit(1)
@@ -632,53 +588,49 @@ struct PuarQuickKeyboardPanel: View {
                     }
 
                 case .link(let url, let domain):
-                    VStack(alignment: .leading, spacing: 3.5) {
-                        HStack(spacing: 5) {
-                            semanticMicroBadge(
-                                title: "链接",
-                                icon: "link",
-                                ink: colors.linkInk,
-                                tint: colors.linkTint
-                            )
-                            Text(verbatim: domain)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(colors.linkInk)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(colors.linkTint.opacity(0.85), in: Capsule())
-                                .lineLimit(1)
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                semanticMicroBadge(
+                                    title: domain,
+                                    icon: "link",
+                                    ink: colors.linkInk,
+                                    tint: colors.linkTint
+                                )
+                                Text(verbatim: item.deviceName)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(colors.textTertiary)
+                                    .lineLimit(1)
+                            }
 
-                            Spacer(minLength: 4)
-
-                            Text(verbatim: item.deviceName)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(colors.textTertiary)
-                                .lineLimit(1)
+                            Text(verbatim: item.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? url.absoluteString)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(colors.textPrimary)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        Text(verbatim: item.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? url.absoluteString)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(colors.textPrimary)
-                            .lineLimit(2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "arrow.turn.down.left")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(colors.linkInk)
                     }
 
                 case .image, .video:
                     let isVideo = (kind == .video)
-                    HStack(spacing: 9) {
+                    HStack(spacing: 10) {
                         if let thumb = loadEntryThumbnail(for: item) {
                             Image(uiImage: thumb)
                                 .resizable()
                                 .scaledToFill()
                                 .frame(width: 38, height: 38)
-                                .clipShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .overlay {
-                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .strokeBorder(colors.cardStroke, lineWidth: 0.5)
                                 }
                         } else {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .fill(colors.mediaTint)
                                 Image(systemName: isVideo ? "video.fill" : "photo")
                                     .font(.system(size: 15, weight: .semibold))
@@ -697,7 +649,7 @@ struct PuarQuickKeyboardPanel: View {
                                 )
                                 if let size = item.mediaSize, size > 0 {
                                     Text(verbatim: PuarFormatters.formatBytes(size))
-                                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                        .font(.system(size: 10.5).monospacedDigit())
                                         .foregroundStyle(colors.textSecondary)
                                 }
                                 Text(verbatim: "· \(item.deviceName)")
@@ -706,7 +658,7 @@ struct PuarQuickKeyboardPanel: View {
                                     .lineLimit(1)
                             }
 
-                            Text(verbatim: isVideo ? (item.mediaFileName ?? "视频剪贴板条目") : "轻点复制图片，在输入框长按即可粘贴")
+                            Text(verbatim: isVideo ? (item.mediaFileName ?? "视频条目") : "轻点复制图片，长按输入框粘贴")
                                 .font(.system(size: 12))
                                 .foregroundStyle(colors.textPrimary)
                                 .lineLimit(1)
@@ -720,31 +672,17 @@ struct PuarQuickKeyboardPanel: View {
                     }
 
                 case .text, .snippet:
-                    VStack(alignment: .leading, spacing: 3.5) {
-                        HStack(spacing: 5) {
-                            semanticMicroBadge(
-                                title: "文本",
-                                icon: "text.alignleft",
-                                ink: colors.accentInk,
-                                tint: colors.accentSoft
-                            )
-                            Text(verbatim: item.deviceName)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(colors.textTertiary)
-                                .lineLimit(1)
-
-                            Spacer(minLength: 4)
-
-                            Image(systemName: "arrow.turn.down.left")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(colors.accentInk)
-                        }
-
+                    HStack(alignment: .center, spacing: 8) {
                         Text(verbatim: (item.text?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "（空文本）")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 13))
                             .foregroundStyle(colors.textPrimary)
                             .lineLimit(2)
+                            .lineSpacing(1.5)
                             .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Image(systemName: "arrow.turn.down.left")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(colors.textTertiary)
                     }
                 }
             }
@@ -757,8 +695,8 @@ struct PuarQuickKeyboardPanel: View {
         let list = filteredSnippetEntries
         if list.isEmpty {
             keyboardEmptyPlaceholder(
-                title: "暂无同步的常用片段",
-                subtitle: "在 Mac 端 Puar 开启常用片段互通后，可在此一键上屏常用语与模板",
+                title: "暂无常用片段",
+                subtitle: "在 Mac 端 Puar 开启常用片段互通后，可在此一键上屏",
                 colors: colors
             )
         } else {
@@ -767,17 +705,19 @@ struct PuarQuickKeyboardPanel: View {
                     onInsertText(snip.text)
                 } label: {
                     keyboardCardContainer(colors: colors) {
-                        VStack(alignment: .leading, spacing: 3.5) {
+                        VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 5.5) {
-                                semanticMicroBadge(
-                                    title: snip.groupName.isEmpty ? "片段" : snip.groupName,
-                                    icon: "bookmark.fill",
-                                    ink: colors.snippetInk,
-                                    tint: colors.snippetTint
-                                )
+                                if !snip.groupName.isEmpty {
+                                    semanticMicroBadge(
+                                        title: snip.groupName,
+                                        icon: "bookmark.fill",
+                                        ink: colors.snippetInk,
+                                        tint: colors.snippetTint
+                                    )
+                                }
 
                                 Text(verbatim: snip.name)
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(colors.textPrimary)
                                     .lineLimit(1)
 
@@ -790,7 +730,7 @@ struct PuarQuickKeyboardPanel: View {
 
                             Text(verbatim: snip.text)
                                 .font(.system(size: 12.5))
-                                .foregroundStyle(colors.textPrimary)
+                                .foregroundStyle(colors.textSecondary)
                                 .lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -805,26 +745,27 @@ struct PuarQuickKeyboardPanel: View {
         colors: KeyboardThemeColors,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 9.5, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let hairline = 1.0 / max(1.0, displayScale)
 
         return content()
-            .padding(.horizontal, 9.5)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 11.5)
+            .padding(.vertical, 8.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                ZStack {
-                    shape
-                        .fill(colors.keycapBottomShadow.opacity(0.45))
-                        .offset(y: 0.85)
-                    shape
-                        .fill(colors.cardSurface)
-                }
+                shape.fill(colors.cardSurface)
+                    .shadow(
+                        color: colors.scheme == .dark ? .clear : .black.opacity(0.042),
+                        radius: 4,
+                        y: 1.5
+                    )
             }
             .overlay {
-                shape
-                    .strokeBorder(colors.cardStroke, lineWidth: hairline)
-                    .allowsHitTesting(false)
+                if colors.scheme == .dark {
+                    shape
+                        .strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+                        .allowsHitTesting(false)
+                }
             }
     }
 
@@ -854,7 +795,7 @@ struct PuarQuickKeyboardPanel: View {
     ) -> some View {
         VStack(spacing: 5) {
             Image(systemName: "doc.on.clipboard")
-                .font(.system(size: 19, weight: .medium))
+                .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(colors.accentInk)
                 .padding(.bottom, 1)
 
@@ -866,24 +807,23 @@ struct PuarQuickKeyboardPanel: View {
                 .font(.system(size: 11))
                 .foregroundStyle(colors.textSecondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 280)
+                .frame(maxWidth: 270)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 26)
     }
 
-    // ─── 三、底部人机工学功能键行（地球键 / 一键粘贴最新首条 / 空格 / 换行 / 退格）
+    // ─── 底部人机工学立体功能键行（地球键 / 一键粘贴最新首条 / 空格 / 换行 / 退格）
 
     private func bottomErgonomicKeyRow(colors: KeyboardThemeColors) -> some View {
         let hasQuickFirstItem = canQuickPasteFirstItem
 
         return HStack(spacing: 6) {
-            // 1. 地球输入法切换键（按系统要求动态展示）
             if needsGlobeKey {
                 KeyboardKeycapButton(
                     role: .function,
                     colors: colors,
-                    horizontalPadding: 12,
+                    horizontalPadding: 11,
                     action: onAdvanceNextKeyboard
                 ) {
                     Image(systemName: "globe")
@@ -892,41 +832,39 @@ struct PuarQuickKeyboardPanel: View {
                 .accessibilityLabel("切换输入法")
             }
 
-            // 2. 「一键粘贴最新首条」快捷主题色长键（盲打速贴神器）
             KeyboardKeycapButton(
                 role: .accent,
                 colors: colors,
-                horizontalPadding: 11,
+                horizontalPadding: 10,
                 isDisabled: !hasQuickFirstItem,
                 action: pasteLatestFirstItem
             ) {
-                HStack(spacing: 4.5) {
+                HStack(spacing: 4) {
                     Image(systemName: "bolt.fill")
-                        .font(.system(size: 11.5, weight: .bold))
-                    Text("一键粘贴最新首条")
+                        .font(.system(size: 11, weight: .bold))
+                    Text("一键粘贴首条")
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 .frame(maxWidth: .infinity)
             }
             .layoutPriority(1)
 
-            // 3. 空格键帽
             KeyboardKeycapButton(
                 role: .regular,
                 colors: colors,
-                horizontalPadding: 14,
+                horizontalPadding: 13,
                 action: { onInsertText(" ") }
             ) {
                 Text("空格")
                     .font(.system(size: 12.5, weight: .medium))
             }
 
-            // 4. 换行键帽
             KeyboardKeycapButton(
                 role: .function,
                 colors: colors,
-                horizontalPadding: 12,
+                horizontalPadding: 11,
                 action: { onInsertText("\n") }
             ) {
                 Image(systemName: "return")
@@ -934,11 +872,10 @@ struct PuarQuickKeyboardPanel: View {
             }
             .accessibilityLabel("换行")
 
-            // 5. 退格删除键帽
             KeyboardKeycapButton(
                 role: .function,
                 colors: colors,
-                horizontalPadding: 12,
+                horizontalPadding: 11,
                 action: onDeleteBackward
             ) {
                 Image(systemName: "delete.left")
@@ -949,7 +886,7 @@ struct PuarQuickKeyboardPanel: View {
         .padding(.horizontal, 8)
     }
 
-    // ─── 四、数据加载、筛选、上屏与局域网直连同步逻辑
+    // ─── 数据加载、筛选、上屏与局域网直连同步逻辑
 
     private var canQuickPasteFirstItem: Bool {
         switch section {
@@ -969,7 +906,6 @@ struct PuarQuickKeyboardPanel: View {
         }
     }
 
-    /// 读取当前分区第 1 条文本或常用片段一键上屏；若仅含图片则一键复制首张图片。
     private func pasteLatestFirstItem() {
         switch section {
         case .mac:
@@ -995,16 +931,11 @@ struct PuarQuickKeyboardPanel: View {
         guard semanticFilter != .all else { return items }
         return items.filter { entry in
             switch (semanticFilter, ClipContentClassifier.classify(entry)) {
-            case (.all, _):
-                true
-            case (.link, .link):
-                true
-            case (.color, .color):
-                true
-            case (.image, .image), (.image, .video):
-                true
-            default:
-                false
+            case (.all, _): true
+            case (.link, .link): true
+            case (.color, .color): true
+            case (.image, .image), (.image, .video): true
+            default: false
             }
         }
     }
@@ -1053,7 +984,6 @@ struct PuarQuickKeyboardPanel: View {
             return
 
         case .image:
-            // 优先从 App Group 共享缓存读取高清原图写入系统剪贴板
             if let mediaId = item.mediaId, PuarFormatters.isSafeMediaFileName(mediaId) {
                 let fileURL = sharedStore.clipboardMediaDirURL.appendingPathComponent(mediaId, isDirectory: false)
                 if let data = try? Data(contentsOf: fileURL), let fullImage = UIImage(data: data) {
@@ -1069,7 +999,6 @@ struct PuarQuickKeyboardPanel: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 UIPasteboard.general.image = thumbImage
                 showBanner("图片已复制，长按输入框粘贴")
-                // 若已开启完全访问，后台静默拉取高清原图供后续复用
                 Task { await prefetchOriginalImageIfPossible(item) }
                 return
             }
@@ -1181,9 +1110,8 @@ struct PuarQuickKeyboardPanel: View {
     }
 }
 
-// ─── 键盘端独立透明棋盘格与圆角色块预览
+// ─── 五、键盘端独立透明棋盘格与圆角色块预览
 
-/// 键盘扩展内的真实圆角色块预览（含半透明 Alpha 棋盘格底层，零外部主应用依赖）。
 private struct KeyboardSwatchPreview: View {
     let swatch: ClipColorSwatchValue
     let colors: KeyboardThemeColors
@@ -1231,7 +1159,7 @@ private struct KeyboardSwatchPreview: View {
             .clipShape(shape)
             .overlay {
                 shape.strokeBorder(
-                    colors.textPrimary.opacity(0.22),
+                    colors.textPrimary.opacity(0.20),
                     lineWidth: 1.0 / max(1.0, displayScale)
                 )
             }

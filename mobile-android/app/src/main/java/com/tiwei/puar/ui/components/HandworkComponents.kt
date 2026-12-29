@@ -2,13 +2,8 @@ package com.tiwei.puar.ui.components
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -25,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -94,9 +91,10 @@ import java.io.File
 import kotlin.math.ceil
 
 /**
- * 1. Handwork 高定卡片容器（对齐桌面端 `HandworkCard`）：
- * - 15dp 温润圆角 + 0.8dp 极细边框；
- * - 浅色模式带克制柔和微阴影，深色模式带顶部微高光渐变内描边。
+ * 1. 澎湃纸感无框浮卡容器：
+ * - 统一 20dp 连续大圆角；
+ * - 浅色模式默认彻底去除生硬灰边框，采用极轻柔和漫反射投影依靠纯白与暖纸画布自然浮出；
+ * - 深色模式采用极轻内微光描边营造深邃层次。
  */
 @Composable
 fun HandworkCard(
@@ -104,38 +102,34 @@ fun HandworkCard(
     elevated: Boolean = false,
     containerColor: Color? = null,
     borderColor: Color? = null,
-    cornerRadius: Dp = 15.dp,
+    cornerRadius: Dp = 20.dp,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val hw = LocalHandworkColors.current
     val resolvedBg = containerColor ?: if (elevated) hw.surfaceElevated else hw.surface
-    val resolvedBorder = borderColor ?: hw.stroke
     val shape = RoundedCornerShape(cornerRadius)
-    val shadowElevation = if (hw.isDark) 0.dp else if (elevated) 3.dp else 1.dp
+    val shadowElevation = if (hw.isDark) 0.dp else if (elevated) 4.dp else 2.dp
 
     val baseModifier = modifier
         .shadow(
             elevation = shadowElevation,
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = 0.08f),
-            spotColor = Color.Black.copy(alpha = 0.10f),
+            ambientColor = Color.Black.copy(alpha = 0.05f),
+            spotColor = Color.Black.copy(alpha = 0.05f),
         )
         .clip(shape)
         .background(resolvedBg)
-        .border(width = 0.8.dp, color = resolvedBorder, shape = shape)
         .let { mod ->
-            if (hw.isDark) {
-                mod.border(
+            when {
+                borderColor != null -> mod.border(width = 0.8.dp, color = borderColor, shape = shape)
+                hw.isDark -> mod.border(
                     width = 0.8.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.06f), Color.Transparent),
-                    ),
+                    color = Color.White.copy(alpha = 0.055f),
                     shape = shape,
                 )
-            } else {
-                mod
+                else -> mod
             }
         }
         .let { mod ->
@@ -149,7 +143,7 @@ fun HandworkCard(
 }
 
 /**
- * 2. Handwork 分段控制器选项模型。
+ * 2. 澎湃分段控制器选项模型。
  */
 @Immutable
 data class HandworkSegmentOption<T>(
@@ -160,9 +154,10 @@ data class HandworkSegmentOption<T>(
 )
 
 /**
- * 2. Handwork 分段控制器（1:1 对齐桌面端 `HandworkSegmentedPicker`）：
- * - 外层 `canvas` 圆角槽 + `0.8.dp` 细描边 + `3.dp` 内边距；
- * - 选中项 `softAccent` 填充 + `0.8.dp` 主题色细边 + `inkAccent` 半粗体字 + 右侧圆润数字胶囊 `count`。
+ * 2. 澎湃全圆角无边框浮选胶囊分段控制器：
+ * - 外层柔和暖灰/深炭全圆角轨道（零边框），内边距 3.5dp；
+ * - 选中态为纯白/深灰全圆角浮块带极轻柔和阴影 + 主题色半粗体文字；
+ * - 计数轻巧紧跟标题（如「待办 17」），无笨重灰圈包裹。
  */
 @Composable
 fun <T> HandworkSegmentedControl(
@@ -172,46 +167,59 @@ fun <T> HandworkSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val hw = LocalHandworkColors.current
-    val trackShape = RoundedCornerShape(12.dp)
-    val thumbShape = RoundedCornerShape(9.dp)
+    val trackColor = if (hw.isDark) Color(0xFF1E1F1E) else Color(0xFFEAEAE6)
+    val thumbSelectedColor = if (hw.isDark) Color(0xFF2F3130) else Color(0xFFFFFFFF)
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(trackShape)
-            .background(hw.canvas)
-            .border(0.8.dp, hw.stroke, trackShape)
-            .padding(3.dp),
+            .clip(CircleShape)
+            .background(trackColor)
+            .padding(3.5.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         options.forEach { option ->
             val selected = option.value == selectedValue
             val bgColor by animateColorAsState(
-                targetValue = if (selected) hw.softAccent else Color.Transparent,
+                targetValue = if (selected) thumbSelectedColor else Color.Transparent,
                 animationSpec = tween(durationMillis = 180),
-                label = "segment_bg",
+                label = "分段浮块背景过渡",
             )
             val textColor by animateColorAsState(
                 targetValue = if (selected) hw.inkAccent else hw.textSecondary,
                 animationSpec = tween(durationMillis = 180),
-                label = "segment_ink",
+                label = "分段文字色过渡",
+            )
+            val countColor by animateColorAsState(
+                targetValue = if (selected) hw.accent.copy(alpha = 0.85f) else hw.textTertiary,
+                animationSpec = tween(durationMillis = 180),
+                label = "分段计数色过渡",
             )
 
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(thumbShape)
-                    .background(bgColor)
                     .let { mod ->
-                        if (selected) {
-                            mod.border(0.8.dp, hw.accent.copy(alpha = 0.42f), thumbShape)
+                        if (selected && !hw.isDark) {
+                            mod.shadow(
+                                elevation = 2.dp,
+                                shape = CircleShape,
+                                ambientColor = Color.Black.copy(alpha = 0.06f),
+                                spotColor = Color.Black.copy(alpha = 0.07f),
+                            )
                         } else {
                             mod
                         }
                     }
-                    .clickable(role = Role.Tab) { onSelect(option.value) }
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                    .clip(CircleShape)
+                    .background(bgColor)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Tab,
+                    ) { onSelect(option.value) }
+                    .padding(horizontal = 8.dp, vertical = 8.5.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -227,30 +235,22 @@ fun <T> HandworkSegmentedControl(
                 Text(
                     text = option.title,
                     color = textColor,
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (option.count != null) {
-                    Spacer(Modifier.width(5.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (selected) hw.surface.copy(alpha = 0.85f) else hw.subtleSurface,
-                            )
-                            .padding(horizontal = 5.5.dp, vertical = 1.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = option.count.toString(),
-                            color = if (selected) hw.inkAccent else hw.textTertiary,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = option.count.toString(),
+                        color = countColor,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        fontFamily = FontFamily.SansSerif,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }
@@ -331,6 +331,88 @@ fun HandworkSearchField(
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(hw.subtleSurface)
+                    .clickable(role = Role.Button) { onValueChange("") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "清空搜索",
+                    tint = hw.textSecondary,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 3.1 澎湃全圆角无边框胶囊搜索栏（高度 44dp，完全零边框，浅色 #E9E9E6 / 深色 #232423）。
+ */
+@Composable
+fun HandworkCompactSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    focusRequester: FocusRequester? = null,
+) {
+    val hw = LocalHandworkColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val bg = containerColor ?: if (hw.isDark) Color(0xFF232423) else Color(0xFFE9E9E6)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .padding(horizontal = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Search,
+            contentDescription = null,
+            tint = if (isFocused) hw.accent else hw.textTertiary,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(9.dp))
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    color = hw.textTertiary,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                interactionSource = interactionSource,
+                cursorBrush = SolidColor(hw.accent),
+                textStyle = TextStyle(
+                    color = hw.textPrimary,
+                    fontSize = 14.sp,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { if (focusRequester != null) it.focusRequester(focusRequester) else it },
+            )
+        }
+        if (value.isNotEmpty()) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(if (hw.isDark) Color(0xFF353736) else Color(0xFFD5D5D0))
                     .clickable(role = Role.Button) { onValueChange("") },
                 contentAlignment = Alignment.Center,
             ) {
@@ -446,8 +528,8 @@ fun HandworkSoftInput(
 }
 
 /**
- * 4. Handwork 精致筛选胶囊（彻底抛弃带丑陋打勾图标的默认筛选控件）：
- * - 支持可选前置彩色圆点或微图标 + 标签名 + 可选数字计数。
+ * 4. 澎湃无边框软胶囊筛选控件：
+ * - 未选中纯白/深炭无框带微影，选中柔和主题色淡底 + 主题色半粗体字。
  */
 @Composable
 fun HandworkFilterPill(
@@ -469,26 +551,32 @@ fun HandworkFilterPill(
     val bg by animateColorAsState(
         targetValue = if (selected) activeFill else hw.surface,
         animationSpec = tween(160),
-        label = "pill_bg",
+        label = "筛选胶囊底色过渡",
     )
     val ink by animateColorAsState(
         targetValue = if (selected) activeInk else hw.textSecondary,
         animationSpec = tween(160),
-        label = "pill_ink",
-    )
-    val strokeColor by animateColorAsState(
-        targetValue = if (selected) activeInk.copy(alpha = 0.36f) else hw.stroke,
-        animationSpec = tween(160),
-        label = "pill_stroke",
+        label = "筛选胶囊字色过渡",
     )
 
     Row(
         modifier = modifier
+            .let { mod ->
+                if (!selected && !hw.isDark) {
+                    mod.shadow(
+                        elevation = 1.5.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = 0.04f),
+                        spotColor = Color.Black.copy(alpha = 0.05f),
+                    )
+                } else {
+                    mod
+                }
+            }
             .clip(shape)
             .background(bg)
-            .border(0.8.dp, strokeColor, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.5.dp),
+            .padding(horizontal = 13.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -504,13 +592,13 @@ fun HandworkFilterPill(
                 imageVector = icon,
                 contentDescription = null,
                 tint = ink,
-                modifier = Modifier.size(13.5.dp),
+                modifier = Modifier.size(14.dp),
             )
         }
         Text(
             text = label,
             color = ink,
-            fontSize = 12.sp,
+            fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
         )
@@ -518,7 +606,7 @@ fun HandworkFilterPill(
             Text(
                 text = count.toString(),
                 color = if (selected) activeInk.copy(alpha = 0.85f) else hw.textTertiary,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
             )
@@ -1115,185 +1203,61 @@ fun HandworkAccentChooser(
 }
 
 /**
- * 7. Handwork 顶部品牌栏与呼吸脉冲连接胶囊舱。
+ * 7. Handwork 顶栏轻量圆形无框图标按钮（40dp 舒适触控区，支持激活高亮小圆点或加载态）。
  */
 @Composable
-fun HandworkTopBar(
-    moduleTitle: String,
-    connectionState: PuarConnectionState,
-    onConnectionClick: () -> Unit,
+fun HandworkHeaderIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    tint: Color? = null,
+    active: Boolean = false,
+    showIndicatorDot: Boolean = false,
+    indicatorDotColor: Color? = null,
+    loading: Boolean = false,
 ) {
     val hw = LocalHandworkColors.current
-    val infiniteTransition = rememberInfiniteTransition(label = "conn_pulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.75f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse_alpha",
-    )
+    val resolvedTint = tint ?: if (active) hw.inkAccent else hw.textPrimary
 
-    val isOnline = connectionState is PuarConnectionState.Connected
-    val isHandshaking = connectionState is PuarConnectionState.Verifying
-
-    val (rawDotColor, statusText, actionLabel) = when (connectionState) {
-        is PuarConnectionState.Connected ->
-            Triple(hw.onlineGreen, connectionState.computer.deviceName, "已互通")
-        is PuarConnectionState.Verifying ->
-            Triple(hw.warning, connectionState.paired.deviceName, "握手中")
-        is PuarConnectionState.Searching ->
-            Triple(hw.warning, connectionState.paired.deviceName, "同网待命")
-        is PuarConnectionState.AuthRevoked ->
-            Triple(hw.danger, "信任已变更", "去重绑")
-        is PuarConnectionState.Paused ->
-            Triple(hw.textTertiary, "连接已暂停", "恢复")
-        PuarConnectionState.Unpaired ->
-            Triple(hw.textTertiary, "未连接 Mac", "扫码绑定")
-    }
-
-    val dotColor by animateColorAsState(
-        targetValue = rawDotColor,
-        animationSpec = tween(durationMillis = 220),
-        label = "top_bar_dot_color",
-    )
-    val capsuleBorderColor by animateColorAsState(
-        targetValue = if (isOnline) hw.accent.copy(alpha = 0.35f) else hw.stroke,
-        animationSpec = tween(durationMillis = 220),
-        label = "top_bar_capsule_border",
-    )
-    val badgeBgColor by animateColorAsState(
-        targetValue = if (isOnline) hw.softAccent else hw.subtleSurface,
-        animationSpec = tween(durationMillis = 220),
-        label = "top_bar_badge_bg",
-    )
-    val badgeInkColor by animateColorAsState(
-        targetValue = if (isOnline) hw.inkAccent else hw.textSecondary,
-        animationSpec = tween(durationMillis = 220),
-        label = "top_bar_badge_ink",
-    )
-
-    Row(
+    Box(
         modifier = modifier
-            .fillMaxWidth()
-            .background(hw.canvas)
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(if (active) hw.softAccent.copy(alpha = 0.72f) else Color.Transparent)
+            .clickable(enabled = !loading, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        // 左侧立体渐变 Puar 品牌徽标 + 当前模块名
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(33.dp)
-                    .shadow(if (hw.isDark) 0.dp else 2.dp, RoundedCornerShape(10.dp))
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(hw.accent, hw.accentHover),
-                        ),
-                    )
-                    .border(0.8.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "P",
-                    color = Color.White,
-                    fontSize = 16.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-            }
-
-            Column {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "Puar",
-                        color = hw.textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "·",
-                        color = hw.textTertiary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = moduleTitle,
-                        color = hw.inkAccent,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = hw.accent,
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = resolvedTint,
+                modifier = Modifier.size(21.dp),
+            )
         }
 
-        // 右侧带柔滑色彩过渡与呼吸绿点的稳定连接胶囊舱
-        Row(
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(hw.surface)
-                .border(
-                    width = 0.8.dp,
-                    color = capsuleBorderColor,
-                    shape = CircleShape,
-                )
-                .clickable(role = Role.Button, onClick = onConnectionClick)
-                .padding(horizontal = 11.dp, vertical = 6.5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        if (showIndicatorDot && !loading) {
             Box(
-                modifier = Modifier.size(12.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-7).dp, y = 7.dp)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(hw.canvas),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(12.dp)
+                        .size(6.5.dp)
                         .clip(CircleShape)
-                        .background(
-                            dotColor.copy(
-                                alpha = if (isOnline || isHandshaking) pulseAlpha * 0.40f else 0f,
-                            ),
-                        ),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-            }
-            Text(
-                text = statusText,
-                color = hw.textPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 116.dp),
-            )
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(badgeBgColor)
-                    .padding(horizontal = 6.5.dp, vertical = 1.5.dp),
-            ) {
-                Text(
-                    text = actionLabel,
-                    color = badgeInkColor,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                        .background(indicatorDotColor ?: hw.accent),
                 )
             }
         }
@@ -1301,7 +1265,103 @@ fun HandworkTopBar(
 }
 
 /**
- * 7. Handwork 底部导航栏单项规格（支持待收文件数与待办数微角标）。
+ * 7. 澎湃纸感各 Tab 原生大标题顶栏：
+ * - 高度 60dp + 状态栏安全区，与暖纸/炭黑画布完全融为一体；
+ * - 左侧大气舒展 30sp Bold 紧致字距大标题；
+ * - 右侧柔和无硬框图标按钮 + 固定最右侧带 7dp 克制在线状态小点的「设置」入口。
+ */
+@Composable
+fun HandworkTabHeader(
+    title: String,
+    connectionState: PuarConnectionState,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+) {
+    val hw = LocalHandworkColors.current
+    val statusDotColor: Color? = when (connectionState) {
+        is PuarConnectionState.Connected -> hw.onlineGreen
+        is PuarConnectionState.Searching,
+        is PuarConnectionState.Verifying,
+        -> hw.warning
+        is PuarConnectionState.AuthRevoked -> hw.danger
+        is PuarConnectionState.Paused -> hw.textTertiary.copy(alpha = 0.65f)
+        PuarConnectionState.Unpaired -> null
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(hw.canvas)
+            .statusBarsPadding()
+            .height(60.dp)
+            .padding(start = 20.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = title,
+            color = hw.textPrimary,
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.6).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (actions != null) {
+                actions()
+            }
+
+            // 最右侧固定「设置」图标按钮，右上角叠一颗 7dp 极克制连接状态圆点
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onOpenSettings),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "打开设置中心",
+                    tint = hw.textPrimary,
+                    modifier = Modifier.size(22.dp),
+                )
+                if (statusDotColor != null) {
+                    val animatedDot by animateColorAsState(
+                        targetValue = statusDotColor,
+                        animationSpec = tween(220),
+                        label = "设置角标连接状态点",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = (-7).dp, y = 7.dp)
+                            .size(9.5.dp)
+                            .clip(CircleShape)
+                            .background(hw.canvas),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(animatedDot),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 7. 澎湃底部导航栏单项规格（支持按需展示轻量数字角标）。
  */
 @Immutable
 data class HandworkDockTabSpec(
@@ -1312,7 +1372,9 @@ data class HandworkDockTabSpec(
 )
 
 /**
- * 7. Handwork 清爽高质感底部导航坞（替代生硬默认 `NavigationBar`）。
+ * 7. 澎湃通透底部导航栏：
+ * - 去除生硬 1dp 灰色顶分割线，改用通透纯白/深炭底栏与柔和顶微影；
+ * - 23dp 饱满图标，选中态实心主题色配微柔和背光，未选中优雅中灰线框。
  */
 @Composable
 fun HandworkBottomDock(
@@ -1322,53 +1384,75 @@ fun HandworkBottomDock(
     modifier: Modifier = Modifier,
 ) {
     val hw = LocalHandworkColors.current
-    Column(
+    val dockSurface = if (hw.isDark) Color(0xFF141515) else Color(0xFFFFFFFF)
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(hw.surface),
+            .shadow(
+                elevation = if (hw.isDark) 0.dp else 8.dp,
+                ambientColor = Color.Black.copy(alpha = 0.05f),
+                spotColor = Color.Black.copy(alpha = 0.06f),
+            )
+            .background(dockSurface),
     ) {
-        HorizontalDivider(thickness = 0.6.dp, color = hw.stroke)
+        if (hw.isDark) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(Color.White.copy(alpha = 0.06f)),
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .height(62.dp)
+                .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             tabs.forEachIndexed { index, spec ->
                 val selected = index == selectedIndex
-                val pillBg by animateColorAsState(
-                    targetValue = if (selected) hw.softAccent else Color.Transparent,
-                    animationSpec = tween(180),
-                    label = "dock_pill",
-                )
                 val contentColor by animateColorAsState(
-                    targetValue = if (selected) hw.inkAccent else hw.textSecondary,
+                    targetValue = if (selected) hw.accent else hw.textSecondary,
+                    animationSpec = tween(160),
+                    label = "底栏图标与文字过渡色",
+                )
+                val glowBg by animateColorAsState(
+                    targetValue = if (selected) hw.softAccent.copy(alpha = if (hw.isDark) 0.42f else 0.58f) else Color.Transparent,
                     animationSpec = tween(180),
-                    label = "dock_ink",
+                    label = "底栏选中背光过渡",
                 )
 
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Tab) { onSelectTab(index) }
-                        .padding(vertical = 3.dp),
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onSelectTab(index) },
+                        )
+                        .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(pillBg)
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            .background(glowBg)
+                            .padding(horizontal = 14.dp, vertical = 3.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = if (selected) spec.selectedIcon else spec.icon,
                             contentDescription = spec.title,
                             tint = contentColor,
-                            modifier = Modifier.size(21.dp),
+                            modifier = Modifier.size(23.dp),
                         )
                         if (spec.badgeCount > 0) {
                             Box(
@@ -1386,6 +1470,8 @@ fun HandworkBottomDock(
                                     fontSize = 9.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     lineHeight = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -1394,9 +1480,10 @@ fun HandworkBottomDock(
                     Text(
                         text = spec.title,
                         color = contentColor,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

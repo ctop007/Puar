@@ -30,6 +30,12 @@ private enum NoteSortMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 笔记列表视图布局模式（默认双列错落瀑布流画廊，可一键切换清爽列表）。
+private enum NoteLayoutMode: String, Sendable {
+    case masonry
+    case list
+}
+
 /// 笔记工作台模式（沉浸式杂志阅读态 / 纯净纸张编辑态）。
 private enum NoteCanvasMode: String, Hashable, Sendable {
     case read
@@ -292,19 +298,26 @@ private struct NoteMediaSquareThumbnailView: View {
 
 // ─── 三、知识笔记主列表工作台
 
-/// 跨端知识笔记与本地目录图床主工作台（图文卡片列表 + 全屏无框沉浸式创作与阅读画布）。
+/// 跨端知识笔记与本地目录图床主工作台（对标 Apple Notes / Bear 的极简高屏效体验）。
 struct NotesTabView: View {
     @Bindable var viewModel: PuarMobileViewModel
+    var onOpenSettings: () -> Void = {}
+
     @Bindable private var themeManager = HandworkThemeManager.shared
+    @AppStorage("puar.notes.layoutMode") private var layoutModeRaw: String = NoteLayoutMode.masonry.rawValue
 
     @State private var searchQuery: String = ""
     @State private var selectedTag: String? = nil
     @State private var sortMode: NoteSortMode = .recentUpdated
     @State private var activeNoteId: String? = nil
     @State private var newlyCreatedNoteId: String? = nil
-    @State private var syncSpinAngle: Double = 0
 
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var scale
+
+    private var layoutMode: NoteLayoutMode {
+        NoteLayoutMode(rawValue: layoutModeRaw) ?? .masonry
+    }
 
     /// 按置顶优先与当前选定排序规则整理的全部有效笔记。
     private var allNotes: [SyncDeskRecord] {
@@ -347,30 +360,13 @@ struct NotesTabView: View {
             }
     }
 
-    /// 去重统计当前知识库引用的图床媒体总数。
-    private var totalMediaCount: Int {
-        var mediaNames = Set<String>()
-        for note in allNotes {
-            let refs = note.mediaRefs.isEmpty ? MarkdownMediaParser.extractMediaRefs(from: note.body) : note.mediaRefs
-            for ref in refs where !ref.fileName.isEmpty {
-                mediaNames.insert(ref.fileName)
-            }
-        }
-        return mediaNames.count
-    }
-
     /// 综合当前标签筛选与关键词全文检索后的笔记集合。
     private var filteredNotes: [SyncDeskRecord] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return allNotes.filter { note in
-            let matchesTag: Bool
-            if let activeTag = selectedTag {
-                matchesTag = note.tags.contains(activeTag)
-            } else {
-                matchesTag = true
+            if let activeTag = selectedTag, !note.tags.contains(activeTag) {
+                return false
             }
-            guard matchesTag else { return false }
-
             guard !query.isEmpty else { return true }
             let cleanTagQuery = query.hasPrefix("#") ? String(query.dropFirst()) : query
             return note.title.lowercased().contains(query)
@@ -379,51 +375,62 @@ struct NotesTabView: View {
         }
     }
 
+    private var pinnedFilteredNotes: [SyncDeskRecord] {
+        filteredNotes.filter(\.pinned)
+    }
+
+    private var regularFilteredNotes: [SyncDeskRecord] {
+        filteredNotes.filter { !$0.pinned }
+    }
+
     var body: some View {
         let _ = themeManager.accentRGB
 
-        Group {
-            if let noteId = activeNoteId,
-               let activeNote = allNotes.first(where: { $0.id == noteId }) {
-                NoteImmersionWorkspaceView(
-                    note: activeNote,
-                    startInEditMode: newlyCreatedNoteId == activeNote.id
-                        || activeNote.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    isFreshUntitled: newlyCreatedNoteId == activeNote.id,
-                    viewModel: viewModel,
-                    onBack: {
-                        newlyCreatedNoteId = nil
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                            activeNoteId = nil
+        NavigationStack {
+            Group {
+                if let noteId = activeNoteId,
+                   let activeNote = allNotes.first(where: { $0.id == noteId }) {
+                    NoteImmersionWorkspaceView(
+                        note: activeNote,
+                        startInEditMode: newlyCreatedNoteId == activeNote.id
+                            || activeNote.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        isFreshUntitled: newlyCreatedNoteId == activeNote.id,
+                        viewModel: viewModel,
+                        onBack: {
+                            newlyCreatedNoteId = nil
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                activeNoteId = nil
+                            }
                         }
-                    }
-                )
-                .id(activeNote.id)
-                .transition(.asymmetric(
-                    insertion: .move(edge: .trailing).combined(with: .opacity),
-                    removal: .move(edge: .trailing).combined(with: .opacity)
-                ))
-            } else {
-                noteListSurface
+                    )
+                    .id(activeNote.id)
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .trailing).combined(with: .opacity),
+                        removal: .move(edge: .trailing).combined(with: .opacity)
+                    ))
+                } else {
+                    noteListSurface
+                }
             }
-        }
-        .onChange(of: viewModel.jumpToNoteId) { _, targetId in
-            if let targetId {
-                newlyCreatedNoteId = nil
-                activeNoteId = targetId
-                viewModel.jumpToNoteId = nil
+            .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: viewModel.jumpToNoteId) { _, targetId in
+                if let targetId {
+                    newlyCreatedNoteId = nil
+                    activeNoteId = targetId
+                    viewModel.jumpToNoteId = nil
+                }
             }
-        }
-        .onAppear {
-            if let targetId = viewModel.jumpToNoteId {
-                newlyCreatedNoteId = nil
-                activeNoteId = targetId
-                viewModel.jumpToNoteId = nil
+            .onAppear {
+                if let targetId = viewModel.jumpToNoteId {
+                    newlyCreatedNoteId = nil
+                    activeNoteId = targetId
+                    viewModel.jumpToNoteId = nil
+                }
             }
-        }
-        .onChange(of: allNotes.map(\.tags)) { _, _ in
-            if let current = selectedTag, !allNotes.contains(where: { $0.tags.contains(current) }) {
-                selectedTag = nil
+            .onChange(of: allNotes.map(\.tags)) { _, _ in
+                if let current = selectedTag, !allNotes.contains(where: { $0.tags.contains(current) }) {
+                    selectedTag = nil
+                }
             }
         }
     }
@@ -432,162 +439,309 @@ struct NotesTabView: View {
 
     private var noteListSurface: some View {
         ZStack(alignment: .bottomTrailing) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 13) {
-                    topHeaderControlBar
+            VStack(spacing: 0) {
+                PuarTabTopBar(
+                    title: "笔记",
+                    connectionState: viewModel.connectionState,
+                    onOpenSettings: onOpenSettings
+                ) {
+                    PuarToolbarIconButton(
+                        systemImage: layoutMode == .masonry ? "list.bullet" : "square.grid.2x2",
+                        accessibilityLabel: layoutMode == .masonry ? "切换为清爽列表视图" : "切换为双列瀑布流视图"
+                    ) {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            layoutModeRaw = (layoutMode == .masonry)
+                                ? NoteLayoutMode.list.rawValue
+                                : NoteLayoutMode.masonry.rawValue
+                        }
+                    }
 
+                    Menu {
+                        Section("排序方式") {
+                            ForEach(NoteSortMode.allCases) { option in
+                                Button {
+                                    guard sortMode != option else { return }
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                                        sortMode = option
+                                    }
+                                } label: {
+                                    Label(
+                                        option.label,
+                                        systemImage: sortMode == option ? "checkmark" : option.symbol
+                                    )
+                                }
+                            }
+                        }
+
+                        Section {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                Task { await viewModel.syncNotesNow(silent: false) }
+                            } label: {
+                                Label(
+                                    viewModel.isSyncingNotes ? "正在同步…" : "立即同步图床笔记",
+                                    systemImage: "arrow.triangle.2.circlepath"
+                                )
+                            }
+                            .disabled(viewModel.isSyncingNotes)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(HandworkStyle.textSecondary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Circle())
+                    }
+                    .accessibilityLabel("排序与同步笔记")
+                }
+
+                VStack(spacing: 10) {
                     HandworkSearchField(
                         placeholder: "搜索标题、正文或 #标签…",
                         text: $searchQuery
                     )
 
-                    if !allNotes.isEmpty {
+                    if !sortedTagCounts.isEmpty {
                         tagFilterPillStrip
-                    }
-
-                    if filteredNotes.isEmpty {
-                        emptyNotesCard
-                            .padding(.top, 8)
-                    } else {
-                        LazyVStack(spacing: 10.5) {
-                            ForEach(filteredNotes) { note in
-                                noteSummaryCard(for: note)
-                            }
-                        }
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 92)
-            }
+                .padding(.top, 2)
+                .padding(.bottom, 12)
 
-            floatingCreateNoteButton
-                .padding(.trailing, 20)
-                .padding(.bottom, 20)
-        }
-        .background(HandworkStyle.canvas)
-    }
-
-    /// 顶部控制栏（知识笔记标题与篇数/图床媒体微统计 + 排序切换胶囊 + 带旋转状态的双向同步按钮）。
-    private var topHeaderControlBar: some View {
-        let hairline = HandworkStyle.hairline(scale)
-        let pinnedCount = allNotes.filter(\.pinned).count
-        let statsSubtitle: String = {
-            var parts = ["\(allNotes.count) 篇笔记"]
-            if pinnedCount > 0 {
-                parts.append("\(pinnedCount) 置顶")
-            }
-            parts.append("\(totalMediaCount) 项图床媒体")
-            return parts.joined(separator: " · ")
-        }()
-
-        return HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2.5) {
-                Text("知识笔记")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(HandworkStyle.textPrimary)
-                Text(statsSubtitle)
-                    .font(HandworkStyle.caption)
-                    .foregroundStyle(HandworkStyle.textSecondary)
-            }
-
-            Spacer(minLength: 4)
-
-            // 排序切换胶囊菜单
-            Menu {
-                ForEach(NoteSortMode.allCases) { option in
-                    Button {
-                        guard sortMode != option else { return }
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                            sortMode = option
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if filteredNotes.isEmpty {
+                            emptyNotesView
+                                .padding(.top, 44)
+                        } else if layoutMode == .masonry {
+                            masonryNotesGallery(notes: filteredNotes)
+                        } else if !pinnedFilteredNotes.isEmpty && !regularFilteredNotes.isEmpty {
+                            noteGroupSection(title: "置顶", notes: pinnedFilteredNotes)
+                            noteGroupSection(title: "全部", notes: regularFilteredNotes)
+                        } else {
+                            LazyVStack(spacing: 10) {
+                                ForEach(filteredNotes) { note in
+                                    noteSummaryCard(for: note)
+                                }
+                            }
                         }
-                    } label: {
-                        Label(
-                            option.label,
-                            systemImage: sortMode == option ? "checkmark" : option.symbol
-                        )
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 2)
+                    .padding(.bottom, 96)
                 }
-            } label: {
-                HStack(spacing: 4.5) {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(HandworkStyle.textSecondary)
-                    Text(sortMode.label)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(HandworkStyle.textPrimary)
-                }
-                .padding(.horizontal, 10.5)
-                .padding(.vertical, 7)
-                .background(HandworkStyle.surface, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                }
-            }
-            .accessibilityLabel("切换笔记排序方式，当前为\(sortMode.label)")
-
-            // 带旋转动画状态的双向同步胶囊按钮
-            Button {
-                guard !viewModel.isSyncingNotes else { return }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                Task {
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable {
                     await viewModel.syncNotesNow(silent: false)
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .rotationEffect(.degrees(syncSpinAngle))
-                    Text(viewModel.isSyncingNotes ? "同步中" : "同步")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(HandworkStyle.inkAccent)
-                .padding(.horizontal, 11.5)
-                .padding(.vertical, 7)
-                .background(HandworkStyle.softAccent, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(HandworkStyle.accent.opacity(0.35), lineWidth: hairline)
+            }
+
+            PuarFloatingActionButton(
+                symbol: "square.and.pencil",
+                accessibilityLabel: "写新笔记"
+            ) {
+                createAndOpenFreshNote()
+            }
+            .padding(.trailing, 20)
+            .padding(.bottom, 20)
+        }
+        .background(HandworkStyle.canvas.ignoresSafeArea())
+    }
+
+    /// 小米笔记标志性双列错落瀑布流画廊（按内容视觉高度自动左右平衡分发）。
+    private func masonryNotesGallery(notes: [SyncDeskRecord]) -> some View {
+        let split = Self.splitIntoMasonryColumns(notes)
+
+        return HStack(alignment: .top, spacing: 11) {
+            LazyVStack(spacing: 11) {
+                ForEach(split.left) { note in
+                    noteMasonryCard(for: note)
                 }
             }
-            .buttonStyle(.plain)
-            .onAppear {
-                if viewModel.isSyncingNotes {
-                    syncSpinAngle = 0
-                    withAnimation(.linear(duration: 0.95).repeatForever(autoreverses: false)) {
-                        syncSpinAngle = 360
-                    }
+            .frame(maxWidth: .infinity)
+
+            LazyVStack(spacing: 11) {
+                ForEach(split.right) { note in
+                    noteMasonryCard(for: note)
                 }
             }
-            .onChange(of: viewModel.isSyncingNotes) { _, syncing in
-                if syncing {
-                    syncSpinAngle = 0
-                    withAnimation(.linear(duration: 0.95).repeatForever(autoreverses: false)) {
-                        syncSpinAngle = 360
-                    }
-                } else {
-                    withAnimation(.easeOut(duration: 0.25)) {
-                        syncSpinAngle = 0
-                    }
-                }
-            }
-            .accessibilityLabel("双向同步笔记与本地图床")
+            .frame(maxWidth: .infinity)
         }
     }
 
-    /// 横向灵动标签胶囊过滤器栏（含每个标签下的笔记计数角标）。
+    /// 按估算视觉权重将笔记均衡分配到左右双列，形成自然错落感。
+    private static func splitIntoMasonryColumns(_ notes: [SyncDeskRecord]) -> (
+        left: [SyncDeskRecord],
+        right: [SyncDeskRecord]
+    ) {
+        var left: [SyncDeskRecord] = []
+        var right: [SyncDeskRecord] = []
+        var leftWeight = 0
+        var rightWeight = 0
+
+        for note in notes {
+            let hasCover = MarkdownMediaParser.firstMediaCover(of: note) != nil
+            let excerptLen = MarkdownMediaParser.plainTextExcerpt(from: note.body, maxLength: 120).count
+            let weight = (hasCover ? 148 : 0) + 46 + min(110, excerptLen)
+
+            if leftWeight <= rightWeight {
+                left.append(note)
+                leftWeight += weight
+            } else {
+                right.append(note)
+                rightWeight += weight
+            }
+        }
+        return (left, right)
+    }
+
+    /// 双列瀑布流单张 20pt 无框纯白浮卡（有图床封面时贴顶满宽展示，下方 14pt 留白）。
+    private func noteMasonryCard(for note: SyncDeskRecord) -> some View {
+        let excerpt = MarkdownMediaParser.plainTextExcerpt(from: note.body, maxLength: 130)
+        let cover = MarkdownMediaParser.firstMediaCover(of: note)
+        let shape = HandworkStyle.shape(HandworkStyle.Radius.card)
+        let hairline = HandworkStyle.hairline(scale)
+
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            newlyCreatedNoteId = nil
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                activeNoteId = note.id
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                if let cover {
+                    NoteMasonryCoverImageView(
+                        fileName: cover.fileName,
+                        isVideo: cover.isVideo,
+                        notesVault: viewModel.notesVault,
+                        height: 126
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(verbatim: note.title)
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(HandworkStyle.textPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    if !excerpt.isEmpty {
+                        Text(verbatim: excerpt)
+                            .font(.system(size: 13))
+                            .foregroundStyle(HandworkStyle.textSecondary)
+                            .lineSpacing(3)
+                            .lineLimit(cover != nil ? 3 : 6)
+                            .multilineTextAlignment(.leading)
+                    }
+
+                    HStack(spacing: 5) {
+                        if note.pinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(HandworkStyle.inkAccent)
+                                .rotationEffect(.degrees(35))
+                        }
+
+                        Text(NoteTimeFormatter.relativeText(from: note.updated))
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(HandworkStyle.textTertiary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 2)
+
+                        if let firstTag = note.tags.first {
+                            Text("#\(firstTag)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(HandworkStyle.inkAccent)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(HandworkStyle.softAccent, in: Capsule())
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+                .padding(14)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                shape.fill(HandworkStyle.surface)
+                    .shadow(
+                        color: HandworkStyle.shadowColor(for: scheme),
+                        radius: 8,
+                        y: 2
+                    )
+            }
+            .clipShape(shape)
+            .overlay {
+                if scheme == .dark {
+                    shape.strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            noteContextMenuActions(for: note)
+        }
+    }
+
+    @ViewBuilder
+    private func noteContextMenuActions(for note: SyncDeskRecord) -> some View {
+        Button {
+            toggleNotePinned(note)
+        } label: {
+            Label(
+                note.pinned ? "取消置顶" : "置顶笔记",
+                systemImage: note.pinned ? "pin.slash" : "pin.fill"
+            )
+        }
+
+        Button {
+            let fullMarkdown = "# \(note.title)\n\n\(note.body)"
+            UIPasteboard.general.string = fullMarkdown
+            viewModel.showToast("已复制 Markdown 全文")
+        } label: {
+            Label("复制 Markdown", systemImage: "doc.on.doc")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            viewModel.softDeleteDeskRecord(id: note.id)
+        } label: {
+            Label("删除笔记", systemImage: "trash")
+        }
+    }
+
+    private func noteGroupSection(title: String, notes: [SyncDeskRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(HandworkStyle.textTertiary)
+                .padding(.horizontal, 4)
+
+            LazyVStack(spacing: 9) {
+                ForEach(notes) { note in
+                    noteSummaryCard(for: note)
+                }
+            }
+        }
+    }
+
+    /// 极轻横向标签筛选条（仅当存在标签时渲染）。
     private var tagFilterPillStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
+            HStack(spacing: 6.5) {
                 HandworkFilterPill(
                     title: "全部",
                     isSelected: selectedTag == nil,
-                    icon: "square.grid.2x2",
                     count: allNotes.count
                 ) {
-                    withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                         selectedTag = nil
                     }
                 }
@@ -598,7 +752,7 @@ struct NotesTabView: View {
                         isSelected: selectedTag == item.tag,
                         count: item.count
                     ) {
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
                             selectedTag = (selectedTag == item.tag) ? nil : item.tag
                         }
                     }
@@ -608,9 +762,9 @@ struct NotesTabView: View {
         }
     }
 
-    /// 单张高颜值图文笔记摘要卡。
+    /// 清爽高质感笔记列表卡片（左侧标题 + 两行纯净摘要 + 极轻元信息，右侧按需 64pt 圆角封面）。
     private func noteSummaryCard(for note: SyncDeskRecord) -> some View {
-        let excerpt = MarkdownMediaParser.plainTextExcerpt(from: note.body, maxLength: 110)
+        let excerpt = MarkdownMediaParser.plainTextExcerpt(from: note.body, maxLength: 100)
         let cover = MarkdownMediaParser.firstMediaCover(of: note)
         let refs = note.mediaRefs.isEmpty ? MarkdownMediaParser.extractMediaRefs(from: note.body) : note.mediaRefs
         let hasVideoRef = refs.contains {
@@ -625,89 +779,77 @@ struct NotesTabView: View {
                 activeNoteId = note.id
             }
         } label: {
-            HandworkCard(
-                padding: 14,
-                stroke: note.pinned ? HandworkStyle.accent.opacity(0.30) : HandworkStyle.stroke
-            ) {
+            HandworkCard(padding: 13.5) {
                 HStack(alignment: .center, spacing: 12) {
-                    // 左侧主信息列
-                    VStack(alignment: .leading, spacing: 6) {
-                        // 标题行：置顶松绿图钉图标徽章与十六号粗体标题
-                        HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 5.5) {
+                        HStack(spacing: 5) {
                             if note.pinned {
-                                ZStack {
-                                    HandworkStyle.shape(6)
-                                        .fill(HandworkStyle.softAccent)
-                                        .frame(width: 20, height: 20)
-                                    Image(systemName: "pin.fill")
-                                        .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(HandworkStyle.inkAccent)
-                                        .rotationEffect(.degrees(35))
-                                }
-                                .accessibilityLabel("已置顶")
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(HandworkStyle.inkAccent)
+                                    .rotationEffect(.degrees(35))
                             }
 
                             Text(verbatim: note.title)
-                                .font(.system(size: 16, weight: .bold))
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(HandworkStyle.textPrimary)
                                 .lineLimit(1)
                         }
 
-                        // 纯净无噪点摘要（彻底剥离原始符号与图床路径）
                         if !excerpt.isEmpty {
                             Text(verbatim: excerpt)
                                 .font(.system(size: 13.5))
                                 .foregroundStyle(HandworkStyle.textSecondary)
-                                .lineSpacing(2.5)
+                                .lineSpacing(2)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                         } else if !refs.isEmpty {
-                            Text("包含 \(refs.count) 项本地图床\(hasVideoRef ? "音视频与影像" : "高清图片")")
-                                .font(.system(size: 13))
-                                .foregroundStyle(HandworkStyle.textTertiary)
-                                .lineLimit(1)
-                        } else {
-                            Text("空白笔记 · 轻点开启沉浸式书写")
+                            Text("包含 \(refs.count) 项图床\(hasVideoRef ? "音视频与影像" : "图片")")
                                 .font(.system(size: 13))
                                 .foregroundStyle(HandworkStyle.textTertiary)
                                 .lineLimit(1)
                         }
 
-                        // 底部元数据行：智能相对时间 + 图床媒体计数徽章 + 前 3 个松绿标签微胶囊
                         HStack(spacing: 6) {
                             Text(NoteTimeFormatter.relativeText(from: note.updated))
-                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                                .font(.system(size: 11.5).monospacedDigit())
                                 .foregroundStyle(HandworkStyle.textTertiary)
 
                             if !refs.isEmpty {
-                                HandworkBadge(
-                                    text: "\(refs.count)",
-                                    icon: hasVideoRef ? "video.fill" : "camera.fill",
-                                    tone: .media
-                                )
+                                HStack(spacing: 2.5) {
+                                    Image(systemName: hasVideoRef ? "video" : "photo")
+                                        .font(.system(size: 10, weight: .medium))
+                                    Text(String(refs.count))
+                                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                }
+                                .foregroundStyle(HandworkStyle.textTertiary)
                             }
 
-                            ForEach(Array(note.tags.prefix(3)), id: \.self) { tag in
-                                HandworkBadge(text: "#\(tag)", tone: .accent)
+                            ForEach(Array(note.tags.prefix(2)), id: \.self) { tag in
+                                Text("#\(tag)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(HandworkStyle.inkAccent)
+                                    .padding(.horizontal, 6.5)
+                                    .padding(.vertical, 2)
+                                    .background(HandworkStyle.softAccent, in: Capsule())
                             }
 
-                            if note.tags.count > 3 {
-                                Text("+\(note.tags.count - 3)")
-                                    .font(HandworkStyle.micro)
+                            if note.tags.count > 2 {
+                                Text("+\(note.tags.count - 2)")
+                                    .font(.system(size: 11))
                                     .foregroundStyle(HandworkStyle.textTertiary)
                             }
                         }
-                        .padding(.top, 2)
+                        .padding(.top, 1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    // 右侧六十八点方形圆角高清图床封面缩略图
                     if let cover {
                         NoteMediaSquareThumbnailView(
                             fileName: cover.fileName,
                             isVideo: cover.isVideo,
                             notesVault: viewModel.notesVault,
-                            side: 68,
+                            side: 64,
                             cornerRadius: 11
                         )
                     }
@@ -716,42 +858,18 @@ struct NotesTabView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button {
-                toggleNotePinned(note)
-            } label: {
-                Label(
-                    note.pinned ? "取消置顶" : "置顶笔记",
-                    systemImage: note.pinned ? "pin.slash" : "pin.fill"
-                )
-            }
-
-            Button {
-                let fullMarkdown = "# \(note.title)\n\n\(note.body)"
-                UIPasteboard.general.string = fullMarkdown
-                viewModel.showToast("已复制笔记全文")
-            } label: {
-                Label("复制全文（含格式）", systemImage: "doc.on.doc")
-            }
-
-            Divider()
-
-            Button(role: .destructive) {
-                viewModel.softDeleteDeskRecord(id: note.id)
-            } label: {
-                Label("删除笔记", systemImage: "trash")
-            }
+            noteContextMenuActions(for: note)
         }
     }
 
-    /// 空状态精美引导卡。
-    private var emptyNotesCard: some View {
-        HandworkCard(padding: 18) {
+    private var emptyNotesView: some View {
+        Group {
             if allNotes.isEmpty {
                 HandworkEmptyState(
                     symbol: "doc.richtext",
-                    title: "开启跨端图文知识库",
-                    detail: "支持无框沉浸式写作、可勾选任务清单，以及系统相册原图与高清视频本地图床双向同步。",
-                    actionTitle: "新建首篇图文笔记"
+                    title: "记录第一篇灵感笔记",
+                    detail: "支持本地图床插图、视频与可勾选任务清单，同网自动同步至你的 Mac。",
+                    actionTitle: "写第一篇笔记"
                 ) {
                     createAndOpenFreshNote()
                 }
@@ -759,46 +877,14 @@ struct NotesTabView: View {
                 HandworkEmptyState(
                     symbol: "magnifyingglass",
                     title: "未找到匹配的笔记",
-                    detail: "换一个搜索关键词试试，或重置当前的 #标签 过滤条件。",
-                    actionTitle: "重置筛选条件"
+                    detail: "换一个关键词试试，或清空当前筛选标签。",
+                    actionTitle: "清空筛选"
                 ) {
                     searchQuery = ""
                     selectedTag = nil
                 }
             }
         }
-    }
-
-    /// 右下角高质感悬浮新建创作按钮。
-    private var floatingCreateNoteButton: some View {
-        Button {
-            createAndOpenFreshNote()
-        } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 15.5, weight: .bold))
-                Text("新笔记")
-                    .font(.system(size: 14, weight: .bold))
-            }
-            .foregroundStyle(HandworkStyle.onAccent)
-            .padding(.horizontal, 17)
-            .frame(height: 48)
-            .background(
-                LinearGradient(
-                    colors: [HandworkStyle.accent, HandworkStyle.accentHover],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                in: Capsule()
-            )
-            .overlay {
-                Capsule()
-                    .strokeBorder(.white.opacity(0.22), lineWidth: HandworkStyle.hairline(scale))
-            }
-            .shadow(color: HandworkStyle.accent.opacity(0.32), radius: 10, y: 4)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("新建图文笔记")
     }
 
     /// 创建一篇新笔记并直接进入无框沉浸编辑态。
@@ -822,6 +908,103 @@ struct NotesTabView: View {
         copy.pinned.toggle()
         copy.updated = Int64(Date().timeIntervalSince1970 * 1000)
         viewModel.saveDeskRecord(copy)
+    }
+}
+
+/// 瀑布流卡片贴顶满宽高清图床封面视图（自动下采样与视频毛玻璃播放角标）。
+private struct NoteMasonryCoverImageView: View {
+    let fileName: String
+    let isVideo: Bool
+    let notesVault: NotesVaultStorage
+    var height: CGFloat = 126
+
+    @State private var loadedImage: UIImage?
+    @State private var loadFinished: Bool = false
+    @Environment(\.displayScale) private var scale
+
+    private var localFileURL: URL? {
+        guard notesVault.hasMediaFile(fileName) else { return nil }
+        return notesVault.resolveMediaFileURL(fileName)
+    }
+
+    var body: some View {
+        let targetPixels = Int(ceil(220 * max(2.0, scale)))
+
+        ZStack {
+            if let fileURL = localFileURL {
+                let cacheKey = NoteMediaThumbnailCenter.shared.makeCacheKey(
+                    fileURL: fileURL,
+                    isVideo: isVideo,
+                    maxPixelSize: targetPixels
+                )
+                let resolved = loadedImage ?? NoteMediaThumbnailCenter.shared.cachedImage(forKey: cacheKey)
+
+                if let uiImage = resolved {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity)
+                        .frame(height: height)
+                        .clipped()
+                } else {
+                    ZStack {
+                        HandworkStyle.softFill
+                        if loadFinished {
+                            Image(systemName: isVideo ? "film" : "photo")
+                                .font(.system(size: 22, weight: .medium))
+                                .foregroundStyle(HandworkStyle.textTertiary)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: height)
+                }
+
+                if isVideo {
+                    ZStack {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 38, height: 38)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.white)
+                            .offset(x: 1)
+                    }
+                    .shadow(color: .black.opacity(0.24), radius: 5, y: 2)
+                }
+            } else {
+                VStack(spacing: 4) {
+                    Image(systemName: "icloud.and.arrow.down")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(HandworkStyle.inkAccent)
+                    Text("图床待同步")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(HandworkStyle.textTertiary)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: height * 0.85)
+                .background(HandworkStyle.softFill)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: localFileURL != nil ? height : height * 0.85)
+        .clipped()
+        .task(id: "\(fileName)_\(localFileURL != nil)") {
+            loadFinished = false
+            guard let fileURL = localFileURL else {
+                loadedImage = nil
+                loadFinished = true
+                return
+            }
+            let image = await NoteMediaThumbnailCenter.shared.loadThumbnail(
+                fileURL: fileURL,
+                isVideo: isVideo,
+                maxPixelSize: CGFloat(targetPixels)
+            )
+            loadedImage = image
+            loadFinished = true
+        }
     }
 }
 
@@ -875,9 +1058,10 @@ private struct NoteImmersionWorkspaceView: View {
     @State private var showCameraCapture: Bool = false
     @State private var cameraCaptureVideo: Bool = false
 
-    // 全屏图片双指缩放灯箱与视频快速预览
+    // 全屏图片双指缩放灯箱、视频快速预览与编辑态图床胶片折叠状态
     @State private var lightboxItem: NoteLightboxItem? = nil
     @State private var videoPreviewItem: NoteVideoSheetItem? = nil
+    @State private var isFilmstripExpanded: Bool = false
 
     // 代码块复制微反馈与自动防抖保存任务
     @State private var copiedCodeBlockIndex: Int? = nil
@@ -947,7 +1131,6 @@ private struct NoteImmersionWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             topMinimalNavigationBar
-            HandworkDivider()
 
             if canvasMode == .edit {
                 framelessPaperEditorCanvas
@@ -955,7 +1138,7 @@ private struct NoteImmersionWorkspaceView: View {
                 magazineReaderCanvas
             }
         }
-        .background(HandworkStyle.surface)
+        .background(HandworkStyle.paperCanvas.ignoresSafeArea())
         .onAppear {
             bootstrapFromRecord()
         }
@@ -1005,17 +1188,10 @@ private struct NoteImmersionWorkspaceView: View {
         }
     }
 
-    // ─── 顶部极简导航栏
+    // ─── 顶部极简导航栏（返回 + 中间紧凑阅读/编辑切换 + 置顶 + 更多菜单）
 
     private var topMinimalNavigationBar: some View {
-        let hairline = HandworkStyle.hairline(scale)
-        let mediaCount = currentMediaRefs.count
-        let statsText = mediaCount > 0
-            ? "\(readableCharCount) 字 · \(mediaCount) 媒体"
-            : "\(readableCharCount) 字"
-
-        return HStack(spacing: 8) {
-            // 左侧返回按钮（自动保存当前修改并触发后台增量同步）
+        HStack(spacing: 8) {
             Button {
                 isTitleFocused = false
                 isBodyFocused = false
@@ -1024,113 +1200,93 @@ private struct NoteImmersionWorkspaceView: View {
                 persistChangesIfNeeded()
                 onBack()
             } label: {
-                HStack(spacing: 3.5) {
+                HStack(spacing: 3) {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 14, weight: .bold))
-                    Text("返回")
                         .font(.system(size: 14.5, weight: .semibold))
+                    Text("笔记")
+                        .font(.system(size: 15, weight: .medium))
                 }
                 .foregroundStyle(HandworkStyle.inkAccent)
-                .padding(.vertical, 6)
-                .padding(.trailing, 6)
+                .frame(minHeight: 36)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            // 中间实时字数统计与图床媒体计数微胶囊
-            Text(statsText)
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(HandworkStyle.textSecondary)
-                .padding(.horizontal, 8.5)
-                .padding(.vertical, 3.5)
-                .background(HandworkStyle.softFill, in: Capsule())
-                .lineLimit(1)
+            Spacer(minLength: 4)
+
+            compactModeSwitchPill
 
             Spacer(minLength: 4)
 
-            // 右侧置顶图钉切换按钮
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                isPinned.toggle()
-                persistChangesIfNeeded(force: true)
-            } label: {
-                Image(systemName: isPinned ? "pin.fill" : "pin")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(isPinned ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                    .frame(width: 31, height: 31)
-                    .background(
-                        isPinned ? HandworkStyle.softAccent : HandworkStyle.canvas,
-                        in: Circle()
-                    )
-                    .overlay {
-                        Circle()
-                            .strokeBorder(
-                                isPinned ? HandworkStyle.accent.opacity(0.35) : HandworkStyle.stroke,
-                                lineWidth: hairline
-                            )
-                    }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isPinned ? "取消置顶此笔记" : "置顶此笔记")
-
-            // 紧凑精致的 阅读 / 编辑 胶囊切换器
-            compactModeSwitchPill
-
-            // 更多菜单（复制全文、导出标准笔记文件、删除笔记）
-            Menu {
+            HStack(spacing: 2) {
                 Button {
-                    persistChangesIfNeeded()
-                    let fullMarkdown = "# \(resolvedTitle)\n\n\(bodyText)"
-                    UIPasteboard.general.string = fullMarkdown
-                    viewModel.showToast("已复制全文内容")
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    isPinned.toggle()
+                    persistChangesIfNeeded(force: true)
                 } label: {
-                    Label("复制全文（含格式）", systemImage: "doc.on.doc")
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(isPinned ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPinned ? "取消置顶" : "置顶笔记")
 
-                if FileManager.default.fileExists(atPath: markdownFileExportURL.path) {
-                    ShareLink(
-                        item: markdownFileExportURL,
-                        preview: SharePreview("\(resolvedTitle).md", image: Image(systemName: "doc.richtext"))
-                    ) {
-                        Label("导出 .md 文件", systemImage: "square.and.arrow.up")
+                Menu {
+                    Section("\(readableCharCount) 字 · \(currentMediaRefs.count) 项图床媒体") {
+                        Button {
+                            persistChangesIfNeeded()
+                            let fullMarkdown = "# \(resolvedTitle)\n\n\(bodyText)"
+                            UIPasteboard.general.string = fullMarkdown
+                            viewModel.showToast("已复制 Markdown 全文")
+                        } label: {
+                            Label("复制 Markdown", systemImage: "doc.on.doc")
+                        }
+
+                        if FileManager.default.fileExists(atPath: markdownFileExportURL.path) {
+                            ShareLink(
+                                item: markdownFileExportURL,
+                                preview: SharePreview("\(resolvedTitle).md", image: Image(systemName: "doc.richtext"))
+                            ) {
+                                Label("导出 .md 文件", systemImage: "square.and.arrow.up")
+                            }
+                        }
+
+                        Button {
+                            persistChangesIfNeeded()
+                            Task { await viewModel.syncNotesNow(silent: false) }
+                        } label: {
+                            Label("立即同步图床", systemImage: "arrow.triangle.2.circlepath")
+                        }
                     }
-                }
 
-                Button {
-                    persistChangesIfNeeded()
-                    Task {
-                        await viewModel.syncNotesNow(silent: false)
+                    Divider()
+
+                    Button(role: .destructive) {
+                        autoSaveTask?.cancel()
+                        viewModel.softDeleteDeskRecord(id: note.id)
+                        onBack()
+                    } label: {
+                        Label("删除笔记", systemImage: "trash")
                     }
                 } label: {
-                    Label("立即同步图床", systemImage: "arrow.triangle.2.circlepath")
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(HandworkStyle.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
                 }
-
-                Divider()
-
-                Button(role: .destructive) {
-                    autoSaveTask?.cancel()
-                    viewModel.softDeleteDeskRecord(id: note.id)
-                    onBack()
-                } label: {
-                    Label("删除此笔记", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(HandworkStyle.textSecondary)
-                    .frame(width: 31, height: 31)
-                    .contentShape(Rectangle())
+                .accessibilityLabel("更多笔记操作")
             }
-            .accessibilityLabel("更多笔记操作")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(HandworkStyle.surface)
+        .frame(height: 48)
+        .background(HandworkStyle.paperCanvas)
     }
 
-    /// 紧凑高定「阅读 / 编辑」双态滑动胶囊切换器。
+    /// 紧凑无框「阅读 / 编辑」双态柔和浮选胶囊。
     private var compactModeSwitchPill: some View {
-        let hairline = HandworkStyle.hairline(scale)
         let modes: [(mode: NoteCanvasMode, title: String, icon: String)] = [
             (.read, "阅读", "book"),
             (.edit, "编辑", "pencil.line")
@@ -1157,19 +1313,16 @@ private struct NoteImmersionWorkspaceView: View {
                         Image(systemName: item.icon)
                             .font(.system(size: 11, weight: selected ? .semibold : .medium))
                         Text(item.title)
-                            .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                     }
-                    .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5.5)
+                    .foregroundStyle(selected ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
                     .background {
                         if selected {
                             Capsule()
-                                .fill(HandworkStyle.softAccent)
-                                .overlay {
-                                    Capsule()
-                                        .strokeBorder(HandworkStyle.accent.opacity(0.38), lineWidth: hairline)
-                                }
+                                .fill(HandworkStyle.pillSelectedSurface)
+                                .shadow(color: .black.opacity(0.06), radius: 3.5, y: 1)
                                 .matchedGeometryEffect(id: "note_mode_pill", in: modeSwitchNamespace)
                         }
                     }
@@ -1178,23 +1331,17 @@ private struct NoteImmersionWorkspaceView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(2.5)
-        .background(HandworkStyle.canvas, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                .allowsHitTesting(false)
-        }
+        .padding(3)
+        .background(HandworkStyle.pillTrack, in: Capsule())
     }
 
-    // ─── 编辑态：纯净温润无框纸张画布
+    // ─── 编辑态：微暖象牙纸无框沉浸画布
 
     private var framelessPaperEditorCanvas: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 顶部一体化纸张头部：二十三号无框大标题、交互式标签胶囊流与极细分割线
             VStack(alignment: .leading, spacing: 11) {
                 TextField("无标题笔记", text: $title, axis: .vertical)
-                    .font(.system(size: 23, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
                     .foregroundStyle(HandworkStyle.textPrimary)
                     .lineLimit(1...3)
                     .focused($isTitleFocused)
@@ -1205,38 +1352,34 @@ private struct NoteImmersionWorkspaceView: View {
 
                 interactiveTagFlowSection
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 16)
-            .padding(.bottom, 13)
+            .padding(.horizontal, 22)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
 
-            HandworkDivider()
-                .padding(.horizontal, 20)
-
-            // 分割线下方：全屏无边框沉浸式书写画布
             ZStack(alignment: .topLeading) {
                 if bodyText.isEmpty {
-                    Text("开始书写 Markdown，或通过下方工具栏插入相册原图与视频…")
-                        .font(.system(size: 15.5))
+                    Text("写下你的想法，或通过下方工具条插入相册原图与视频…")
+                        .font(.system(size: 16))
                         .foregroundStyle(HandworkStyle.textTertiary)
-                        .lineSpacing(6)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 14)
+                        .lineSpacing(7)
+                        .padding(.horizontal, 22)
+                        .padding(.top, 12)
                         .allowsHitTesting(false)
                 }
 
                 TextEditor(text: $bodyText)
                     .focused($isBodyFocused)
-                    .font(.system(size: 15.5))
+                    .font(.system(size: 16))
                     .foregroundStyle(HandworkStyle.textPrimary)
-                    .lineSpacing(6)
+                    .lineSpacing(7)
                     .scrollContentBackground(.hidden)
-                    .padding(.horizontal, 15)
-                    .padding(.top, 6)
+                    .padding(.horizontal, 17)
+                    .padding(.top, 4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(HandworkStyle.surface)
+        .background(HandworkStyle.paperCanvas)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             floatingBottomCreationDock
         }
@@ -1360,52 +1503,40 @@ private struct NoteImmersionWorkspaceView: View {
         }
     }
 
-    /// 底部悬浮创作舱（上方：已插入图床媒体的五十四点方形胶片缩略图条；下方：悬浮毛玻璃快捷创作工具栏）。
+    /// 贴合键盘上方的悬浮毛玻璃圆角单行创作工具条（大幅释放写作视野；已插媒体按需折叠展开）。
     private var floatingBottomCreationDock: some View {
-        let hairline = HandworkStyle.hairline(scale)
         let refs = currentMediaRefs
+        let barShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
 
         return VStack(spacing: 8) {
-            // 已插入图床媒体的横向缩略图胶片预览条
-            if !refs.isEmpty {
+            if !refs.isEmpty && isFilmstripExpanded {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(refs, id: \.path) { ref in
                             insertedMediaFilmstripCell(for: ref)
                         }
                     }
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(.ultraThinMaterial, in: HandworkStyle.shape(14))
-                .overlay {
-                    HandworkStyle.shape(14)
-                        .strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                        .allowsHitTesting(false)
-                }
+                .background(.ultraThinMaterial, in: HandworkStyle.shape(18))
                 .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            // 悬浮圆角毛玻璃材质快捷创作工具栏
             HStack(spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5.5) {
+                    HStack(spacing: 5) {
                         syntaxKeycapButton("H1") { insertLinePrefix("# ") }
                         syntaxKeycapButton("H2") { insertLinePrefix("## ") }
-                        syntaxKeycapButton("B", boldFont: true) { insertInlineSnippet("**重点内容**") }
+                        syntaxKeycapButton("B", boldFont: true) { insertInlineSnippet("**重点**") }
                         syntaxKeycapButton("清单", symbol: "checklist") { insertLinePrefix("- [ ] ") }
                         syntaxKeycapButton("引用", symbol: "text.quote") { insertLinePrefix("> ") }
                         syntaxKeycapButton("代码", symbol: "chevron.left.forwardslash.chevron.right") {
-                            insertBlockSnippet("```swift\n// 在此编写代码\n```")
+                            insertBlockSnippet("```swift\n\n```")
                         }
                         syntaxKeycapButton("分割线") { insertBlockSnippet("---") }
 
-                        HandworkDivider(vertical: true)
-                            .frame(height: 18)
-                            .padding(.horizontal, 2)
-
-                        // 带柔和色彩底座的相册插图按钮
                         PhotosPicker(
                             selection: $selectedPhotoItems,
                             maxSelectionCount: 6,
@@ -1413,13 +1544,12 @@ private struct NoteImmersionWorkspaceView: View {
                         ) {
                             MediaToolbarCapsuleView(
                                 title: "插图",
-                                symbol: "photo.on.rectangle.angled",
+                                symbol: "photo",
                                 tone: .media
                             )
                         }
                         .disabled(isImportingMedia)
 
-                        // 带柔和色彩底座的相册视频按钮
                         PhotosPicker(
                             selection: $selectedVideoItem,
                             matching: .videos
@@ -1432,7 +1562,6 @@ private struct NoteImmersionWorkspaceView: View {
                         }
                         .disabled(isImportingMedia)
 
-                        // 真机支持相机时额外显示拍照与录像按钮
                         if UIImagePickerController.isSourceTypeAvailable(.camera) {
                             Button {
                                 cameraCaptureVideo = false
@@ -1440,7 +1569,7 @@ private struct NoteImmersionWorkspaceView: View {
                             } label: {
                                 MediaToolbarCapsuleView(
                                     title: "拍照",
-                                    symbol: "camera.fill",
+                                    symbol: "camera",
                                     tone: .media
                                 )
                             }
@@ -1453,7 +1582,7 @@ private struct NoteImmersionWorkspaceView: View {
                             } label: {
                                 MediaToolbarCapsuleView(
                                     title: "录像",
-                                    symbol: "video.fill",
+                                    symbol: "video",
                                     tone: .accent
                                 )
                             }
@@ -1462,17 +1591,37 @@ private struct NoteImmersionWorkspaceView: View {
                         }
 
                         if isImportingMedia {
-                            HStack(spacing: 5) {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                Text("导入图床…")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(HandworkStyle.textSecondary)
-                            }
-                            .padding(.horizontal, 8)
+                            ProgressView()
+                                .controlSize(.mini)
+                                .padding(.horizontal, 6)
                         }
                     }
-                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                }
+
+                if !refs.isEmpty {
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                            isFilmstripExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: isFilmstripExpanded ? "photo.stack.fill" : "photo.stack")
+                                .font(.system(size: 11.5, weight: .semibold))
+                            Text(String(refs.count))
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        }
+                        .foregroundStyle(isFilmstripExpanded ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                        .padding(.horizontal, 9)
+                        .frame(height: 30)
+                        .background(
+                            isFilmstripExpanded ? HandworkStyle.softAccent : HandworkStyle.softFill,
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isFilmstripExpanded ? "收起已插入图床媒体" : "展开已插入图床媒体")
                 }
 
                 if isBodyFocused || isTitleFocused || isNewTagFocused {
@@ -1485,25 +1634,20 @@ private struct NoteImmersionWorkspaceView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(HandworkStyle.textSecondary)
                             .frame(width: 30, height: 30)
-                            .background(HandworkStyle.softFill.opacity(0.85), in: Circle())
+                            .background(HandworkStyle.softFill, in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("收起软键盘")
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7.5)
-            .background(.ultraThinMaterial, in: HandworkStyle.shape(16))
-            .overlay {
-                HandworkStyle.shape(16)
-                    .strokeBorder(HandworkStyle.strokeStrong.opacity(0.75), lineWidth: hairline)
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+            .background(.ultraThinMaterial, in: barShape)
+            .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
         }
         .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 
     /// 胶片条单枚五十四点圆角媒体缩略图（点击全屏预览，右上角小删除角标，长按支持复制引用语法）。
@@ -1627,12 +1771,11 @@ private struct NoteImmersionWorkspaceView: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                // 顶部无框大标题与元数据标签流
                 VStack(alignment: .leading, spacing: 11) {
                     Text(verbatim: resolvedTitle)
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(HandworkStyle.textPrimary)
-                        .lineSpacing(3)
+                        .lineSpacing(4)
                         .textSelection(.enabled)
 
                     NoteTagFlowLayout(horizontalSpacing: 6.5, verticalSpacing: 6.5) {
@@ -1651,16 +1794,13 @@ private struct NoteImmersionWorkspaceView: View {
                         }
                     }
                 }
-                .padding(.top, 18)
-                .padding(.bottom, 15)
-
-                HandworkDivider()
-                    .padding(.bottom, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 14)
 
                 if blocks.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("此笔记尚无正文内容。")
-                            .font(.system(size: 15))
+                            .font(.system(size: 15.5))
                             .foregroundStyle(HandworkStyle.textSecondary)
 
                         Button {
@@ -1675,18 +1815,18 @@ private struct NoteImmersionWorkspaceView: View {
                     }
                     .padding(.top, 6)
                 } else {
-                    VStack(alignment: .leading, spacing: 13) {
+                    VStack(alignment: .leading, spacing: 14) {
                         ForEach(blocks) { entry in
                             renderReaderBlock(entry)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 48)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 52)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(HandworkStyle.surface)
+        .background(HandworkStyle.paperCanvas)
     }
 
     /// 逐块精细渲染结构化富文本、交互式任务复选框、可复制代码块以及本地图床原图与内联视频。

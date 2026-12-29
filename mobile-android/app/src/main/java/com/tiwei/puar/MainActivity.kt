@@ -7,13 +7,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,15 +56,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
-import com.tiwei.puar.protocol.SyncDeskRecord
 import com.tiwei.puar.repository.PuarWorkspaceContainer
 import com.tiwei.puar.ui.clipboard.ClipboardTabScreen
 import com.tiwei.puar.ui.components.HandworkBottomDock
 import com.tiwei.puar.ui.components.HandworkDockTabSpec
-import com.tiwei.puar.ui.components.HandworkTopBar
 import com.tiwei.puar.ui.organizer.NotesTabScreen
 import com.tiwei.puar.ui.organizer.TodoTabScreen
 import com.tiwei.puar.ui.pairing.PairingAndConnectionSheet
+import com.tiwei.puar.ui.settings.SettingsScreen
 import com.tiwei.puar.ui.theme.LocalHandworkColors
 import com.tiwei.puar.ui.theme.PuarHandworkTheme
 import com.tiwei.puar.ui.transfer.TransferTabScreen
@@ -66,12 +71,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Puar Android 原生旗舰客户端主界面 Activity：
- * - 统一承载「快传」「待办」「笔记」「剪贴板」四大 Handwork 模块；
- * - 实时响应 6 套桌面端同款主题色动态切换；
- * - 接收从其他应用发起的「分享到 Puar」（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）直达发送；
- * - 接收 `puardrop://pair?...` 一键授权配对；
- * - 前台恢复时自动触发同局域网无感重连与双向同步。
+ * Puar Android 原生消费级客户端主界面 Activity：
+ * - 承载「快传」「待办」「笔记」「剪贴板」四大 Tab，各 Tab 拥有干净克制的原生顶栏；
+ * - 实时响应 6 套官方主题色与系统深浅色切换；
+ * - 完整接收外部应用的「分享到 Puar」（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）、`puardrop://pair?...` 配对深链与快捷磁贴跳转；
+ * - 前台恢复时自动静默探测并无感重连已绑定的 Mac。
  */
 class MainActivity : ComponentActivity() {
     private val requestedTabFlow = MutableStateFlow<Int?>(null)
@@ -179,18 +183,19 @@ private fun PuarMainRootScreen(
     onConsumeRequestedTab: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
-    val connectionState by workspace.connectionState.collectAsState()
     val outboxItems by workspace.outboxItems.collectAsState()
-    val deskRecords by workspace.activeDeskRecords.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
+    var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showPairingSheet by remember { mutableStateOf(false) }
     var jumpToNoteId by remember { mutableStateOf<String?>(null) }
+    var isNoteDetailOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
             currentTab = requestedTab
+            showSettingsScreen = false
             onConsumeRequestedTab()
         }
     }
@@ -201,12 +206,9 @@ private fun PuarMainRootScreen(
         }
     }
 
+    // 仅在电脑存在待接收文件时给「快传」展示数字角标，其他 Tab 保持清爽干净
     val pendingOutboxCount = outboxItems.size
-    val activeTodoCount = remember(deskRecords) {
-        deskRecords.count { it.kind == SyncDeskRecord.KIND_TODO && it.completed == null }
-    }
-
-    val dockTabs = remember(pendingOutboxCount, activeTodoCount) {
+    val dockTabs = remember(pendingOutboxCount) {
         listOf(
             HandworkDockTabSpec(
                 title = "快传",
@@ -218,7 +220,6 @@ private fun PuarMainRootScreen(
                 title = "待办",
                 icon = Icons.Outlined.CheckCircle,
                 selectedIcon = Icons.Filled.CheckCircle,
-                badgeCount = activeTodoCount,
             ),
             HandworkDockTabSpec(
                 title = "笔记",
@@ -233,91 +234,111 @@ private fun PuarMainRootScreen(
         )
     }
 
-    val moduleTitle = when (currentTab) {
-        0 -> "快传"
-        1 -> "待办"
-        2 -> "笔记"
-        else -> "剪贴板"
-    }
-
-    Scaffold(
-        containerColor = hw.canvas,
-        snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState) { data ->
-                Row(
-                    modifier = Modifier
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .shadow(4.dp, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(hw.surfaceElevated)
-                        .border(0.8.dp, hw.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(hw.canvas),
+    ) {
+        Scaffold(
+            containerColor = hw.canvas,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Row(
                         modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(hw.accent),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = data.visuals.message,
-                        color = hw.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .shadow(if (hw.isDark) 2.dp else 4.dp, RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(hw.surfaceElevated)
+                            .border(0.8.dp, hw.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(hw.accent),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = data.visuals.message,
+                            color = hw.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
-            }
-        },
-        topBar = {
-            HandworkTopBar(
-                moduleTitle = moduleTitle,
-                connectionState = connectionState,
-                onConnectionClick = { showPairingSheet = true },
-            )
-        },
-        bottomBar = {
-            HandworkBottomDock(
-                tabs = dockTabs,
-                selectedIndex = currentTab,
-                onSelectTab = { currentTab = it },
-            )
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            Crossfade(
-                targetState = currentTab,
-                animationSpec = tween(durationMillis = 180),
-                label = "puar_main_tab",
-            ) { tabIdx ->
-                when (tabIdx) {
-                    0 -> TransferTabScreen(
-                        workspace = workspace,
-                        onRequestPairSheet = { showPairingSheet = true },
-                    )
-                    1 -> TodoTabScreen(
-                        workspace = workspace,
-                        onJumpToNote = { noteId ->
-                            jumpToNoteId = noteId
-                            currentTab = 2
+            },
+            bottomBar = {
+                if (!(currentTab == 2 && isNoteDetailOpen)) {
+                    HandworkBottomDock(
+                        tabs = dockTabs,
+                        selectedIndex = currentTab,
+                        onSelectTab = { index ->
+                            if (index != 2) isNoteDetailOpen = false
+                            currentTab = index
                         },
                     )
-                    2 -> NotesTabScreen(
-                        workspace = workspace,
-                        externalSelectedNoteId = jumpToNoteId,
-                        onClearExternalSelection = { jumpToNoteId = null },
-                    )
-                    else -> ClipboardTabScreen(workspace = workspace)
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                Crossfade(
+                    targetState = currentTab,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "主模块切换过渡",
+                ) { tabIdx ->
+                    when (tabIdx) {
+                        0 -> TransferTabScreen(
+                            workspace = workspace,
+                            onRequestPairSheet = { showPairingSheet = true },
+                            onOpenSettings = { showSettingsScreen = true },
+                        )
+                        1 -> TodoTabScreen(
+                            workspace = workspace,
+                            onJumpToNote = { noteId ->
+                                jumpToNoteId = noteId
+                                currentTab = 2
+                            },
+                            onOpenSettings = { showSettingsScreen = true },
+                        )
+                        2 -> NotesTabScreen(
+                            workspace = workspace,
+                            externalSelectedNoteId = jumpToNoteId,
+                            onClearExternalSelection = { jumpToNoteId = null },
+                            onDetailModeChanged = { opened -> isNoteDetailOpen = opened },
+                            onOpenSettings = { showSettingsScreen = true },
+                        )
+                        else -> ClipboardTabScreen(
+                            workspace = workspace,
+                            onOpenSettings = { showSettingsScreen = true },
+                            onRequestPairSheet = { showPairingSheet = true },
+                        )
+                    }
                 }
             }
         }
+
+        // 统一二级「设置中心」全屏页面
+        AnimatedVisibility(
+            visible = showSettingsScreen,
+            enter = fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 5 },
+            exit = fadeOut(tween(160)) + slideOutHorizontally(tween(200)) { it / 5 },
+        ) {
+            SettingsScreen(
+                workspace = workspace,
+                onBack = { showSettingsScreen = false },
+                onOpenPairingSheet = { showPairingSheet = true },
+            )
+        }
     }
 
+    // 独立「设备连接与配对」模态抽屉
     if (showPairingSheet) {
         PairingAndConnectionSheet(
             workspace = workspace,

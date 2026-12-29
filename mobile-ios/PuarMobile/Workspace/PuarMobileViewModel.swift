@@ -1245,6 +1245,49 @@ final class PuarMobileViewModel {
         return dir.appendingPathComponent("\(UUID().uuidString.prefix(6))_\(safe)", isDirectory: false)
     }
 
+    /// 本地目录真实存储占用统计摘要（供设置中心展示）。
+    func computeLocalStorageSummary() -> PuarLocalStorageSummary {
+        let notesStats = Self.directoryFileStats(at: notesVault.notesDirURL)
+        let mediaStats = Self.directoryFileStats(at: notesVault.mediaDirURL)
+        let receivedStats = Self.directoryFileStats(at: sharedStorage.receivedFilesDirURL)
+        let clipboardStats = Self.directoryFileStats(at: sharedStorage.clipboardMediaDirURL)
+        let activeNoteCount = activeDeskRecords.filter { $0.kind == SyncDeskRecord.kindNote }.count
+
+        return PuarLocalStorageSummary(
+            noteCount: max(activeNoteCount, notesStats.count),
+            notesBytes: notesStats.bytes,
+            noteMediaCount: mediaStats.count,
+            noteMediaBytes: mediaStats.bytes,
+            receivedFileCount: receivedStats.count,
+            receivedFileBytes: receivedStats.bytes,
+            clipboardMediaCount: clipboardStats.count,
+            clipboardMediaBytes: clipboardStats.bytes
+        )
+    }
+
+    private static func directoryFileStats(at dirURL: URL) -> (count: Int, bytes: Int64) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dirURL.path),
+              let enumerator = fm.enumerator(
+                at: dirURL,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+              ) else {
+            return (0, 0)
+        }
+        var fileCount = 0
+        var totalBytes: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else {
+                continue
+            }
+            fileCount += 1
+            totalBytes += Int64(values.fileSize ?? 0)
+        }
+        return (fileCount, totalBytes)
+    }
+
     private static func makeJPEGThumbnailBase64Under24KB(from image: UIImage) -> String? {
         let maxSide: CGFloat = 220
         let scaleRatio = min(1.0, maxSide / max(image.size.width, image.size.height, 1))
@@ -1264,5 +1307,27 @@ final class PuarMobileViewModel {
             quality -= 0.14
         }
         return resized.jpegData(compressionQuality: 0.2)?.base64EncodedString()
+    }
+}
+
+/// 本地目录（笔记库、本地图床媒体、已接收文件与剪贴板媒体缓存）的真实磁盘占用摘要。
+struct PuarLocalStorageSummary: Sendable, Equatable {
+    var noteCount: Int = 0
+    var notesBytes: Int64 = 0
+    var noteMediaCount: Int = 0
+    var noteMediaBytes: Int64 = 0
+    var receivedFileCount: Int = 0
+    var receivedFileBytes: Int64 = 0
+    var clipboardMediaCount: Int = 0
+    var clipboardMediaBytes: Int64 = 0
+
+    /// 笔记文稿与本地图床媒体合计占用字节数。
+    var notesVaultTotalBytes: Int64 {
+        notesBytes + noteMediaBytes
+    }
+
+    /// 全部本地持久化目录合计占用字节数。
+    var totalBytes: Int64 {
+        notesBytes + noteMediaBytes + receivedFileBytes + clipboardMediaBytes
     }
 }

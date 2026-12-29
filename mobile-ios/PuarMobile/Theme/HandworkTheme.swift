@@ -113,14 +113,17 @@ enum HandworkStyle {
         return dynamicColor(light: tone.light, dark: tone.dark)
     }
 
-    // ─── 画布、表面、描边与文字层次（1:1 对齐桌面端 HEX）
+    // ─── 画布、表面、描边与文字层次（澎湃暖纸 × Apple HIG 顶级色板）
 
-    static let canvas = dynamicColor(light: 0xF4F5F3, dark: 0x161918)
-    static let surface = dynamicColor(light: 0xFFFFFF, dark: 0x1F2422)
-    static let surfaceElevated = dynamicColor(light: 0xFAFBFA, dark: 0x262C29)
-    static let softFill = dynamicColor(light: 0xEEF1EE, dark: 0x252B28)
-    static let stroke = dynamicColor(light: 0xE1E6E2, dark: 0x333B37)
-    static let strokeStrong = dynamicColor(light: 0xCDD5CF, dark: 0x45504A)
+    static let canvas = dynamicColor(light: 0xF4F4F2, dark: 0x0E0F0F)
+    static let paperCanvas = dynamicColor(light: 0xFAF9F6, dark: 0x111211)
+    static let surface = dynamicColor(light: 0xFFFFFF, dark: 0x1B1C1B)
+    static let surfaceElevated = dynamicColor(light: 0xFAFBF9, dark: 0x222423)
+    static let softFill = dynamicColor(light: 0xECECE9, dark: 0x232423)
+    static let pillTrack = dynamicColor(light: 0xE9E9E6, dark: 0x1E1F1E)
+    static let pillSelectedSurface = dynamicColor(light: 0xFFFFFF, dark: 0x2F3130)
+    static let stroke = dynamicColor(light: 0xE6E6E2, dark: 0x2A2C2B)
+    static let strokeStrong = dynamicColor(light: 0xD2D3CE, dark: 0x3A3D3B)
 
     static let textPrimary = dynamicColor(light: 0x181C1A, dark: 0xEEF2F0)
     static let textSecondary = dynamicColor(light: 0x5E6862, dark: 0x9CA8A2)
@@ -158,14 +161,14 @@ enum HandworkStyle {
         static let checkerAlternate = HandworkStyle.dynamicColor(light: 0xDADADA, dark: 0x515151)
     }
 
-    // ─── 连续曲率圆角、物理像素极细描边与阴影
+    // ─── 连续曲率大圆角、物理像素极细描边与柔和漫反射阴影
 
     enum Radius {
-        static let panel: CGFloat = 18
-        static let card: CGFloat = 15
-        static let field: CGFloat = 11
-        static let button: CGFloat = 9
-        static let small: CGFloat = 6
+        static let panel: CGFloat = 22
+        static let card: CGFloat = 20
+        static let field: CGFloat = 14
+        static let button: CGFloat = 12
+        static let small: CGFloat = 8
     }
 
     static func shape(_ radius: CGFloat) -> RoundedRectangle {
@@ -177,7 +180,7 @@ enum HandworkStyle {
     }
 
     static func shadowColor(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .clear : .black.opacity(0.035)
+        scheme == .dark ? .clear : .black.opacity(0.045)
     }
 
     // ─── 字体层级
@@ -310,9 +313,9 @@ enum HandworkTone: Sendable {
 
 // ─── 四、桌面端 1:1 复刻的 iOS 高定 Handwork 原子组件库
 
-/// 1. `HandworkCard`：15pt 连续曲率圆角、`1 / displayScale` 物理像素极细描边、浅色微阴影、深色顶部微高光渐变内描边。
+/// 1. `HandworkCard`：20pt 连续曲率无框纯白大圆角浮卡（浅色模式零生硬外框，以柔和漫反射微阴影自然浮出；深色模式配微弱内高光描边）。
 struct HandworkCard<Content: View>: View {
-    var padding: CGFloat = 15
+    var padding: CGFloat = 16
     var cornerRadius: CGFloat = HandworkStyle.Radius.card
     var elevated: Bool = false
     var customFill: Color? = nil
@@ -323,7 +326,7 @@ struct HandworkCard<Content: View>: View {
     @Environment(\.displayScale) private var scale
 
     init(
-        padding: CGFloat = 15,
+        padding: CGFloat = 16,
         cornerRadius: CGFloat = HandworkStyle.Radius.card,
         elevated: Bool = false,
         fill: Color? = nil,
@@ -341,7 +344,6 @@ struct HandworkCard<Content: View>: View {
     var body: some View {
         let shape = HandworkStyle.shape(cornerRadius)
         let resolvedFill = customFill ?? (elevated ? HandworkStyle.surfaceElevated : HandworkStyle.surface)
-        let resolvedStroke = customStroke ?? HandworkStyle.stroke
         let hairline = HandworkStyle.hairline(scale)
 
         VStack(alignment: .leading, spacing: 0) {
@@ -353,30 +355,23 @@ struct HandworkCard<Content: View>: View {
             shape.fill(resolvedFill)
                 .shadow(
                     color: HandworkStyle.shadowColor(for: scheme),
-                    radius: elevated ? 6 : 2.5,
-                    y: elevated ? 2.5 : 1
+                    radius: elevated ? 11 : 8,
+                    y: elevated ? 3.5 : 2
                 )
         }
         .overlay {
-            shape.strokeBorder(resolvedStroke, lineWidth: hairline)
-                .allowsHitTesting(false)
-            if scheme == .dark {
-                shape.inset(by: hairline)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.058), .clear],
-                            startPoint: .top,
-                            endPoint: .center
-                        ),
-                        lineWidth: hairline
-                    )
+            if let customStroke {
+                shape.strokeBorder(customStroke, lineWidth: hairline)
+                    .allowsHitTesting(false)
+            } else if scheme == .dark {
+                shape.strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
                     .allowsHitTesting(false)
             }
         }
     }
 }
 
-/// 2. `HandworkSegmentedPicker`：1:1 复刻桌面端 `matchedGeometryEffect` 弹性滑动分段器（带底槽细描边、柔和主题选中块与数字计数微胶囊）。
+/// 2. `HandworkSegmentedPicker`：全圆角无边框柔和浮选胶囊轨（选中项纯净浮白胶囊配微投影，数字计数轻巧伴随无灰框）。
 struct HandworkSegmentedPicker<Selection: Hashable>: View {
     struct Option: Identifiable {
         let value: Selection
@@ -391,12 +386,10 @@ struct HandworkSegmentedPicker<Selection: Hashable>: View {
     var title: String = "分段选择"
 
     @Namespace private var indicatorNamespace
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var scale
 
     var body: some View {
-        let hairline = HandworkStyle.hairline(scale)
-
         HStack(spacing: 3) {
             ForEach(options) { option in
                 let selected = (selection == option.value)
@@ -405,42 +398,37 @@ struct HandworkSegmentedPicker<Selection: Hashable>: View {
                     UISelectionFeedbackGenerator().selectionChanged()
                     selection = option.value
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         if let icon = option.icon {
                             Image(systemName: icon)
                                 .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                                 .accessibilityHidden(true)
                         }
                         Text(verbatim: option.title)
+                            .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
                             .lineLimit(1)
                         if let count = option.count {
                             Text(String(count))
-                                .font(HandworkStyle.micro)
-                                .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    (selected ? HandworkStyle.surface.opacity(0.82) : HandworkStyle.softFill),
-                                    in: Capsule()
-                                )
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .regular).monospacedDigit())
+                                .foregroundStyle(selected ? HandworkStyle.textSecondary : HandworkStyle.textTertiary)
                         }
                     }
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity, minHeight: 31)
+                    .foregroundStyle(selected ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 34)
                     .background {
                         if selected {
-                            HandworkStyle.shape(HandworkStyle.Radius.button)
-                                .fill(HandworkStyle.softAccent)
-                                .overlay {
-                                    HandworkStyle.shape(HandworkStyle.Radius.button)
-                                        .strokeBorder(HandworkStyle.accent.opacity(0.40), lineWidth: hairline)
-                                }
+                            Capsule()
+                                .fill(HandworkStyle.pillSelectedSurface)
+                                .shadow(
+                                    color: scheme == .dark ? .clear : .black.opacity(0.065),
+                                    radius: 4.5,
+                                    y: 1.5
+                                )
                                 .matchedGeometryEffect(id: "handwork_seg_indicator", in: indicatorNamespace)
                         }
                     }
-                    .contentShape(Rectangle())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(option.title)
@@ -449,40 +437,31 @@ struct HandworkSegmentedPicker<Selection: Hashable>: View {
             }
         }
         .padding(3.5)
-        .background(HandworkStyle.canvas, in: HandworkStyle.shape(HandworkStyle.Radius.field))
-        .overlay {
-            HandworkStyle.shape(HandworkStyle.Radius.field)
-                .strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                .allowsHitTesting(false)
-        }
+        .background(HandworkStyle.pillTrack, in: Capsule())
         .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: selection)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
 }
 
-/// 3. `HandworkSearchField`：圆润柔和填充无框感搜索胶囊（聚焦时平滑高亮主题色细边框，带放大镜图标与右侧一键清空按钮）。
+/// 3. `HandworkSearchField`：小米笔记标志性全圆角无边框胶囊搜索栏（高度 42pt，柔和浅灰/深炭填充，零生硬外框）。
 struct HandworkSearchField: View {
     let placeholder: String
     @Binding var text: String
-    var surfaceFill: Color = HandworkStyle.surface
+    var surfaceFill: Color = HandworkStyle.pillTrack
     var onSubmit: (() -> Void)? = nil
 
     @FocusState private var isFocused: Bool
-    @Environment(\.displayScale) private var scale
 
     var body: some View {
-        let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
-        let hairline = HandworkStyle.hairline(scale)
-
-        HStack(spacing: 8) {
+        HStack(spacing: 8.5) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13.5, weight: .medium))
+                .font(.system(size: 14.5, weight: .medium))
                 .foregroundStyle(isFocused ? HandworkStyle.accent : HandworkStyle.textTertiary)
                 .accessibilityHidden(true)
 
             TextField(placeholder, text: $text)
-                .font(.system(size: 14))
+                .font(.system(size: 14.5))
                 .foregroundStyle(HandworkStyle.textPrimary)
                 .focused($isFocused)
                 .submitLabel(.search)
@@ -493,28 +472,21 @@ struct HandworkSearchField: View {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
+                        .font(.system(size: 15))
                         .foregroundStyle(HandworkStyle.textTertiary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清空搜索内容")
             }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 38)
-        .background(surfaceFill, in: shape)
-        .overlay {
-            shape.strokeBorder(
-                isFocused ? HandworkStyle.accent.opacity(0.85) : HandworkStyle.stroke,
-                lineWidth: isFocused ? 1.25 : hairline
-            )
-            .allowsHitTesting(false)
-        }
+        .padding(.horizontal, 15)
+        .frame(height: 42)
+        .background(surfaceFill, in: Capsule())
         .animation(.easeOut(duration: 0.16), value: isFocused)
     }
 }
 
-/// 3b. `HandworkSoftField`：圆润柔和无框感通用输入胶囊（彻底取代简陋的 `.roundedBorder` `TextField`）。
+/// 3b. `HandworkSoftField`：无边框大圆角柔和填充通用输入胶囊。
 struct HandworkSoftField: View {
     let placeholder: String
     @Binding var text: String
@@ -522,20 +494,18 @@ struct HandworkSoftField: View {
     var isSecure: Bool = false
     var keyboardType: UIKeyboardType = .default
     var submitLabel: SubmitLabel = .done
-    var surfaceFill: Color = HandworkStyle.canvas
+    var surfaceFill: Color = HandworkStyle.pillTrack
     var onSubmit: (() -> Void)? = nil
 
     @FocusState private var isFocused: Bool
-    @Environment(\.displayScale) private var scale
 
     var body: some View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
-        let hairline = HandworkStyle.hairline(scale)
 
-        HStack(spacing: 8) {
+        HStack(spacing: 8.5) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(isFocused ? HandworkStyle.accent : HandworkStyle.textTertiary)
                     .frame(width: 18)
                     .accessibilityHidden(true)
@@ -548,7 +518,7 @@ struct HandworkSoftField: View {
                     TextField(placeholder, text: $text)
                 }
             }
-            .font(.system(size: 14))
+            .font(.system(size: 14.5))
             .foregroundStyle(HandworkStyle.textPrimary)
             .keyboardType(keyboardType)
             .focused($isFocused)
@@ -560,28 +530,21 @@ struct HandworkSoftField: View {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
+                        .font(.system(size: 14.5))
                         .foregroundStyle(HandworkStyle.textTertiary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清空输入")
             }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 39)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 42)
         .background(surfaceFill, in: shape)
-        .overlay {
-            shape.strokeBorder(
-                isFocused ? HandworkStyle.accent.opacity(0.85) : HandworkStyle.stroke,
-                lineWidth: isFocused ? 1.25 : hairline
-            )
-            .allowsHitTesting(false)
-        }
         .animation(.easeOut(duration: 0.16), value: isFocused)
     }
 }
 
-/// 4. `HandworkFilterPill`：带可选彩色圆点、SF Symbol 图标与数量角标的圆润胶囊过滤器。
+/// 4. `HandworkFilterPill`：全圆角无边框软胶囊筛选芯片（未选中纯白无框带微影，选中柔和淡底 + 主题色半粗体）。
 struct HandworkFilterPill: View {
     let title: String
     let isSelected: Bool
@@ -591,10 +554,9 @@ struct HandworkFilterPill: View {
     var activeTone: HandworkTone = .accent
     let action: () -> Void
 
-    @Environment(\.displayScale) private var scale
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let hairline = HandworkStyle.hairline(scale)
         let activeInk = activeTone.ink
         let activeFill = activeTone.fill
 
@@ -602,7 +564,7 @@ struct HandworkFilterPill: View {
             UISelectionFeedbackGenerator().selectionChanged()
             action()
         } label: {
-            HStack(spacing: 5.5) {
+            HStack(spacing: 5) {
                 if let dotColor {
                     Circle()
                         .fill(dotColor)
@@ -614,30 +576,25 @@ struct HandworkFilterPill: View {
                 }
 
                 Text(verbatim: title)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? activeInk : HandworkStyle.textSecondary)
                     .lineLimit(1)
 
                 if let count {
                     Text(String(count))
-                        .font(HandworkStyle.micro)
-                        .foregroundStyle(isSelected ? activeInk : HandworkStyle.textTertiary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            isSelected ? HandworkStyle.surface.opacity(0.75) : HandworkStyle.softFill,
-                            in: Capsule()
-                        )
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular).monospacedDigit())
+                        .foregroundStyle(isSelected ? activeInk.opacity(0.85) : HandworkStyle.textTertiary)
                 }
             }
-            .padding(.horizontal, 11.5)
-            .padding(.vertical, 6.5)
-            .background(isSelected ? activeFill : HandworkStyle.surface, in: Capsule())
-            .overlay {
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7.5)
+            .background {
                 Capsule()
-                    .strokeBorder(
-                        isSelected ? activeInk.opacity(0.35) : HandworkStyle.stroke,
-                        lineWidth: hairline
+                    .fill(isSelected ? activeFill : HandworkStyle.surface)
+                    .shadow(
+                        color: (isSelected || scheme == .dark) ? .clear : .black.opacity(0.038),
+                        radius: 4,
+                        y: 1
                     )
             }
         }
@@ -675,7 +632,7 @@ struct HandworkIconTile: View {
     }
 }
 
-/// 6. `HandworkEmptyState`：1:1 复刻桌面端 66pt `RadialGradient` 径向渐变双光环 + 中心 SF Symbol + 温润标题/副标题 + 主行动按钮。
+/// 6. `HandworkEmptyState`：空气感双层主题色弥散光晕圆环 + 精致图标 + 温润标题/副标题 + 主行动按钮。
 struct HandworkEmptyState: View {
     let symbol: String
     let title: String
@@ -684,48 +641,54 @@ struct HandworkEmptyState: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             ZStack {
                 Circle()
                     .fill(
                         RadialGradient(
-                            colors: [HandworkStyle.softAccent, HandworkStyle.softAccent.opacity(0)],
+                            colors: [
+                                HandworkStyle.accent.opacity(0.16),
+                                HandworkStyle.accent.opacity(0.05),
+                                HandworkStyle.accent.opacity(0.0)
+                            ],
                             center: .center,
-                            startRadius: 14,
-                            endRadius: 33
+                            startRadius: 16,
+                            endRadius: 46
                         )
                     )
+                    .frame(width: 92, height: 92)
+
                 Circle()
-                    .strokeBorder(HandworkStyle.accent.opacity(0.22), lineWidth: 1)
-                    .padding(7)
+                    .fill(HandworkStyle.softAccent)
+                    .frame(width: 60, height: 60)
+
                 Image(systemName: symbol)
-                    .font(.system(size: 22, weight: .medium))
+                    .font(.system(size: 24, weight: .medium))
                     .foregroundStyle(HandworkStyle.inkAccent)
             }
-            .frame(width: 66, height: 66)
             .accessibilityHidden(true)
 
             Text(verbatim: title)
-                .font(HandworkStyle.sectionTitle)
+                .font(.system(size: 17.5, weight: .semibold))
                 .foregroundStyle(HandworkStyle.textPrimary)
 
             if let detail {
                 Text(verbatim: detail)
-                    .font(HandworkStyle.bodyFont)
+                    .font(.system(size: 13.5))
                     .foregroundStyle(HandworkStyle.textSecondary)
-                    .lineSpacing(2)
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 310)
+                    .frame(maxWidth: 296)
             }
 
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
                     .buttonStyle(HandworkPrimaryButtonStyle())
-                    .padding(.top, 5)
+                    .padding(.top, 6)
             }
         }
         .multilineTextAlignment(.center)
-        .padding(.vertical, 20)
+        .padding(.vertical, 24)
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
     }
@@ -1253,6 +1216,304 @@ struct PickedMediaTempFile: Transferable, Sendable {
             let dest = folder.appendingPathComponent("\(UUID().uuidString.prefix(8))_\(safeName)")
             try FileManager.default.copyItem(at: received.file, to: dest)
             return PickedMediaTempFile(fileURL: dest, originalFileName: safeName)
+        }
+    }
+}
+
+// ─── 九、四大 Tab 统一克制顶栏、状态设置键与轻薄引导条
+
+/// 顶部大气舒展极简导航栏（左侧 30pt Bold 紧致字距大标题，右侧无框轻图标 + 固定带在线状态点设置齿轮）。
+struct PuarTabTopBar<Trailing: View>: View {
+    let title: String
+    let connectionState: PuarConnectionState
+    let onOpenSettings: () -> Void
+    let trailing: Trailing
+
+    init(
+        title: String,
+        connectionState: PuarConnectionState,
+        onOpenSettings: @escaping () -> Void,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.title = title
+        self.connectionState = connectionState
+        self.onOpenSettings = onOpenSettings
+        self.trailing = trailing()
+    }
+
+    init(
+        title: String,
+        connectionState: PuarConnectionState,
+        onOpenSettings: @escaping () -> Void
+    ) where Trailing == EmptyView {
+        self.init(title: title, connectionState: connectionState, onOpenSettings: onOpenSettings) {
+            EmptyView()
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Text(verbatim: title)
+                .font(.system(size: 30, weight: .bold))
+                .tracking(-0.5)
+                .foregroundStyle(HandworkStyle.textPrimary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 4) {
+                trailing
+
+                PuarSettingsGearButton(
+                    connectionState: connectionState,
+                    action: onOpenSettings
+                )
+            }
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 52)
+        .background(HandworkStyle.canvas)
+    }
+}
+
+/// 顶栏 36pt 轻巧圆形图标按钮（用于搜索、筛选、一键投送剪贴板等高频动作）。
+struct PuarToolbarIconButton: View {
+    let systemImage: String
+    let accessibilityLabel: String
+    var isActive: Bool = false
+    var isSpinning: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: 16.5, weight: .medium))
+                .foregroundStyle(isActive ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                .rotationEffect(.degrees(isSpinning ? 360 : 0))
+                .animation(
+                    isSpinning
+                        ? .linear(duration: 0.9).repeatForever(autoreverses: false)
+                        : .easeOut(duration: 0.2),
+                    value: isSpinning
+                )
+                .frame(width: 36, height: 36)
+                .background(
+                    isActive ? HandworkStyle.softAccent : Color.clear,
+                    in: Circle()
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+/// 固定位于每个 Tab 最右侧的「设置」齿轮按钮，右上角叠一颗 7pt 极克制跨端连接状态圆点。
+struct PuarSettingsGearButton: View {
+    let connectionState: PuarConnectionState
+    let action: () -> Void
+
+    private var statusDotColor: Color? {
+        switch connectionState {
+        case .connected:
+            return HandworkStyle.accent
+        case .searching, .verifying:
+            return HandworkStyle.warning
+        case .authRevoked:
+            return HandworkStyle.danger
+        case .paused:
+            return HandworkStyle.textTertiary.opacity(0.65)
+        case .unpaired:
+            return nil
+        }
+    }
+
+    private var statusAccessibilityText: String {
+        switch connectionState {
+        case let .connected(comp, _, _):
+            return "设置，已连接电脑 \(comp.deviceName)"
+        case let .searching(paired, _):
+            return "设置，正在自动重连 \(paired.deviceName)"
+        case let .verifying(paired, _):
+            return "设置，正在与 \(paired.deviceName) 握手验证"
+        case .authRevoked:
+            return "设置，电脑信任凭证已失效"
+        case .paused:
+            return "设置，跨端连接已暂停"
+        case .unpaired:
+            return "设置，尚未绑定电脑"
+        }
+    }
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(HandworkStyle.textSecondary)
+                    .frame(width: 36, height: 36)
+
+                if let dotColor = statusDotColor {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                        .overlay {
+                            Circle()
+                                .stroke(HandworkStyle.canvas, lineWidth: 1.5)
+                        }
+                        .offset(x: -5.5, y: 6.5)
+                }
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(statusAccessibilityText)
+    }
+}
+
+/// 条件性单行极轻薄无框浮卡引导条（仅未绑定、凭证失效或功能关闭时按需浮现，已连接时零占位）。
+struct PuarSubtleNoticeBanner: View {
+    let icon: String
+    let text: String
+    var tone: HandworkTone = .accent
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        let shape = HandworkStyle.shape(16)
+        let hairline = HandworkStyle.hairline(scale)
+
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tone.ink)
+
+            Text(verbatim: text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(HandworkStyle.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+
+            if let actionTitle, let action {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    action()
+                } label: {
+                    Text(verbatim: actionTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(tone.ink)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(tone.fill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 44)
+        .background {
+            shape.fill(HandworkStyle.surface)
+                .shadow(
+                    color: scheme == .dark ? .clear : .black.opacity(0.042),
+                    radius: 7,
+                    y: 2
+                )
+        }
+        .overlay {
+            if tone == .danger {
+                shape.strokeBorder(HandworkStyle.danger.opacity(0.28), lineWidth: hairline)
+                    .allowsHitTesting(false)
+            } else if scheme == .dark {
+                shape.strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+/// 小米笔记标志性 56pt 完美正圆主题色悬浮按钮（配同色系弥散柔光彩色投影与弹性按压反馈）。
+struct PuarFloatingActionButton: View {
+    let symbol: String
+    let accessibilityLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(HandworkStyle.onAccent)
+                .frame(width: 56, height: 56)
+                .background(
+                    LinearGradient(
+                        colors: [HandworkStyle.accent, HandworkStyle.accentHover],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    in: Circle()
+                )
+                .shadow(color: HandworkStyle.accent.opacity(0.38), radius: 12, y: 5)
+        }
+        .buttonStyle(PuarFABPressStyle())
+        .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+private struct PuarFABPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.68), value: configuration.isPressed)
+    }
+}
+
+/// 设置中心单行 6 枚温润大号圆润色点主题选择器（28pt 色点，支持窄屏单行舒适排布）。
+struct HandworkCompactAccentChooser: View {
+    @Bindable var themeManager = HandworkThemeManager.shared
+
+    var body: some View {
+        HStack(spacing: 11) {
+            ForEach(PuarThemeAccentPreset.allPresets) { preset in
+                let selected = (preset.rgb == themeManager.accentRGB)
+                Button {
+                    themeManager.select(preset.rgb)
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(HandworkStyle.staticColor(preset.rgb))
+                            .frame(width: 28, height: 28)
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .padding(2.5)
+                    .overlay {
+                        Circle()
+                            .strokeBorder(
+                                selected ? HandworkStyle.inkAccent : Color.clear,
+                                lineWidth: 1.8
+                            )
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(preset.name)主题色")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
         }
     }
 }

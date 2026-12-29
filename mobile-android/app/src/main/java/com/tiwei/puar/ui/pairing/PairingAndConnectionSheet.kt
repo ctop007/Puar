@@ -60,7 +60,6 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
@@ -71,7 +70,6 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WifiTethering
@@ -133,7 +131,6 @@ import com.tiwei.puar.discovery.PuarConnectionState
 import com.tiwei.puar.protocol.DiscoveredComputer
 import com.tiwei.puar.protocol.QrPairPayload
 import com.tiwei.puar.repository.PuarWorkspaceContainer
-import com.tiwei.puar.ui.components.HandworkAccentChooser
 import com.tiwei.puar.ui.components.HandworkBadge
 import com.tiwei.puar.ui.components.HandworkCard
 import com.tiwei.puar.ui.components.HandworkDestructiveButton
@@ -150,10 +147,9 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /**
- * Puar 跨端配对中心与设备外观控制舱抽屉：
- * 1. 顶部集成 6 套桌面端同款 Handwork 主题色动态选择器与本机设备名即点即改胶囊；
- * 2. 已连接态呈现高颜值 Mac 工作舱卡片，支持全站并发同步、暂停连接与解除信任绑定；
- * 3. 未连接与发现区配备雷达同心脉冲动画、四角修饰框+往返激光线扫码取景窗、附近 Mac 6 位独立密码方格与折叠式手动连接面板。
+ * Puar 独立「设备连接与配对」模态抽屉（与统一设置中心清晰分工）：
+ * 1. 已连接态呈现简洁清晰的 Mac 连接管理卡（切换电脑扫码、暂停自动连接、解除绑定）；
+ * 2. 未连接与发现区配备雷达同心脉冲动画、CameraX + ZXing 四角圆角取景框扫码窗、附近 Mac 6 位数字密码格与折叠式手动 IP / 粘贴链接面板。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -168,7 +164,6 @@ fun PairingAndConnectionSheet(
 
     val connectionState by workspace.connectionState.collectAsState()
     val discoveredList by workspace.discoveredComputers.collectAsState()
-    val accentRgb by workspace.themeAccentRgb.collectAsState()
     val isSyncingNotes by workspace.isSyncingNotes.collectAsState()
     val isSyncingClipboard by workspace.isSyncingClipboard.collectAsState()
     val lastSyncSummary by workspace.lastSyncSummary.collectAsState()
@@ -180,10 +175,6 @@ fun PairingAndConnectionSheet(
     var manualAddressInput by remember { mutableStateOf("") }
     var manualPasscodeInput by remember { mutableStateOf("") }
     var qrPasteInput by remember { mutableStateOf("") }
-
-    var currentPhoneName by remember { mutableStateOf(workspace.prefsStore.getClientName()) }
-    var editingPhoneName by remember { mutableStateOf(false) }
-    var draftPhoneName by remember { mutableStateOf(currentPhoneName) }
 
     var busyPairing by remember { mutableStateOf(false) }
     var inlineError by remember { mutableStateOf<String?>(null) }
@@ -250,14 +241,14 @@ fun PairingAndConnectionSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "跨端互联与控制舱",
+                        text = "设备连接与配对",
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         color = hw.textPrimary,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "首次扫码或密码授权后，同局域网永久自动无感重连",
+                        text = "首次扫码或密码授权后，同局域网永久自动无感直连",
                         fontSize = 12.sp,
                         color = hw.textSecondary,
                     )
@@ -278,40 +269,13 @@ fun PairingAndConnectionSheet(
                     )
                     HandworkGhostIconButton(
                         icon = Icons.Outlined.Close,
-                        contentDescription = "关闭控制舱",
+                        contentDescription = "关闭配对抽屉",
                         onClick = onDismiss,
                     )
                 }
             }
 
-            // 一、顶部外观主题色与本机设备名控制卡
-            AppearanceAndDeviceNameCard(
-                accentRgb = accentRgb,
-                onSelectAccentRgb = { workspace.selectThemeAccent(it) },
-                currentPhoneName = currentPhoneName,
-                editingPhoneName = editingPhoneName,
-                draftPhoneName = draftPhoneName,
-                onStartEditName = {
-                    draftPhoneName = currentPhoneName
-                    editingPhoneName = true
-                },
-                onDraftNameChange = { draftPhoneName = it.take(48) },
-                onCancelEditName = {
-                    draftPhoneName = currentPhoneName
-                    editingPhoneName = false
-                },
-                onSavePhoneName = {
-                    val cleaned = draftPhoneName.trim().take(48)
-                    if (cleaned.isNotEmpty()) {
-                        workspace.updatePhoneDisplayName(cleaned)
-                        currentPhoneName = cleaned
-                        draftPhoneName = cleaned
-                    }
-                    editingPhoneName = false
-                },
-            )
-
-            // 二、当前跨端连接状态 / 已连接高颜值 Mac 工作舱卡片
+            // 一、当前跨端连接状态与设备管理卡片
             ConnectionWorkspaceStatusSection(
                 state = connectionState,
                 isSyncing = isSyncingNotes || isSyncingClipboard,
@@ -467,152 +431,6 @@ fun PairingAndConnectionSheet(
             )
 
             Spacer(Modifier.height(16.dp))
-        }
-    }
-}
-
-/**
- * 顶部外观主题色与本机设备名称即点即改控制卡。
- */
-@Composable
-private fun AppearanceAndDeviceNameCard(
-    accentRgb: Int,
-    onSelectAccentRgb: (Int) -> Unit,
-    currentPhoneName: String,
-    editingPhoneName: Boolean,
-    draftPhoneName: String,
-    onStartEditName: () -> Unit,
-    onDraftNameChange: (String) -> Unit,
-    onCancelEditName: () -> Unit,
-    onSavePhoneName: () -> Unit,
-) {
-    val hw = LocalHandworkColors.current
-    val nameFocusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(editingPhoneName) {
-        if (editingPhoneName) {
-            runCatching { nameFocusRequester.requestFocus() }
-        }
-    }
-
-    HandworkCard(
-        contentPadding = PaddingValues(15.dp),
-    ) {
-        // 6 套桌面端同款主题色动态选择器
-        HandworkAccentChooser(
-            selectedRgb = accentRgb,
-            onSelectRgb = onSelectAccentRgb,
-        )
-
-        HorizontalDivider(
-            thickness = 0.6.dp,
-            color = hw.stroke,
-            modifier = Modifier.padding(vertical = 12.dp),
-        )
-
-        // 本机显示名称即点即改行
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                HandworkIconBadge(
-                    icon = Icons.Outlined.Smartphone,
-                    tone = HandworkTone.ACCENT,
-                    size = 34.dp,
-                    cornerRadius = 10.dp,
-                    iconSize = 17.dp,
-                )
-                Column {
-                    Text(
-                        text = "本机设备名称",
-                        color = hw.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "在 Mac 快传与剪贴板来源中展示",
-                        color = hw.textSecondary,
-                        fontSize = 11.sp,
-                    )
-                }
-            }
-
-            if (!editingPhoneName) {
-                // 清爽即点即改名称胶囊
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(hw.softAccent)
-                        .border(0.8.dp, hw.accent.copy(alpha = 0.32f), CircleShape)
-                        .clickable(role = Role.Button, onClick = onStartEditName)
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text(
-                        text = currentPhoneName,
-                        color = hw.inkAccent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 128.dp),
-                    )
-                    Icon(
-                        imageVector = Icons.Outlined.Edit,
-                        contentDescription = "修改设备名称",
-                        tint = hw.inkAccent,
-                        modifier = Modifier.size(12.5.dp),
-                    )
-                }
-            }
-        }
-
-        // 平滑展开的内联设备名编辑区
-        AnimatedVisibility(
-            visible = editingPhoneName,
-            enter = fadeIn(tween(160)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
-        ) {
-            Column {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    HandworkSoftInput(
-                        value = draftPhoneName,
-                        onValueChange = onDraftNameChange,
-                        placeholder = "输入手机显示名称",
-                        singleLine = true,
-                        minHeight = 38.dp,
-                        fontSize = 13.5.sp,
-                        containerColor = hw.surfaceElevated,
-                        focusRequester = nameFocusRequester,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { onSavePhoneName() }),
-                        modifier = Modifier.weight(1f),
-                    )
-                    HandworkPrimaryButton(
-                        text = "保存",
-                        compact = true,
-                        enabled = draftPhoneName.isNotBlank(),
-                        onClick = onSavePhoneName,
-                    )
-                    HandworkSecondaryButton(
-                        text = "取消",
-                        compact = true,
-                        onClick = onCancelEditName,
-                    )
-                }
-            }
         }
     }
 }

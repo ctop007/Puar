@@ -85,6 +85,26 @@ enum class QuickPasteOutcome(val feedbackMessage: String) {
 }
 
 /**
+ * 本地各模块真实存储占用统计快照（供设置中心「数据与本地存储」展示）。
+ */
+data class LocalStorageSummary(
+    val noteCount: Int,
+    val notesTextBytes: Long = 0L,
+    val vaultMediaCount: Int,
+    val vaultMediaBytes: Long,
+    val receivedFileCount: Int,
+    val receivedFileBytes: Long,
+    val clipboardCacheBytes: Long,
+) {
+    /** NotesVault 总占用字节数（Markdown 文稿 + 本地图床媒体）。 */
+    val notesVaultTotalBytes: Long
+        get() = notesTextBytes + vaultMediaBytes
+
+    val totalBytes: Long
+        get() = notesTextBytes + vaultMediaBytes + receivedFileBytes + clipboardCacheBytes
+}
+
+/**
  * Puar Android 跨端互联与三大核心业务（双向快传、Todo & Markdown 本地图床笔记、跨端剪贴板速贴）总控工作区。
  */
 class PuarWorkspaceContainer(context: Context) {
@@ -1219,6 +1239,49 @@ class PuarWorkspaceContainer(context: Context) {
         runCatching {
             apiClient.downloadClipboardMediaStream(host, port, computer.token, mediaId, local)
         }.getOrNull()
+    }
+
+    /** 删除本地 Room 剪贴板记录及关联的孤立缓存媒体文件。 */
+    fun deleteClipEntry(entryId: String) {
+        if (entryId.isBlank()) return
+        scope.launch(Dispatchers.IO) {
+            val target = database.clipEntryDao().getById(entryId) ?: return@launch
+            database.clipEntryDao().deleteById(entryId)
+            val mediaId = target.mediaId?.takeIf { PuarFormatters.isSafeMediaFileName(it) }
+            if (mediaId != null) {
+                val stillReferenced = database.clipEntryDao()
+                    .getAllClipsSnapshot()
+                    .any { it.mediaId == mediaId }
+                if (!stillReferenced) {
+                    runCatching { File(clipboardMediaDir, mediaId).takeIf { it.exists() }?.delete() }
+                }
+            }
+            postToast("已删除该条剪贴板记录")
+        }
+    }
+
+    /** 统计本地笔记库、图床媒体、已接收快传文件与剪贴板媒体缓存的真实占用情况。 */
+    suspend fun computeStorageSummary(): LocalStorageSummary = withContext(Dispatchers.IO) {
+        val activeNotes = database.deskRecordDao()
+            .getAllIncludingDeleted()
+            .count { it.kind == SyncDeskRecord.KIND_NOTE && it.deletedAt == null }
+        val noteFiles = notesVault.notesDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val notesTextBytes = noteFiles.sumOf { it.length().coerceAtLeast(0L) }
+        val vaultMediaFiles = notesVault.mediaDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val vaultMediaBytes = vaultMediaFiles.sumOf { it.length().coerceAtLeast(0L) }
+        val receivedFiles = receivedFilesDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val receivedBytes = receivedFiles.sumOf { it.length().coerceAtLeast(0L) }
+        val clipCacheFiles = clipboardMediaDir.listFiles()?.filter { it.isFile }.orEmpty()
+        val clipCacheBytes = clipCacheFiles.sumOf { it.length().coerceAtLeast(0L) }
+        LocalStorageSummary(
+            noteCount = activeNotes,
+            notesTextBytes = notesTextBytes,
+            vaultMediaCount = vaultMediaFiles.size,
+            vaultMediaBytes = vaultMediaBytes,
+            receivedFileCount = receivedFiles.size,
+            receivedFileBytes = receivedBytes,
+            clipboardCacheBytes = clipCacheBytes,
+        )
     }
 
     // ==================== 五、后台保活前台服务与悬浮速贴球开关控制 ====================

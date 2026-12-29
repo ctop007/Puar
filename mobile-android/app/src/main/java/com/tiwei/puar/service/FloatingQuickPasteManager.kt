@@ -153,13 +153,13 @@ class FloatingQuickPasteManager(
             accentHover = roles.accentHover.toArgb(),
             inkAccent = roles.inkAccent.toArgb(),
             softAccent = roles.softAccent.toArgb(),
-            panelBg = if (isDark) Color.parseColor("#1F2422") else Color.parseColor("#FAFBF9"),
-            panelStroke = if (isDark) Color.parseColor("#343D39") else Color.parseColor("#DFE5E1"),
-            trackBg = if (isDark) Color.parseColor("#161918") else Color.parseColor("#EEF1EF"),
-            trackStroke = if (isDark) Color.parseColor("#333B37") else Color.parseColor("#DFE5E1"),
-            itemSurface = if (isDark) Color.parseColor("#262C29") else Color.parseColor("#FFFFFF"),
-            itemStroke = if (isDark) Color.parseColor("#343D39") else Color.parseColor("#E1E6E2"),
-            searchFill = if (isDark) Color.parseColor("#282F2C") else Color.parseColor("#EFF2F0"),
+            panelBg = if (isDark) Color.parseColor("#0E0F0F") else Color.parseColor("#F4F4F2"),
+            panelStroke = if (isDark) withAlpha(Color.WHITE, 0.06f) else Color.TRANSPARENT,
+            trackBg = if (isDark) Color.parseColor("#1E1F1E") else Color.parseColor("#EAEAE6"),
+            trackStroke = Color.TRANSPARENT,
+            itemSurface = if (isDark) Color.parseColor("#1B1C1B") else Color.parseColor("#FFFFFF"),
+            itemStroke = if (isDark) withAlpha(Color.WHITE, 0.055f) else Color.TRANSPARENT,
+            searchFill = if (isDark) Color.parseColor("#232423") else Color.parseColor("#E9E9E6"),
             subtleFill = hw.subtleSurface.toArgb(),
             textPrimary = hw.textPrimary.toArgb(),
             textSecondary = hw.textSecondary.toArgb(),
@@ -175,7 +175,7 @@ class FloatingQuickPasteManager(
             purpleTint = hw.purpleTint.toArgb(),
             checkerBase = hw.checkerBase.toArgb(),
             checkerAlt = hw.checkerAlternate.toArgb(),
-            backdropScrim = if (isDark) Color.parseColor("#66070A09") else Color.parseColor("#3D0E1512"),
+            backdropScrim = if (isDark) Color.parseColor("#78060707") else Color.parseColor("#420E100F"),
         )
     }
 
@@ -355,44 +355,24 @@ class FloatingQuickPasteManager(
         val cardWidth = (currentMetrics.widthPixels - dp(26)).coerceAtMost(dp(412))
         val cardHeight = (currentMetrics.heightPixels * 0.58f).toInt().coerceIn(dp(356), dp(540))
 
-        // 22dp 大圆角高质感磨砂白 / 深色自适应卡片
+        // 26dp 澎湃无框暖纸/深炭大圆角悬浮速贴卡片
         val card = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             isClickable = true
-            setPadding(dp(15), dp(14), dp(15), dp(13))
+            setPadding(dp(16), dp(16), dp(16), dp(14))
             elevation = dpF(16)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(22)
+                cornerRadius = dpF(26)
                 setColor(palette.panelBg)
-                setStroke(dp(1), palette.panelStroke)
+                if (palette.isDark) setStroke(dp(1), palette.panelStroke)
             }
         }
 
-        // 1. 顶部精致品牌栏：立体小 P 徽标 + Puar 跨端速贴 + 无障碍绿点状态胶囊 + 投送本机胶囊按钮 + 圆润关闭按钮
+        // 1. 极简克制顶栏：清爽标题 + 轻量状态圆点说明 + 投送本机微胶囊 + 圆形关闭按钮
         val headerRow = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val brandBadge = TextView(appContext).apply {
-            text = "P"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            elevation = dpF(2)
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(palette.accent, palette.accentHover),
-            ).apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(8.5f)
-                setStroke(dp(1), withAlpha(Color.WHITE, 0.24f))
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
-                marginEnd = dp(9)
-            }
         }
 
         val titleColumn = LinearLayout(appContext).apply {
@@ -401,9 +381,9 @@ class FloatingQuickPasteManager(
         }
 
         val titleTv = TextView(appContext).apply {
-            text = "Puar 跨端速贴"
+            text = "速贴"
             setTextColor(palette.textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -420,7 +400,7 @@ class FloatingQuickPasteManager(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                topMargin = dp(3)
+                topMargin = dp(2)
             },
         )
 
@@ -435,13 +415,12 @@ class FloatingQuickPasteManager(
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dpF(99)
                 setColor(palette.softAccent)
-                setStroke(dp(1), withAlpha(palette.accent, 0.36f))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginEnd = dp(7)
+                marginEnd = dp(8)
             }
             setOnClickListener {
                 workspace.pushCurrentSystemClipboard(silent = false)
@@ -453,7 +432,7 @@ class FloatingQuickPasteManager(
             text = "✕"
             gravity = Gravity.CENTER
             setTextColor(palette.textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -463,7 +442,6 @@ class FloatingQuickPasteManager(
             setOnClickListener { hidePanel() }
         }
 
-        headerRow.addView(brandBadge)
         headerRow.addView(titleColumn)
         headerRow.addView(pushLocalBtn)
         headerRow.addView(closeBtn)
@@ -477,12 +455,11 @@ class FloatingQuickPasteManager(
             },
         )
 
-        // 2. 圆润无框柔和填充搜索栏（点击时才动态解除 FLAG_NOT_FOCUSABLE，绝不抢夺底层应用输入框光标）
+        // 2. 全圆角无边框柔和胶囊搜索栏（点击时才动态解除 FLAG_NOT_FOCUSABLE，绝不抢夺底层应用输入框光标）
         val searchContainerBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpF(12)
+            cornerRadius = dpF(99)
             setColor(palette.searchFill)
-            setStroke(dp(1), Color.TRANSPARENT)
         }
         val searchRow = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -536,16 +513,15 @@ class FloatingQuickPasteManager(
             },
         )
 
-        // 3. Handwork 同款圆角槽三栏胶囊切换器：电脑剪贴板 / 本机历史 / 常用片段（带各自实时条数）
+        // 3. 澎湃全圆角无边框浮选胶囊切换器：电脑剪贴板 / 本机历史 / 常用片段
         val segmentTrack = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(3), dp(3), dp(3), dp(3))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(12)
+                cornerRadius = dpF(99)
                 setColor(palette.trackBg)
-                setStroke(dp(1), palette.trackStroke)
             }
         }
 
@@ -594,24 +570,13 @@ class FloatingQuickPasteManager(
                     if (active) Typeface.BOLD else Typeface.NORMAL,
                 )
                 views.countTv.text = (counts[tab] ?: 0).toString()
-                views.countTv.setTextColor(if (active) palette.inkAccent else palette.textTertiary)
-                views.countTv.background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(99)
-                    setColor(
-                        if (active) {
-                            withAlpha(palette.itemSurface, if (palette.isDark) 0.92f else 0.90f)
-                        } else {
-                            palette.subtleFill
-                        },
-                    )
-                }
+                views.countTv.setTextColor(if (active) palette.accent else palette.textTertiary)
+                views.countTv.background = null
                 views.container.background = if (active) {
                     GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dpF(9)
-                        setColor(palette.softAccent)
-                        setStroke(dp(1), withAlpha(palette.accent, 0.42f))
+                        cornerRadius = dpF(99)
+                        setColor(if (palette.isDark) Color.parseColor("#2F3130") else Color.WHITE)
                     }
                 } else {
                     null
@@ -866,18 +831,19 @@ class FloatingQuickPasteManager(
         val cardRoot = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            if (!palette.isDark) elevation = dpF(2)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(13)
+                cornerRadius = dpF(18)
                 setColor(palette.itemSurface)
-                setStroke(dp(1), palette.itemStroke)
+                if (palette.isDark) setStroke(dp(1), palette.itemStroke)
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(9)
             }
             setOnClickListener { onClick() }
         }
@@ -1093,18 +1059,19 @@ class FloatingQuickPasteManager(
     ): View {
         return LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            if (!palette.isDark) elevation = dpF(2)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(13)
+                cornerRadius = dpF(18)
                 setColor(palette.itemSurface)
-                setStroke(dp(1), withAlpha(palette.snippetInk, 0.24f))
+                if (palette.isDark) setStroke(dp(1), palette.itemStroke)
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(9)
             }
             setOnClickListener { onClick() }
 
@@ -1197,18 +1164,12 @@ class FloatingQuickPasteManager(
     }
 
     /**
-     * 构建顶部无障碍直填绿点状态微胶囊。
+     * 构建极简克制的无障碍直填小圆点状态说明行。
      */
     private fun buildA11yStatusPill(palette: OverlayPalette, a11yActive: Boolean): LinearLayout {
         return LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(7), dp(2), dp(8), dp(2))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(99)
-                setColor(if (a11yActive) palette.softAccent else palette.subtleFill)
-            }
 
             val dot = View(appContext).apply {
                 background = GradientDrawable().apply {
@@ -1221,10 +1182,9 @@ class FloatingQuickPasteManager(
             }
 
             val label = TextView(appContext).apply {
-                text = if (a11yActive) "焦点直填已就绪" else "剪贴板复制模式"
-                setTextColor(if (a11yActive) palette.inkAccent else palette.textSecondary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                text = if (a11yActive) "焦点直填已就绪" else "点击自动复制"
+                setTextColor(palette.textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 maxLines = 1
             }
 
