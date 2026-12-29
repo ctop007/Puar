@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用内安全文件共享路径定义 -->
+<paths>
+    <files-path name="puar_files" path="." />
+    <cache-path name="puar_cache" path="." />
+    <external-files-path name="puar_external_files" path="." />
+</paths>

@@ -30,3 +30,25 @@ mobile/ios/Flutter/Generated.xcconfig
 mobile/ios/Flutter/flutter_export_environment.sh
 mobile/ios/Flutter/ephemeral/
 mobile/ios/Flutter/.last_build_id
+
+# 原生 Android 独立工程构建缓存与本机路径配置
+mobile-android/.gradle/
+mobile-android/.kotlin/
+mobile-android/.idea/
+mobile-android/*.iml
+mobile-android/build/
+mobile-android/app/build/
+mobile-android/local.properties
+mobile-android/key.properties
+mobile-android/*.jks
+mobile-android/*.keystore
+
+# 原生 iOS 独立工程构建缓存与用户会话文件
+mobile-ios/.build/
+mobile-ios/.swiftpm/
+mobile-ios/build/
+mobile-ios/DerivedData/
+mobile-ios/*.xcodeproj/xcuserdata/
+mobile-ios/*.xcodeproj/project.xcworkspace/xcuserdata/
+mobile-ios/Packages/*/.build/
+mobile-ios/Packages/*/.swiftpm/
