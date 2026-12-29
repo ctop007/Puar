@@ -173,8 +173,7 @@ private struct ClipMediaAsyncPreviewView: View {
                         .clipped()
                 } else {
                     VStack(spacing: 6) {
-                        Image(systemName: isVideo ? "film" : "photo")
-                            .font(.system(size: 22, weight: .medium))
+                        LucideIcon(isVideo ? .film : .image, size: 24, lineWidth: 1.75)
                             .foregroundStyle(HandworkStyle.textTertiary)
                         Text(verbatim: isVideo ? "轻点播放视频" : "轻点查看高清原图")
                             .font(HandworkStyle.caption)
@@ -196,8 +195,7 @@ private struct ClipMediaAsyncPreviewView: View {
                         .fill(.ultraThinMaterial)
                         .frame(width: 44, height: 44)
                         .overlay {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 16, weight: .bold))
+                            LucideIcon(.play, size: 17, lineWidth: 2.0)
                                 .foregroundStyle(.white)
                                 .offset(x: 1.5)
                         }
@@ -343,7 +341,7 @@ struct ClipboardTabView: View {
                     onOpenSettings: onOpenSettings
                 ) {
                     PuarToolbarIconButton(
-                        systemImage: "arrow.up.doc",
+                        glyph: .clipboardPaste,
                         accessibilityLabel: "一键投送当前系统剪贴板到电脑"
                     ) {
                         viewModel.pushCurrentSystemPasteboard()
@@ -446,7 +444,7 @@ struct ClipboardTabView: View {
         switch viewModel.connectionState {
         case .unpaired:
             PuarSubtleNoticeBanner(
-                icon: "qrcode.viewfinder",
+                icon: .scanLine,
                 text: "未绑定 Mac · 绑定后自动互通电脑剪贴板",
                 tone: .accent,
                 actionTitle: "去绑定",
@@ -454,7 +452,7 @@ struct ClipboardTabView: View {
             )
         case .authRevoked:
             PuarSubtleNoticeBanner(
-                icon: "exclamationmark.shield.fill",
+                icon: .triangleAlert,
                 text: "电脑信任凭证已失效，请重新扫码绑定",
                 tone: .danger,
                 actionTitle: "重新绑定",
@@ -463,7 +461,7 @@ struct ClipboardTabView: View {
         default:
             if !config.enabled {
                 PuarSubtleNoticeBanner(
-                    icon: "pause.circle",
+                    icon: .circlePause,
                     text: "电脑端暂未开启手机剪贴板互通",
                     tone: .warning,
                     actionTitle: "刷新",
@@ -485,8 +483,7 @@ struct ClipboardTabView: View {
                 onOpenKeyboardGuide()
             } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: "keyboard")
-                        .font(.system(size: 13, weight: .semibold))
+                    LucideIcon(.keyboard, size: 14.5, lineWidth: 1.9)
                         .foregroundStyle(HandworkStyle.inkAccent)
 
                     Text("想在微信/备忘录一键输入？去开启 Puar 速贴键盘 →")
@@ -505,8 +502,7 @@ struct ClipboardTabView: View {
                     dismissedKeyboardTip = true
                 }
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10.5, weight: .semibold))
+                LucideIcon(.x, size: 12, lineWidth: 2.1)
                     .foregroundStyle(HandworkStyle.textTertiary)
                     .frame(width: 24, height: 24)
             }
@@ -549,7 +545,7 @@ struct ClipboardTabView: View {
             Group {
                 if hasActiveQuery {
                     HandworkEmptyState(
-                        symbol: "magnifyingglass",
+                        glyph: .search,
                         title: "未找到匹配的剪贴板条目",
                         detail: "支持按文本内容、网址域名、#HEX 色值或文件名检索。",
                         actionTitle: "清空搜索",
@@ -557,7 +553,7 @@ struct ClipboardTabView: View {
                     )
                 } else if isMacSection {
                     HandworkEmptyState(
-                        symbol: "laptopcomputer.and.iphone",
+                        glyph: .laptop,
                         title: "暂无电脑剪贴板记录",
                         detail: "与已绑定的 Mac 同网时，电脑复制的文字、颜色、链接与截图会自动同步至此。",
                         actionTitle: "立即刷新",
@@ -565,7 +561,7 @@ struct ClipboardTabView: View {
                     )
                 } else {
                     HandworkEmptyState(
-                        symbol: "doc.on.clipboard",
+                        glyph: .clipboard,
                         title: "暂无手机剪贴板历史",
                         detail: "在其他应用复制图文后，点右上角投送图标即可留存并推送至电脑。",
                         actionTitle: "投送当前剪贴板",
@@ -648,8 +644,7 @@ struct ClipboardTabView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
-                    Image(systemName: "link")
-                        .font(.system(size: 10, weight: .bold))
+                    LucideIcon(.link, size: 11, lineWidth: 2.1)
                     Text(verbatim: domain)
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
@@ -714,8 +709,7 @@ struct ClipboardTabView: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         viewModel.copyClipEntryToSystemPasteboard(entry)
                     } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 13, weight: .medium))
+                        LucideIcon(.copy, size: 14, lineWidth: 1.9)
                             .foregroundStyle(HandworkStyle.inkAccent)
                             .frame(width: 30, height: 30)
                             .background(HandworkStyle.softAccent, in: Circle())
@@ -742,8 +736,7 @@ struct ClipboardTabView: View {
             HStack(spacing: 6) {
                 if isCodeLike {
                     HStack(spacing: 3.5) {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right")
-                            .font(.system(size: 9.5, weight: .bold))
+                        LucideIcon(.code, size: 11, lineWidth: 2.0)
                         Text("代码")
                             .font(.system(size: 11, weight: .semibold))
                     }
@@ -795,8 +788,7 @@ struct ClipboardTabView: View {
         Menu {
             clipMenuActions(for: entry, semanticKind: semanticKind)
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 13.5, weight: .semibold))
+            LucideIcon(.ellipsis, size: 15, lineWidth: 2.0)
                 .foregroundStyle(HandworkStyle.textTertiary)
                 .frame(width: 28, height: 28)
                 .contentShape(Rectangle())
@@ -811,47 +803,47 @@ struct ClipboardTabView: View {
             Button {
                 copyRawTextWithFeedback(swatch.hexString, toast: "已复制 \(swatch.hexString)")
             } label: {
-                Label("复制 HEX (\(swatch.hexString))", systemImage: "doc.on.doc")
+                LucideMenuLabel("复制 HEX (\(swatch.hexString))", glyph: .copy)
             }
             Button {
                 copyRawTextWithFeedback(swatch.rgbString, toast: "已复制 \(swatch.rgbString)")
             } label: {
-                Label("复制 RGB", systemImage: "eyedropper")
+                LucideMenuLabel("复制 RGB", glyph: .pipette)
             }
         case .link(let url, _):
             Button {
                 viewModel.copyClipEntryToSystemPasteboard(entry)
             } label: {
-                Label("复制链接", systemImage: "doc.on.doc")
+                LucideMenuLabel("复制链接", glyph: .copy)
             }
             Button {
                 UIApplication.shared.open(url)
             } label: {
-                Label("Safari 打开", systemImage: "safari")
+                LucideMenuLabel("Safari 打开", glyph: .externalLink)
             }
         case .image:
             Button {
                 viewModel.copyClipEntryToSystemPasteboard(entry)
             } label: {
-                Label("复制原图", systemImage: "doc.on.doc")
+                LucideMenuLabel("复制原图", glyph: .copy)
             }
             Button {
                 let fallback = entry.mediaId.flatMap { ClipMediaImageCenter.shared.cachedImage(for: $0) }
                 handleTapMediaPreview(entry: entry, isVideo: false, fallbackImage: fallback)
             } label: {
-                Label("全屏查看原图", systemImage: "arrow.up.left.and.arrow.down.right")
+                LucideMenuLabel("全屏查看原图", glyph: .maximize2)
             }
         case .video:
             Button {
                 handleTapMediaPreview(entry: entry, isVideo: true, fallbackImage: nil)
             } label: {
-                Label("播放视频", systemImage: "play.fill")
+                LucideMenuLabel("播放视频", glyph: .play)
             }
         case .text, .snippet:
             Button {
                 viewModel.copyClipEntryToSystemPasteboard(entry)
             } label: {
-                Label("复制", systemImage: "doc.on.doc")
+                LucideMenuLabel("复制", glyph: .copy)
             }
         }
 
@@ -859,13 +851,13 @@ struct ClipboardTabView: View {
             Button {
                 _ = viewModel.saveClipTextAsNote(text)
             } label: {
-                Label("存为笔记", systemImage: "note.text.badge.plus")
+                LucideMenuLabel("存为笔记", glyph: .filePlus)
             }
 
             Button {
                 viewModel.sendQuickText(text)
             } label: {
-                Label("发送到电脑", systemImage: "paperplane")
+                LucideMenuLabel("发送到电脑", glyph: .send)
             }
         }
 
@@ -876,7 +868,7 @@ struct ClipboardTabView: View {
             viewModel.deleteClipEntry(entry)
             viewModel.showToast("已删除该条目")
         } label: {
-            Label("删除", systemImage: "trash")
+            LucideMenuLabel("删除", glyph: .trash2)
         }
     }
 
@@ -886,7 +878,7 @@ struct ClipboardTabView: View {
     private var snippetsSectionView: some View {
         if !config.syncSnippets {
             HandworkEmptyState(
-                symbol: "bookmark.slash",
+                glyph: .bookmark,
                 title: "电脑端未开启常用片段同步",
                 detail: "可在 Mac 端 Puar 设置中开启「同步常用片段」，开启后可在此一键复制与速贴。",
                 actionTitle: "刷新同步状态",
@@ -928,7 +920,7 @@ struct ClipboardTabView: View {
                 Group {
                     if hasFilter {
                         HandworkEmptyState(
-                            symbol: "magnifyingglass",
+                            glyph: .search,
                             title: "未找到匹配的常用片段",
                             detail: "尝试切换分组或清空搜索词。",
                             actionTitle: "重置筛选",
@@ -939,7 +931,7 @@ struct ClipboardTabView: View {
                         )
                     } else {
                         HandworkEmptyState(
-                            symbol: "bookmark",
+                            glyph: .bookmark,
                             title: "暂无常用片段",
                             detail: "在 Mac 端 Puar 添加常用回复、地址或代码模板后，将自动同步至此。",
                             actionTitle: "立即刷新",
@@ -982,21 +974,20 @@ struct ClipboardTabView: View {
                         Button {
                             copyRawTextWithFeedback(snip.text, toast: "已复制「\(snip.name)」")
                         } label: {
-                            Label("复制内容", systemImage: "doc.on.doc")
+                            LucideMenuLabel("复制内容", glyph: .copy)
                         }
                         Button {
                             _ = viewModel.saveClipTextAsNote("# \(snip.name)\n\n\(snip.text)")
                         } label: {
-                            Label("存为笔记", systemImage: "note.text.badge.plus")
+                            LucideMenuLabel("存为笔记", glyph: .filePlus)
                         }
                         Button {
                             viewModel.sendQuickText(snip.text)
                         } label: {
-                            Label("发送到电脑", systemImage: "paperplane")
+                            LucideMenuLabel("发送到电脑", glyph: .send)
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 13.5, weight: .semibold))
+                        LucideIcon(.ellipsis, size: 15, lineWidth: 2.0)
                             .foregroundStyle(HandworkStyle.textTertiary)
                             .frame(width: 28, height: 24)
                             .contentShape(Rectangle())
@@ -1021,17 +1012,17 @@ struct ClipboardTabView: View {
             Button {
                 copyRawTextWithFeedback(snip.text, toast: "已复制「\(snip.name)」")
             } label: {
-                Label("复制片段", systemImage: "doc.on.doc")
+                LucideMenuLabel("复制片段", glyph: .copy)
             }
             Button {
                 _ = viewModel.saveClipTextAsNote("# \(snip.name)\n\n\(snip.text)")
             } label: {
-                Label("存为笔记", systemImage: "note.text.badge.plus")
+                LucideMenuLabel("存为笔记", glyph: .filePlus)
             }
             Button {
                 viewModel.sendQuickText(snip.text)
             } label: {
-                Label("发送到电脑", systemImage: "paperplane")
+                LucideMenuLabel("发送到电脑", glyph: .send)
             }
         }
     }
@@ -1190,7 +1181,10 @@ private struct ClipInlineVideoPlayerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     ShareLink(item: fileURL) {
-                        Label("分享", systemImage: "square.and.arrow.up")
+                        HStack(spacing: 4.5) {
+                            LucideIcon(.share, size: 15, lineWidth: 1.9)
+                            Text("分享")
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {

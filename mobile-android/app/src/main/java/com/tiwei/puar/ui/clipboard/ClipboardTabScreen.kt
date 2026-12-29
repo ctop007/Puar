@@ -33,25 +33,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.NoteAdd
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.Bookmarks
-import androidx.compose.material.icons.outlined.BubbleChart
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ContentPasteGo
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.LaptopMac
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -108,6 +89,7 @@ import com.tiwei.puar.ui.components.HandworkSegmentOption
 import com.tiwei.puar.ui.components.HandworkSegmentedControl
 import com.tiwei.puar.ui.components.HandworkTabHeader
 import com.tiwei.puar.ui.components.TransferIncomingFloatStrip
+import com.tiwei.puar.ui.icons.LucideIcons
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
 import kotlinx.coroutines.Dispatchers
@@ -260,7 +242,7 @@ fun ClipboardTabScreen(
             onOpenTransfer = onOpenTransfer,
             actions = {
                 HandworkHeaderIconButton(
-                    icon = Icons.Outlined.ContentPasteGo,
+                    icon = LucideIcons.ClipboardPaste,
                     contentDescription = "投送当前剪贴板到电脑",
                     tint = hw.inkAccent,
                     onClick = {
@@ -354,11 +336,11 @@ fun ClipboardTabScreen(
                         item(key = if (isMacTab) "mac_empty" else "phone_empty") {
                             ClipboardCleanEmptyState(
                                 icon = if (normalizedQuery.isNotEmpty()) {
-                                    Icons.Outlined.Search
+                                    LucideIcons.Search
                                 } else if (isMacTab) {
-                                    Icons.Outlined.LaptopMac
+                                    LucideIcons.Laptop
                                 } else {
-                                    Icons.Outlined.PhoneAndroid
+                                    LucideIcons.Smartphone
                                 },
                                 title = when {
                                     normalizedQuery.isNotEmpty() -> "没有匹配的剪贴板记录"
@@ -456,7 +438,7 @@ fun ClipboardTabScreen(
                     if (!config.syncSnippets) {
                         item(key = "snippets_off") {
                             ClipboardCleanEmptyState(
-                                icon = Icons.Outlined.Bookmarks,
+                                icon = LucideIcons.Bookmark,
                                 title = "电脑端未开启常用片段同步",
                                 subtitle = "在 Mac 端 Puar 剪贴板设置中勾选同步常用片段后，即可在此随点随用。",
                                 actionTitle = "重新同步检查",
@@ -498,7 +480,7 @@ fun ClipboardTabScreen(
                         if (filteredSnippets.isEmpty()) {
                             item(key = "snippets_empty") {
                                 ClipboardCleanEmptyState(
-                                    icon = if (normalizedQuery.isNotEmpty()) Icons.Outlined.Search else Icons.Outlined.Bookmarks,
+                                    icon = if (normalizedQuery.isNotEmpty()) LucideIcons.Search else LucideIcons.Bookmark,
                                     title = if (normalizedQuery.isNotEmpty() || selectedGroupId != null) {
                                         "当前筛选下暂无常用片段"
                                     } else {
@@ -571,7 +553,7 @@ fun ClipboardTabScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.BubbleChart,
+                            imageVector = LucideIcons.Layers,
                             contentDescription = null,
                             tint = hw.inkAccent,
                             modifier = Modifier.size(16.dp),
@@ -585,7 +567,7 @@ fun ClipboardTabScreen(
                             modifier = Modifier.weight(1f),
                         )
                         HandworkGhostIconButton(
-                            icon = Icons.Outlined.Close,
+                            icon = LucideIcons.X,
                             contentDescription = "关闭引导提示",
                             size = 26.dp,
                             onClick = { dismissedBubbleHint = true },
@@ -860,7 +842,7 @@ private fun DirectUseClipCard(
                             HandworkBadge(
                                 text = semanticKind.host,
                                 tone = HandworkTone.LINK,
-                                icon = Icons.Outlined.Link,
+                                icon = LucideIcons.Link,
                             )
                             Text(
                                 text = timeLabel,
@@ -871,7 +853,7 @@ private fun DirectUseClipCard(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             HandworkGhostIconButton(
-                                icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                                icon = LucideIcons.ExternalLink,
                                 contentDescription = "浏览器打开",
                                 tint = hw.linkInk,
                                 size = 30.dp,
@@ -920,7 +902,7 @@ private fun DirectUseClipCard(
                             HandworkBadge(
                                 text = semanticKind.languageHint,
                                 tone = HandworkTone.SNIPPET,
-                                icon = Icons.Outlined.Code,
+                                icon = LucideIcons.Code,
                             )
                             Text(
                                 text = "${entry.deviceName} · $timeLabel",
@@ -1144,7 +1126,7 @@ private fun MediaClipCardBody(
             )
         } else {
             Icon(
-                imageVector = if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
+                imageVector = if (isVideo) LucideIcons.Video else LucideIcons.Image,
                 contentDescription = null,
                 tint = hw.textTertiary,
                 modifier = Modifier.size(30.dp),
@@ -1174,7 +1156,7 @@ private fun MediaClipCardBody(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.PlayArrow,
+                    imageVector = LucideIcons.Play,
                     contentDescription = "播放视频",
                     tint = Color.White,
                     modifier = Modifier.size(25.dp),
@@ -1213,7 +1195,7 @@ private fun MediaClipCardBody(
         ) {
             if (isVideo) {
                 Icon(
-                    imageVector = Icons.Outlined.Videocam,
+                    imageVector = LucideIcons.Video,
                     contentDescription = null,
                     tint = hw.textTertiary,
                     modifier = Modifier.size(14.dp),
@@ -1241,7 +1223,7 @@ private fun MediaClipCardBody(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ContentCopy,
+                    imageVector = LucideIcons.Copy,
                     contentDescription = if (isVideo) "复制视频" else "复制原图",
                     tint = hw.textSecondary,
                     modifier = Modifier.size(15.dp),
@@ -1275,7 +1257,7 @@ private fun ClipMoreMenuAnchor(
 
     Box {
         HandworkGhostIconButton(
-            icon = Icons.Outlined.MoreHoriz,
+            icon = LucideIcons.Ellipsis,
             contentDescription = "更多操作",
             size = 30.dp,
             onClick = onOpen,
@@ -1301,7 +1283,7 @@ private fun ClipMoreMenuAnchor(
                 },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
+                        imageVector = LucideIcons.Copy,
                         contentDescription = null,
                         tint = hw.inkAccent,
                         modifier = Modifier.size(17.dp),
@@ -1318,7 +1300,7 @@ private fun ClipMoreMenuAnchor(
                     text = { Text("复制 RGB", color = hw.textPrimary, fontSize = 13.5.sp) },
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.Outlined.ContentCopy,
+                            imageVector = LucideIcons.Copy,
                             contentDescription = null,
                             tint = hw.textSecondary,
                             modifier = Modifier.size(17.dp),
@@ -1336,7 +1318,7 @@ private fun ClipMoreMenuAnchor(
                     text = { Text("浏览器打开", color = hw.textPrimary, fontSize = 13.5.sp) },
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            imageVector = LucideIcons.ExternalLink,
                             contentDescription = null,
                             tint = hw.linkInk,
                             modifier = Modifier.size(17.dp),
@@ -1354,7 +1336,7 @@ private fun ClipMoreMenuAnchor(
                     text = { Text("存为笔记", color = hw.textPrimary, fontSize = 13.5.sp) },
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
+                            imageVector = LucideIcons.FilePlus,
                             contentDescription = null,
                             tint = hw.textSecondary,
                             modifier = Modifier.size(17.dp),
@@ -1369,7 +1351,7 @@ private fun ClipMoreMenuAnchor(
                     text = { Text("发送到电脑", color = hw.textPrimary, fontSize = 13.5.sp) },
                     leadingIcon = {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Send,
+                            imageVector = LucideIcons.Send,
                             contentDescription = null,
                             tint = hw.textSecondary,
                             modifier = Modifier.size(17.dp),
@@ -1387,7 +1369,7 @@ private fun ClipMoreMenuAnchor(
                 text = { Text("删除条目", color = hw.dangerInk, fontSize = 13.5.sp) },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
+                        imageVector = LucideIcons.Trash2,
                         contentDescription = null,
                         tint = hw.dangerInk,
                         modifier = Modifier.size(17.dp),
@@ -1469,7 +1451,7 @@ private fun CleanSnippetItemCard(
 
                 Box {
                     HandworkGhostIconButton(
-                        icon = Icons.Outlined.MoreHoriz,
+                        icon = LucideIcons.Ellipsis,
                         contentDescription = "更多操作",
                         size = 30.dp,
                         onClick = { showMenu = true },
@@ -1483,7 +1465,7 @@ private fun CleanSnippetItemCard(
                             text = { Text("复制片段", color = hw.textPrimary, fontSize = 13.5.sp) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.ContentCopy,
+                                    imageVector = LucideIcons.Copy,
                                     contentDescription = null,
                                     tint = hw.inkAccent,
                                     modifier = Modifier.size(17.dp),
@@ -1498,7 +1480,7 @@ private fun CleanSnippetItemCard(
                             text = { Text("存为笔记", color = hw.textPrimary, fontSize = 13.5.sp) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
+                                    imageVector = LucideIcons.FilePlus,
                                     contentDescription = null,
                                     tint = hw.textSecondary,
                                     modifier = Modifier.size(17.dp),
@@ -1513,7 +1495,7 @@ private fun CleanSnippetItemCard(
                             text = { Text("发送到电脑", color = hw.textPrimary, fontSize = 13.5.sp) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                                    imageVector = LucideIcons.Send,
                                     contentDescription = null,
                                     tint = hw.textSecondary,
                                     modifier = Modifier.size(17.dp),

@@ -22,10 +22,10 @@ private enum NoteSortMode: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var symbol: String {
+    var glyph: LucideGlyph {
         switch self {
-        case .recentUpdated: "clock"
-        case .byTitle: "textformat.abc"
+        case .recentUpdated: .clock
+        case .byTitle: .arrowUpDown
         }
     }
 }
@@ -227,8 +227,7 @@ private struct NoteMediaSquareThumbnailView: View {
                     ZStack {
                         HandworkStyle.softFill
                         if loadFinished {
-                            Image(systemName: isVideo ? "film" : "photo")
-                                .font(.system(size: side * 0.28, weight: .medium))
+                            LucideIcon(isVideo ? .film : .image, size: side * 0.30, lineWidth: 1.75)
                                 .foregroundStyle(HandworkStyle.textTertiary)
                         } else {
                             ProgressView()
@@ -251,8 +250,7 @@ private struct NoteMediaSquareThumbnailView: View {
                         Circle()
                             .strokeBorder(.white.opacity(0.42), lineWidth: hairline)
                             .frame(width: side * 0.40, height: side * 0.40)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: side * 0.16, weight: .bold))
+                        LucideIcon(.play, size: side * 0.18, lineWidth: 2.0)
                             .foregroundStyle(.white)
                             .offset(x: 1)
                     }
@@ -261,8 +259,7 @@ private struct NoteMediaSquareThumbnailView: View {
             } else {
                 // 媒体尚未同步到本地时的云端占位微缩图块
                 VStack(spacing: 3) {
-                    Image(systemName: "icloud.and.arrow.down")
-                        .font(.system(size: side >= 64 ? 17 : 14, weight: .medium))
+                    LucideIcon(.cloudDownload, size: side >= 64 ? 18 : 15, lineWidth: 1.85)
                         .foregroundStyle(HandworkStyle.inkAccent)
                     Text("待同步")
                         .font(.system(size: side >= 64 ? 9.5 : 8.5, weight: .semibold))
@@ -446,7 +443,7 @@ struct NotesTabView: View {
                     onOpenSettings: onOpenSettings
                 ) {
                     PuarToolbarIconButton(
-                        systemImage: layoutMode == .masonry ? "list.bullet" : "square.grid.2x2",
+                        glyph: layoutMode == .masonry ? .rows2 : .layoutGrid,
                         accessibilityLabel: layoutMode == .masonry ? "切换为清爽列表视图" : "切换为双列瀑布流视图"
                     ) {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
@@ -466,9 +463,9 @@ struct NotesTabView: View {
                                         sortMode = option
                                     }
                                 } label: {
-                                    Label(
+                                    LucideMenuLabel(
                                         option.label,
-                                        systemImage: sortMode == option ? "checkmark" : option.symbol
+                                        glyph: sortMode == option ? .check : option.glyph
                                     )
                                 }
                             }
@@ -479,16 +476,15 @@ struct NotesTabView: View {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 Task { await viewModel.syncNotesNow(silent: false) }
                             } label: {
-                                Label(
+                                LucideMenuLabel(
                                     viewModel.isSyncingNotes ? "正在同步…" : "立即同步图床笔记",
-                                    systemImage: "arrow.triangle.2.circlepath"
+                                    glyph: .refreshCw
                                 )
                             }
                             .disabled(viewModel.isSyncingNotes)
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 16.5, weight: .medium))
+                        LucideIcon(.ellipsis, size: 17, lineWidth: 1.9)
                             .foregroundStyle(HandworkStyle.textSecondary)
                             .frame(width: 34, height: 34)
                             .contentShape(Circle())
@@ -545,7 +541,7 @@ struct NotesTabView: View {
             }
 
             PuarFloatingActionButton(
-                symbol: "square.and.pencil",
+                glyph: .squarePen,
                 accessibilityLabel: "写新笔记"
             ) {
                 createAndOpenFreshNote()
@@ -645,8 +641,7 @@ struct NotesTabView: View {
 
                     HStack(spacing: 5) {
                         if note.pinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 9.5, weight: .semibold))
+                            LucideIcon(.pin, size: 11, lineWidth: 2.0)
                                 .foregroundStyle(HandworkStyle.inkAccent)
                                 .rotationEffect(.degrees(35))
                         }
@@ -700,9 +695,9 @@ struct NotesTabView: View {
         Button {
             toggleNotePinned(note)
         } label: {
-            Label(
+            LucideMenuLabel(
                 note.pinned ? "取消置顶" : "置顶笔记",
-                systemImage: note.pinned ? "pin.slash" : "pin.fill"
+                glyph: note.pinned ? .pinOff : .pin
             )
         }
 
@@ -711,7 +706,7 @@ struct NotesTabView: View {
             UIPasteboard.general.string = fullMarkdown
             viewModel.showToast("已复制 Markdown 全文")
         } label: {
-            Label("复制 Markdown", systemImage: "doc.on.doc")
+            LucideMenuLabel("复制 Markdown", glyph: .copy)
         }
 
         Divider()
@@ -719,7 +714,7 @@ struct NotesTabView: View {
         Button(role: .destructive) {
             viewModel.softDeleteDeskRecord(id: note.id)
         } label: {
-            Label("删除笔记", systemImage: "trash")
+            LucideMenuLabel("删除笔记", glyph: .trash2)
         }
     }
 
@@ -790,8 +785,7 @@ struct NotesTabView: View {
                     VStack(alignment: .leading, spacing: 5.5) {
                         HStack(spacing: 5) {
                             if note.pinned {
-                                Image(systemName: "pin.fill")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                LucideIcon(.pin, size: 11.5, lineWidth: 2.0)
                                     .foregroundStyle(HandworkStyle.inkAccent)
                                     .rotationEffect(.degrees(35))
                             }
@@ -823,8 +817,7 @@ struct NotesTabView: View {
 
                             if !refs.isEmpty {
                                 HStack(spacing: 2.5) {
-                                    Image(systemName: hasVideoRef ? "video" : "photo")
-                                        .font(.system(size: 10, weight: .medium))
+                                    LucideIcon(hasVideoRef ? .video : .image, size: 11, lineWidth: 1.9)
                                     Text(String(refs.count))
                                         .font(.system(size: 11, weight: .medium).monospacedDigit())
                                 }
@@ -872,7 +865,7 @@ struct NotesTabView: View {
         Group {
             if allNotes.isEmpty {
                 HandworkEmptyState(
-                    symbol: "doc.richtext",
+                    glyph: .notebookText,
                     title: "记录第一篇灵感笔记",
                     detail: "支持本地图床插图、视频与可勾选任务清单，同网自动同步至你的 Mac。",
                     actionTitle: "写第一篇笔记"
@@ -881,7 +874,7 @@ struct NotesTabView: View {
                 }
             } else {
                 HandworkEmptyState(
-                    symbol: "magnifyingglass",
+                    glyph: .search,
                     title: "未找到匹配的笔记",
                     detail: "换一个关键词试试，或清空当前筛选标签。",
                     actionTitle: "清空筛选"
@@ -956,8 +949,7 @@ private struct NoteMasonryCoverImageView: View {
                     ZStack {
                         HandworkStyle.softFill
                         if loadFinished {
-                            Image(systemName: isVideo ? "film" : "photo")
-                                .font(.system(size: 22, weight: .medium))
+                            LucideIcon(isVideo ? .film : .image, size: 24, lineWidth: 1.75)
                                 .foregroundStyle(HandworkStyle.textTertiary)
                         } else {
                             ProgressView().controlSize(.small)
@@ -972,8 +964,7 @@ private struct NoteMasonryCoverImageView: View {
                         Circle()
                             .fill(.ultraThinMaterial)
                             .frame(width: 38, height: 38)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 14, weight: .bold))
+                        LucideIcon(.play, size: 15, lineWidth: 2.0)
                             .foregroundStyle(.white)
                             .offset(x: 1)
                     }
@@ -981,8 +972,7 @@ private struct NoteMasonryCoverImageView: View {
                 }
             } else {
                 VStack(spacing: 4) {
-                    Image(systemName: "icloud.and.arrow.down")
-                        .font(.system(size: 18, weight: .medium))
+                    LucideIcon(.cloudDownload, size: 19, lineWidth: 1.85)
                         .foregroundStyle(HandworkStyle.inkAccent)
                     Text("图床待同步")
                         .font(.system(size: 10.5, weight: .medium))
@@ -1239,8 +1229,7 @@ private struct NoteImmersionWorkspaceView: View {
                 onBack()
             } label: {
                 HStack(spacing: 3) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 14.5, weight: .semibold))
+                    LucideIcon(.chevronLeft, size: 16, lineWidth: 2.1)
                     Text("笔记")
                         .font(.system(size: 15, weight: .medium))
                 }
@@ -1262,10 +1251,10 @@ private struct NoteImmersionWorkspaceView: View {
                     isPinned.toggle()
                     persistChangesIfNeeded(force: true)
                 } label: {
-                    Image(systemName: isPinned ? "pin.fill" : "pin")
-                        .font(.system(size: 15, weight: .medium))
+                    LucideIcon(isPinned ? .pin : .pin, size: 16, lineWidth: isPinned ? 2.0 : 1.8)
                         .foregroundStyle(isPinned ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                         .frame(width: 34, height: 34)
+                        .background(isPinned ? HandworkStyle.softAccent : Color.clear, in: Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -1279,15 +1268,18 @@ private struct NoteImmersionWorkspaceView: View {
                             UIPasteboard.general.string = fullMarkdown
                             viewModel.showToast("已复制 Markdown 全文")
                         } label: {
-                            Label("复制 Markdown", systemImage: "doc.on.doc")
+                            LucideMenuLabel("复制 Markdown", glyph: .copy)
                         }
 
                         if FileManager.default.fileExists(atPath: markdownFileExportURL.path) {
                             ShareLink(
                                 item: markdownFileExportURL,
-                                preview: SharePreview("\(resolvedTitle).md", image: Image(systemName: "doc.richtext"))
+                                preview: SharePreview(
+                                    "\(resolvedTitle).md",
+                                    image: LucideImageCache.menuImage(.fileText, pointSize: 24, lineWidth: 1.8)
+                                )
                             ) {
-                                Label("导出 .md 文件", systemImage: "square.and.arrow.up")
+                                LucideMenuLabel("导出 .md 文件", glyph: .share)
                             }
                         }
 
@@ -1295,7 +1287,7 @@ private struct NoteImmersionWorkspaceView: View {
                             persistChangesIfNeeded()
                             Task { await viewModel.syncNotesNow(silent: false) }
                         } label: {
-                            Label("立即同步图床", systemImage: "arrow.triangle.2.circlepath")
+                            LucideMenuLabel("立即同步图床", glyph: .refreshCw)
                         }
                     }
 
@@ -1306,11 +1298,10 @@ private struct NoteImmersionWorkspaceView: View {
                         viewModel.softDeleteDeskRecord(id: note.id)
                         onBack()
                     } label: {
-                        Label("删除笔记", systemImage: "trash")
+                        LucideMenuLabel("删除笔记", glyph: .trash2)
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 17, weight: .medium))
+                    LucideIcon(.ellipsis, size: 17, lineWidth: 1.9)
                         .foregroundStyle(HandworkStyle.textSecondary)
                         .frame(width: 34, height: 34)
                         .contentShape(Circle())
@@ -1325,9 +1316,9 @@ private struct NoteImmersionWorkspaceView: View {
 
     /// 紧凑无框「阅读 / 编辑」双态柔和浮选胶囊。
     private var compactModeSwitchPill: some View {
-        let modes: [(mode: NoteCanvasMode, title: String, icon: String)] = [
-            (.read, "阅读", "book"),
-            (.edit, "编辑", "pencil.line")
+        let modes: [(mode: NoteCanvasMode, title: String, glyph: LucideGlyph)] = [
+            (.read, "阅读", .bookOpen),
+            (.edit, "编辑", .pencil)
         ]
 
         return HStack(spacing: 2) {
@@ -1348,8 +1339,7 @@ private struct NoteImmersionWorkspaceView: View {
                     }
                 } label: {
                     HStack(spacing: 3.5) {
-                        Image(systemName: item.icon)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        LucideIcon(item.glyph, size: 12, lineWidth: selected ? 2.0 : 1.8)
                         Text(item.title)
                             .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                     }
@@ -1427,8 +1417,7 @@ private struct NoteImmersionWorkspaceView: View {
     private var interactiveTagFlowSection: some View {
         NoteTagFlowLayout(horizontalSpacing: 6.5, verticalSpacing: 6.5) {
             HStack(spacing: 4) {
-                Image(systemName: "clock")
-                    .font(.system(size: 10.5))
+                LucideIcon(.clock, size: 11.5, lineWidth: 1.9)
                 Text(NoteTimeFormatter.detailedText(from: displayUpdatedMillis))
                     .font(.system(size: 11.5, weight: .medium).monospacedDigit())
             }
@@ -1445,8 +1434,7 @@ private struct NoteImmersionWorkspaceView: View {
                     Button {
                         removeTag(tag)
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .bold))
+                        LucideIcon(.x, size: 9.5, lineWidth: 2.2)
                             .foregroundStyle(HandworkStyle.inkAccent.opacity(0.75))
                             .frame(width: 15, height: 15)
                             .background(HandworkStyle.surface.opacity(0.65), in: Circle())
@@ -1479,8 +1467,7 @@ private struct NoteImmersionWorkspaceView: View {
                     Button {
                         commitPendingTagInputIfAny()
                     } label: {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 14.5))
+                        LucideIcon(.circleCheck, size: 15.5, lineWidth: 1.95)
                             .foregroundStyle(HandworkStyle.accent)
                     }
                     .buttonStyle(.plain)
@@ -1491,8 +1478,7 @@ private struct NoteImmersionWorkspaceView: View {
                         isAddingTag = false
                         isNewTagFocused = false
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
+                        LucideIcon(.circleX, size: 15, lineWidth: 1.9)
                             .foregroundStyle(HandworkStyle.textTertiary)
                     }
                     .buttonStyle(.plain)
@@ -1509,8 +1495,7 @@ private struct NoteImmersionWorkspaceView: View {
                     isNewTagFocused = true
                 } label: {
                     HStack(spacing: 3.5) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .bold))
+                        LucideIcon(.plus, size: 11, lineWidth: 2.2)
                         Text("添加标签")
                             .font(.system(size: 12, weight: .medium))
                     }
@@ -1551,13 +1536,13 @@ private struct NoteImmersionWorkspaceView: View {
                     Button {
                         showPhotoPicker = true
                     } label: {
-                        Label("从相册选图", systemImage: "photo.on.rectangle")
+                        LucideMenuLabel("从相册选图", glyph: .images)
                     }
 
                     Button {
                         showVideoPicker = true
                     } label: {
-                        Label("从相册选视频", systemImage: "film")
+                        LucideMenuLabel("从相册选视频", glyph: .film)
                     }
 
                     if UIImagePickerController.isSourceTypeAvailable(.camera) {
@@ -1566,14 +1551,14 @@ private struct NoteImmersionWorkspaceView: View {
                             cameraCaptureVideo = false
                             showCameraCapture = true
                         } label: {
-                            Label("拍摄照片", systemImage: "camera")
+                            LucideMenuLabel("拍摄照片", glyph: .camera)
                         }
 
                         Button {
                             cameraCaptureVideo = true
                             showCameraCapture = true
                         } label: {
-                            Label("录制视频", systemImage: "video")
+                            LucideMenuLabel("录制视频", glyph: .video)
                         }
                     }
                 } label: {
@@ -1583,9 +1568,10 @@ private struct NoteImmersionWorkspaceView: View {
                                 .controlSize(.mini)
                                 .tint(HandworkStyle.inkAccent)
                         } else {
-                            Image(systemName: "plus.circle.fill")
-                                .font(.system(size: 22, weight: .semibold))
-                                .foregroundStyle(HandworkStyle.accent)
+                            LucideIcon(.imagePlus, size: 17.5, lineWidth: 2.0)
+                                .foregroundStyle(HandworkStyle.onAccent)
+                                .frame(width: 30, height: 30)
+                                .background(HandworkStyle.accent, in: Circle())
                         }
                     }
                     .frame(width: 34, height: 34)
@@ -1599,13 +1585,13 @@ private struct NoteImmersionWorkspaceView: View {
                     HStack(spacing: 2) {
                         toolbarTextIconButton("H1", accessibility: "一级标题") { insertLinePrefix("# ") }
                         toolbarTextIconButton("H2", accessibility: "二级标题") { insertLinePrefix("## ") }
-                        toolbarSymbolButton("bold", accessibility: "加粗") { insertInlineSnippet("**重点**") }
-                        toolbarSymbolButton("checklist", accessibility: "任务清单") { insertLinePrefix("- [ ] ") }
-                        toolbarSymbolButton("text.quote", accessibility: "引用块") { insertLinePrefix("> ") }
-                        toolbarSymbolButton("chevron.left.forwardslash.chevron.right", accessibility: "代码块") {
+                        toolbarGlyphButton(.bold, accessibility: "加粗") { insertInlineSnippet("**重点**") }
+                        toolbarGlyphButton(.listTodo, accessibility: "任务清单") { insertLinePrefix("- [ ] ") }
+                        toolbarGlyphButton(.quote, accessibility: "引用块") { insertLinePrefix("> ") }
+                        toolbarGlyphButton(.code, accessibility: "代码块") {
                             insertBlockSnippet("```swift\n\n```")
                         }
-                        toolbarSymbolButton("minus", accessibility: "分割线") { insertBlockSnippet("---") }
+                        toolbarGlyphButton(.minus, accessibility: "分割线") { insertBlockSnippet("---") }
                     }
                 }
 
@@ -1616,9 +1602,8 @@ private struct NoteImmersionWorkspaceView: View {
                             isFilmstripExpanded.toggle()
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: isFilmstripExpanded ? "photo.stack.fill" : "photo.stack")
-                                .font(.system(size: 12, weight: .semibold))
+                        HStack(spacing: 3.5) {
+                            LucideIcon(.images, size: 13.5, lineWidth: 1.9)
                             Text(String(refs.count))
                                 .font(.system(size: 11, weight: .bold).monospacedDigit())
                         }
@@ -1640,8 +1625,7 @@ private struct NoteImmersionWorkspaceView: View {
                         isBodyFocused = false
                         isNewTagFocused = false
                     } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 14, weight: .semibold))
+                        LucideIcon(.keyboardOff, size: 16, lineWidth: 1.9)
                             .foregroundStyle(HandworkStyle.textSecondary)
                             .frame(width: 32, height: 32)
                             .contentShape(Circle())
@@ -1660,8 +1644,8 @@ private struct NoteImmersionWorkspaceView: View {
         .padding(.bottom, 8)
     }
 
-    private func toolbarSymbolButton(
-        _ symbol: String,
+    private func toolbarGlyphButton(
+        _ glyph: LucideGlyph,
         accessibility: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -1669,8 +1653,7 @@ private struct NoteImmersionWorkspaceView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 14.5, weight: .medium))
+            LucideIcon(glyph, size: 15.5, lineWidth: 1.9)
                 .foregroundStyle(HandworkStyle.textPrimary)
                 .frame(width: 34, height: 34)
                 .contentShape(Circle())
@@ -1736,7 +1719,10 @@ private struct NoteImmersionWorkspaceView: View {
                             lightboxItem = NoteLightboxItem(title: friendlyTitle, fileURL: url)
                         }
                     } label: {
-                        Label(isVideo ? "播放视频" : "查看原图", systemImage: isVideo ? "play.circle" : "arrow.up.left.and.arrow.down.right")
+                        LucideMenuLabel(
+                            isVideo ? "播放视频" : "查看原图",
+                            glyph: isVideo ? .play : .maximize2
+                        )
                     }
                 }
 
@@ -1745,7 +1731,7 @@ private struct NoteImmersionWorkspaceView: View {
                 Button(role: .destructive) {
                     removeMediaReferenceFromBody(fileName: ref.fileName)
                 } label: {
-                    Label("从正文中移除", systemImage: "trash")
+                    LucideMenuLabel("从正文中移除", glyph: .trash2)
                 }
             }
 
@@ -1753,8 +1739,7 @@ private struct NoteImmersionWorkspaceView: View {
             Button {
                 removeMediaReferenceFromBody(fileName: ref.fileName)
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .bold))
+                LucideIcon(.x, size: 9.5, lineWidth: 2.3)
                     .foregroundStyle(.white)
                     .frame(width: 17, height: 17)
                     .background(.black.opacity(0.62), in: Circle())
@@ -1787,8 +1772,7 @@ private struct NoteImmersionWorkspaceView: View {
 
                     NoteTagFlowLayout(horizontalSpacing: 6.5, verticalSpacing: 6.5) {
                         HStack(spacing: 4) {
-                            Image(systemName: "clock")
-                                .font(.system(size: 10.5))
+                            LucideIcon(.clock, size: 11.5, lineWidth: 1.9)
                             Text(NoteTimeFormatter.detailedText(from: displayUpdatedMillis))
                                 .font(.system(size: 12, weight: .medium).monospacedDigit())
                         }
@@ -1816,7 +1800,10 @@ private struct NoteImmersionWorkspaceView: View {
                                 isBodyFocused = true
                             }
                         } label: {
-                            Label("进入编辑态开始书写", systemImage: "pencil.line")
+                            HStack(spacing: 5) {
+                                LucideIcon(.pencil, size: 13, lineWidth: 1.95)
+                                Text("进入编辑态开始书写")
+                            }
                         }
                         .buttonStyle(HandworkSecondaryButtonStyle(compact: true))
                     }
@@ -1878,8 +1865,7 @@ private struct NoteImmersionWorkspaceView: View {
                 toggleReaderTaskCheckbox(at: taskIdx)
             } label: {
                 HStack(alignment: .top, spacing: 9.5) {
-                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 18.5, weight: checked ? .semibold : .regular))
+                    LucideIcon(checked ? .circleCheckBig : .circle, size: 19, lineWidth: checked ? 2.0 : 1.75)
                         .foregroundStyle(checked ? HandworkStyle.accent : HandworkStyle.strokeStrong)
                         .padding(.top, 1)
 
@@ -1964,8 +1950,7 @@ private struct NoteImmersionWorkspaceView: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.left.forwardslash.chevron.right")
-                    .font(.system(size: 10.5, weight: .semibold))
+                LucideIcon(.code, size: 12, lineWidth: 1.95)
                     .foregroundStyle(HandworkStyle.textTertiary)
 
                 Text(verbatim: langTitle)
@@ -1987,8 +1972,7 @@ private struct NoteImmersionWorkspaceView: View {
                     }
                 } label: {
                     HStack(spacing: 3.5) {
-                        Image(systemName: justCopied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .semibold))
+                        LucideIcon(justCopied ? .check : .copy, size: 11.5, lineWidth: 2.0)
                         Text(justCopied ? "已复制" : "复制代码")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
@@ -2410,8 +2394,7 @@ private struct NoteReaderImageCardView: View {
                             .background(HandworkStyle.canvas)
                         }
 
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 11, weight: .bold))
+                        LucideIcon(.maximize2, size: 12.5, lineWidth: 2.1)
                             .foregroundStyle(.white)
                             .frame(width: 28, height: 28)
                             .background(.black.opacity(0.42), in: Circle())
@@ -2424,8 +2407,7 @@ private struct NoteReaderImageCardView: View {
 
                 // 优雅图注与文件尺寸栏
                 HStack(spacing: 6) {
-                    Image(systemName: "photo")
-                        .font(.system(size: 11, weight: .medium))
+                    LucideIcon(.image, size: 12.5, lineWidth: 1.9)
                         .foregroundStyle(HandworkStyle.Clip.imageInk)
 
                     Text(verbatim: captionTitle)
@@ -2512,8 +2494,7 @@ private struct NoteReaderVideoCardView: View {
                     .background(Color.black)
 
                 HStack(spacing: 8) {
-                    Image(systemName: "film")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    LucideIcon(.film, size: 13, lineWidth: 1.9)
                         .foregroundStyle(HandworkStyle.inkAccent)
 
                     Text(verbatim: videoDisplayLabel)
@@ -2531,8 +2512,7 @@ private struct NoteReaderVideoCardView: View {
 
                     ShareLink(item: fileURL) {
                         HStack(spacing: 3.5) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 11, weight: .semibold))
+                            LucideIcon(.share, size: 12, lineWidth: 1.95)
                             Text("分享导出")
                                 .font(.system(size: 11.5, weight: .semibold))
                         }
@@ -2579,11 +2559,11 @@ private func pendingMediaPlaceholderCard(
     HandworkCard(padding: 14, fill: HandworkStyle.canvas) {
         HStack(spacing: 11) {
             HandworkIconTile(
-                symbol: isVideo ? "video.badge.checkmark" : "icloud.and.arrow.down",
+                glyph: isVideo ? .video : .cloudDownload,
                 tone: isVideo ? .accent : .media,
                 size: 38,
                 cornerRadius: 10,
-                symbolSize: 16
+                symbolSize: 17
             )
 
             VStack(alignment: .leading, spacing: 2.5) {
@@ -2628,7 +2608,10 @@ private struct NoteQuickVideoPreviewSheet: View {
 
                 HStack(spacing: 12) {
                     ShareLink(item: fileURL) {
-                        Label("分享或导出视频", systemImage: "square.and.arrow.up")
+                        HStack(spacing: 6) {
+                            LucideIcon(.share, size: 14.5, lineWidth: 1.95)
+                            Text("分享或导出视频")
+                        }
                     }
                     .buttonStyle(HandworkPrimaryButtonStyle())
                 }

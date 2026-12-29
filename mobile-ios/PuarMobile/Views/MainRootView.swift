@@ -24,7 +24,7 @@ struct MainRootView: View {
                     onOpenTransfer: { viewModel.showTransferSheet = true }
                 )
                 .tabItem {
-                    Label("笔记", systemImage: "doc.richtext")
+                    Label("笔记", image: "LucideTabNotes")
                 }
                 .tag(2)
 
@@ -34,7 +34,7 @@ struct MainRootView: View {
                     onOpenTransfer: { viewModel.showTransferSheet = true }
                 )
                 .tabItem {
-                    Label("待办", systemImage: "checklist")
+                    Label("待办", image: "LucideTabTodo")
                 }
                 .tag(1)
 
@@ -46,7 +46,7 @@ struct MainRootView: View {
                     onOpenKeyboardGuide: { showKeyboardGuideSheet = true }
                 )
                 .tabItem {
-                    Label("剪贴板", systemImage: "doc.on.clipboard")
+                    Label("剪贴板", image: "LucideTabClipboard")
                 }
                 .tag(3)
             }
@@ -54,8 +54,7 @@ struct MainRootView: View {
 
             if let toast = viewModel.toastMessage {
                 HStack(spacing: 7) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                    LucideIcon(.circleCheck, size: 14.5, lineWidth: 2.0)
                         .foregroundStyle(HandworkStyle.accent)
                     Text(toast)
                         .font(.system(size: 13, weight: .semibold))

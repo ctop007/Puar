@@ -38,12 +38,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -84,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tiwei.puar.discovery.PuarConnectionState
+import com.tiwei.puar.ui.icons.LucideIcons
 import com.tiwei.puar.ui.theme.ComputedAccentRoles
 import com.tiwei.puar.ui.theme.HandworkAccentPreset
 import com.tiwei.puar.ui.theme.HandworkTone
@@ -284,7 +279,7 @@ fun HandworkSearchField(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = Icons.Outlined.Search,
+            imageVector = LucideIcons.Search,
             contentDescription = null,
             tint = if (isFocused) hw.accent else hw.textTertiary,
             modifier = Modifier.size(18.dp),
@@ -327,7 +322,7 @@ fun HandworkSearchField(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Close,
+                    imageVector = LucideIcons.X,
                     contentDescription = "清空搜索",
                     tint = hw.textSecondary,
                     modifier = Modifier.size(12.dp),
@@ -364,7 +359,7 @@ fun HandworkCompactSearchField(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = Icons.Outlined.Search,
+            imageVector = LucideIcons.Search,
             contentDescription = null,
             tint = if (isFocused) hw.accent else hw.textTertiary,
             modifier = Modifier.size(18.dp),
@@ -409,7 +404,7 @@ fun HandworkCompactSearchField(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Close,
+                    imageVector = LucideIcons.X,
                     contentDescription = "清空搜索",
                     tint = hw.textSecondary,
                     modifier = Modifier.size(12.dp),
@@ -1162,7 +1157,7 @@ fun HandworkAccentChooser(
                     ) {
                         if (isSelected) {
                             Icon(
-                                imageVector = Icons.Outlined.Check,
+                                imageVector = LucideIcons.Check,
                                 contentDescription = preset.displayName,
                                 tint = Color.White,
                                 modifier = Modifier.size(13.dp),
@@ -1305,7 +1300,7 @@ fun HandworkTabHeader(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.SwapHoriz,
+                        imageVector = LucideIcons.ArrowLeftRight,
                         contentDescription = "打开跨端快传",
                         tint = if (transferHighlighted) hw.accent else hw.textSecondary,
                         modifier = Modifier.size(22.dp),
@@ -1360,7 +1355,7 @@ fun HandworkTabHeader(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Settings,
+                    imageVector = LucideIcons.Settings,
                     contentDescription = "打开设置中心",
                     tint = hw.textPrimary,
                     modifier = Modifier.size(21.dp),
@@ -1424,7 +1419,7 @@ fun TransferIncomingFloatStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
-            imageVector = Icons.Outlined.SwapHoriz,
+            imageVector = LucideIcons.ArrowLeftRight,
             contentDescription = null,
             tint = hw.inkAccent,
             modifier = Modifier.size(16.dp),

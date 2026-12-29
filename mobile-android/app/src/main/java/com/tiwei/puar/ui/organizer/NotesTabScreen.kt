@@ -70,34 +70,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.CheckBox
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FormatBold
-import androidx.compose.material.icons.outlined.FormatQuote
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.HorizontalRule
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.KeyboardHide
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.outlined.ViewAgenda
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -168,6 +140,7 @@ import com.tiwei.puar.ui.components.HandworkGhostIconButton
 import com.tiwei.puar.ui.components.HandworkHeaderIconButton
 import com.tiwei.puar.ui.components.HandworkSecondaryButton
 import com.tiwei.puar.ui.components.HandworkTabHeader
+import com.tiwei.puar.ui.icons.LucideIcons
 import com.tiwei.puar.ui.components.TransferIncomingFloatStrip
 import com.tiwei.puar.ui.theme.HandworkExtendedColors
 import com.tiwei.puar.ui.theme.HandworkTone
@@ -499,7 +472,7 @@ private fun NotesCardStreamView(
                 actions = {
                     Box {
                         HandworkHeaderIconButton(
-                            icon = Icons.Outlined.MoreHoriz,
+                            icon = LucideIcons.Ellipsis,
                             contentDescription = "视图、排序与同步",
                             loading = isSyncingNotes,
                             onClick = { showMoreMenu = true },
@@ -524,9 +497,9 @@ private fun NotesCardStreamView(
                                 leadingIcon = {
                                     Icon(
                                         imageVector = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
-                                            Icons.Outlined.ViewAgenda
+                                            LucideIcons.Rows2
                                         } else {
-                                            Icons.Outlined.GridView
+                                            LucideIcons.LayoutGrid
                                         },
                                         contentDescription = null,
                                         tint = hw.textSecondary,
@@ -557,7 +530,7 @@ private fun NotesCardStreamView(
                                     trailingIcon = if (active) {
                                         {
                                             Icon(
-                                                imageVector = Icons.Outlined.Check,
+                                                imageVector = LucideIcons.Check,
                                                 contentDescription = null,
                                                 tint = hw.accent,
                                                 modifier = Modifier.size(16.dp),
@@ -584,7 +557,7 @@ private fun NotesCardStreamView(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Outlined.Sync,
+                                        imageVector = LucideIcons.RefreshCw,
                                         contentDescription = null,
                                         tint = hw.inkAccent,
                                         modifier = Modifier.size(17.dp),
@@ -668,7 +641,7 @@ private fun NotesCardStreamView(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.BookmarkBorder,
+                                imageVector = LucideIcons.NotebookText,
                                 contentDescription = null,
                                 tint = hw.inkAccent,
                                 modifier = Modifier.size(28.dp),
@@ -916,7 +889,7 @@ private fun FloatingCreateNoteButton(
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = Icons.Outlined.Edit,
+            imageVector = LucideIcons.SquarePen,
             contentDescription = "写笔记",
             tint = hw.onAccent,
             modifier = Modifier.size(23.dp),
@@ -1021,7 +994,7 @@ private fun NoteStaggeredGalleryCard(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.PlayArrow,
+                                imageVector = LucideIcons.Play,
                                 contentDescription = "视频封面",
                                 tint = Color.White,
                                 modifier = Modifier.size(15.dp),
@@ -1087,7 +1060,7 @@ private fun NoteStaggeredGalleryCard(
                     ) {
                         if (allMediaRefs.size > 1) {
                             Icon(
-                                imageVector = Icons.Outlined.Image,
+                                imageVector = LucideIcons.Image,
                                 contentDescription = null,
                                 tint = hw.textTertiary,
                                 modifier = Modifier.size(12.dp),
@@ -1095,7 +1068,7 @@ private fun NoteStaggeredGalleryCard(
                         }
                         if (note.pinned) {
                             Icon(
-                                imageVector = Icons.Outlined.PushPin,
+                                imageVector = LucideIcons.Pin,
                                 contentDescription = "已置顶",
                                 tint = hw.accent,
                                 modifier = Modifier.size(12.5.dp),
@@ -1147,7 +1120,7 @@ private fun NoteCardContextMenu(
             },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.PushPin,
+                    imageVector = LucideIcons.Pin,
                     contentDescription = null,
                     tint = hw.inkAccent,
                     modifier = Modifier.size(17.dp),
@@ -1162,7 +1135,7 @@ private fun NoteCardContextMenu(
             text = { Text("复制 Markdown", color = hw.textPrimary, fontSize = 13.5.sp) },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.ContentCopy,
+                    imageVector = LucideIcons.Copy,
                     contentDescription = null,
                     tint = hw.textSecondary,
                     modifier = Modifier.size(17.dp),
@@ -1177,7 +1150,7 @@ private fun NoteCardContextMenu(
             text = { Text("分享 .md 文稿", color = hw.textPrimary, fontSize = 13.5.sp) },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.Share,
+                    imageVector = LucideIcons.Share,
                     contentDescription = null,
                     tint = hw.textSecondary,
                     modifier = Modifier.size(17.dp),
@@ -1193,7 +1166,7 @@ private fun NoteCardContextMenu(
             text = { Text("删除笔记", color = hw.dangerInk, fontSize = 13.5.sp) },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
+                    imageVector = LucideIcons.Trash2,
                     contentDescription = null,
                     tint = hw.dangerInk,
                     modifier = Modifier.size(17.dp),
@@ -1299,7 +1272,7 @@ private fun NoteSummaryCard(
                     ) {
                         if (note.pinned) {
                             Icon(
-                                imageVector = Icons.Outlined.PushPin,
+                                imageVector = LucideIcons.Pin,
                                 contentDescription = "已置顶",
                                 tint = hw.accent,
                                 modifier = Modifier.size(13.dp),
@@ -1348,7 +1321,7 @@ private fun NoteSummaryCard(
                                 horizontalArrangement = Arrangement.spacedBy(2.5.dp),
                             ) {
                                 Icon(
-                                    imageVector = if (isCoverVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
+                                    imageVector = if (isCoverVideo) LucideIcons.Video else LucideIcons.Image,
                                     contentDescription = null,
                                     tint = hw.textTertiary,
                                     modifier = Modifier.size(12.dp),
@@ -1985,7 +1958,7 @@ private fun NoteDetailTopToolbar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             HandworkGhostIconButton(
-                icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                icon = LucideIcons.ArrowLeft,
                 contentDescription = "保存并返回列表",
                 size = 38.dp,
                 onClick = onBack,
@@ -2021,7 +1994,7 @@ private fun NoteDetailTopToolbar(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.PushPin,
+                    imageVector = LucideIcons.Pin,
                     contentDescription = if (isPinned) "取消置顶" else "置顶笔记",
                     tint = if (isPinned) hw.accent else hw.textSecondary,
                     modifier = Modifier.size(20.dp),
@@ -2030,7 +2003,7 @@ private fun NoteDetailTopToolbar(
 
             Box {
                 HandworkGhostIconButton(
-                    icon = Icons.Outlined.MoreHoriz,
+                    icon = LucideIcons.Ellipsis,
                     contentDescription = "更多笔记操作",
                     size = 38.dp,
                     onClick = onOpenMoreMenu,
@@ -2051,7 +2024,7 @@ private fun NoteDetailTopToolbar(
                         },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
+                                imageVector = LucideIcons.Copy,
                                 contentDescription = null,
                                 tint = hw.textSecondary,
                                 modifier = Modifier.size(18.dp),
@@ -2069,7 +2042,7 @@ private fun NoteDetailTopToolbar(
                         },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.Share,
+                                imageVector = LucideIcons.Share,
                                 contentDescription = null,
                                 tint = hw.inkAccent,
                                 modifier = Modifier.size(18.dp),
@@ -2089,7 +2062,7 @@ private fun NoteDetailTopToolbar(
                         },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
+                                imageVector = LucideIcons.Trash2,
                                 contentDescription = null,
                                 tint = hw.dangerInk,
                                 modifier = Modifier.size(18.dp),
@@ -2305,7 +2278,7 @@ private fun ImmersivePaperEditorCanvas(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Close,
+                            imageVector = LucideIcons.X,
                             contentDescription = "移除标签 $tag",
                             tint = hw.inkAccent,
                             modifier = Modifier.size(10.dp),
@@ -2375,7 +2348,7 @@ private fun ImmersivePaperEditorCanvas(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Check,
+                            imageVector = LucideIcons.Check,
                             contentDescription = "确认添加标签",
                             tint = hw.onAccent,
                             modifier = Modifier.size(11.dp),
@@ -2390,7 +2363,7 @@ private fun ImmersivePaperEditorCanvas(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Close,
+                            imageVector = LucideIcons.X,
                             contentDescription = "取消添加标签",
                             tint = hw.textSecondary,
                             modifier = Modifier.size(11.dp),
@@ -2408,7 +2381,7 @@ private fun ImmersivePaperEditorCanvas(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Add,
+                        imageVector = LucideIcons.Plus,
                         contentDescription = null,
                         tint = hw.textSecondary,
                         modifier = Modifier.size(12.dp),
@@ -2560,7 +2533,7 @@ private fun NoteMediaFilmstripBar(
                             )
                         } else {
                             Icon(
-                                imageVector = if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
+                                imageVector = if (isVideo) LucideIcons.Video else LucideIcons.Image,
                                 contentDescription = "待同步媒体",
                                 tint = hw.textTertiary,
                                 modifier = Modifier.size(20.dp),
@@ -2581,7 +2554,7 @@ private fun NoteMediaFilmstripBar(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Add,
+                            imageVector = LucideIcons.Plus,
                             contentDescription = "再次插入图床引用",
                             tint = hw.onAccent,
                             modifier = Modifier.size(11.dp),
@@ -2672,7 +2645,7 @@ private fun FrostedMarkdownCreationToolbar(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Outlined.Image,
+                            imageVector = LucideIcons.ImagePlus,
                             contentDescription = "插入图片或视频",
                             tint = if (showMediaMenu || filmstripExpanded) hw.accent else hw.textPrimary,
                             modifier = Modifier.size(21.dp),
@@ -2699,7 +2672,7 @@ private fun FrostedMarkdownCreationToolbar(
                         text = { Text("相册图片", color = hw.textPrimary, fontSize = 13.5.sp) },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.Image,
+                                imageVector = LucideIcons.Image,
                                 contentDescription = null,
                                 tint = hw.inkAccent,
                                 modifier = Modifier.size(18.dp),
@@ -2714,7 +2687,7 @@ private fun FrostedMarkdownCreationToolbar(
                         text = { Text("拍摄照片", color = hw.textPrimary, fontSize = 13.5.sp) },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.PhotoCamera,
+                                imageVector = LucideIcons.Camera,
                                 contentDescription = null,
                                 tint = hw.textSecondary,
                                 modifier = Modifier.size(18.dp),
@@ -2729,7 +2702,7 @@ private fun FrostedMarkdownCreationToolbar(
                         text = { Text("相册视频", color = hw.textPrimary, fontSize = 13.5.sp) },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.Movie,
+                                imageVector = LucideIcons.Film,
                                 contentDescription = null,
                                 tint = hw.textSecondary,
                                 modifier = Modifier.size(18.dp),
@@ -2744,7 +2717,7 @@ private fun FrostedMarkdownCreationToolbar(
                         text = { Text("拍摄视频", color = hw.textPrimary, fontSize = 13.5.sp) },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.Outlined.Videocam,
+                                imageVector = LucideIcons.Video,
                                 contentDescription = null,
                                 tint = hw.textSecondary,
                                 modifier = Modifier.size(18.dp),
@@ -2782,32 +2755,32 @@ private fun FrostedMarkdownCreationToolbar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ToolbarIconKey(
-                    icon = Icons.Outlined.CheckBox,
+                    icon = LucideIcons.ListTodo,
                     contentDescription = "待办清单",
                     onClick = { onApplyFormat(MarkdownFormatShortcut.TASK_LIST) },
                 )
-                ToolbarSymbolKey(
-                    symbol = "H",
+                ToolbarIconKey(
+                    icon = LucideIcons.Heading,
                     contentDescription = "标题",
                     onClick = { onApplyFormat(MarkdownFormatShortcut.HEADING_2) },
                 )
                 ToolbarIconKey(
-                    icon = Icons.Outlined.FormatBold,
+                    icon = LucideIcons.Bold,
                     contentDescription = "加粗",
                     onClick = { onApplyFormat(MarkdownFormatShortcut.BOLD) },
                 )
                 ToolbarIconKey(
-                    icon = Icons.Outlined.FormatQuote,
+                    icon = LucideIcons.Quote,
                     contentDescription = "引用",
                     onClick = { onApplyFormat(MarkdownFormatShortcut.QUOTE) },
                 )
                 ToolbarIconKey(
-                    icon = Icons.Outlined.Code,
+                    icon = LucideIcons.Code,
                     contentDescription = "代码",
                     onClick = { onApplyFormat(MarkdownFormatShortcut.CODE) },
                 )
                 ToolbarIconKey(
-                    icon = Icons.Outlined.HorizontalRule,
+                    icon = LucideIcons.Minus,
                     contentDescription = "分割线",
                     onClick = { onApplyFormat(MarkdownFormatShortcut.DIVIDER) },
                 )
@@ -2815,7 +2788,7 @@ private fun FrostedMarkdownCreationToolbar(
 
             // 3. 最右侧固定「收起键盘」图标
             ToolbarIconKey(
-                icon = Icons.Outlined.KeyboardHide,
+                icon = LucideIcons.KeyboardOff,
                 contentDescription = "收起键盘",
                 tint = hw.textSecondary,
                 onClick = {
@@ -2847,29 +2820,6 @@ private fun ToolbarIconKey(
             contentDescription = contentDescription,
             tint = tint ?: hw.textPrimary,
             modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun ToolbarSymbolKey(
-    symbol: String,
-    contentDescription: String,
-    onClick: () -> Unit,
-) {
-    val hw = LocalHandworkColors.current
-    Box(
-        modifier = Modifier
-            .size(38.dp)
-            .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = symbol,
-            color = hw.textPrimary,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
         )
     }
 }
@@ -2936,7 +2886,7 @@ private fun ImmersivePaperReaderCanvas(
                         HandworkBadge(
                             text = "置顶",
                             tone = HandworkTone.ACCENT,
-                            icon = Icons.Outlined.PushPin,
+                            icon = LucideIcons.Pin,
                         )
                     }
                     Text(
@@ -3250,7 +3200,7 @@ private fun InteractiveReaderTaskRow(
         ) {
             if (item.checked) {
                 Icon(
-                    imageVector = Icons.Outlined.Check,
+                    imageVector = LucideIcons.Check,
                     contentDescription = "已完成",
                     tint = hw.onAccent,
                     modifier = Modifier.size(13.5.dp),
@@ -3301,7 +3251,7 @@ private fun ReaderCodeBlockCard(
             HandworkBadge(
                 text = displayLang,
                 tone = HandworkTone.SNIPPET,
-                icon = Icons.Outlined.Code,
+                icon = LucideIcons.Code,
             )
 
             Row(
@@ -3314,7 +3264,7 @@ private fun ReaderCodeBlockCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.ContentCopy,
+                    imageVector = LucideIcons.Copy,
                     contentDescription = "复制代码",
                     tint = hw.inkAccent,
                     modifier = Modifier.size(12.5.dp),
@@ -3591,7 +3541,7 @@ private fun ReaderVaultInlineVideoCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PlayArrow,
+                            imageVector = LucideIcons.Play,
                             contentDescription = "内联播放图床视频",
                             tint = Color.White,
                             modifier = Modifier.size(30.dp),
@@ -3615,7 +3565,7 @@ private fun ReaderVaultInlineVideoCard(
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Videocam,
+                    imageVector = LucideIcons.Video,
                     contentDescription = null,
                     tint = hw.inkAccent,
                     modifier = Modifier.size(15.dp),
@@ -3665,7 +3615,7 @@ private fun MissingVaultMediaCard(
             modifier = Modifier.weight(1f),
         ) {
             Icon(
-                imageVector = if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
+                imageVector = if (isVideo) LucideIcons.Video else LucideIcons.Image,
                 contentDescription = null,
                 tint = hw.textSecondary,
                 modifier = Modifier.size(20.dp),
@@ -3744,7 +3694,7 @@ private fun VaultMediaThumbnail(
             )
         } else {
             Icon(
-                imageVector = if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
+                imageVector = if (isVideo) LucideIcons.Video else LucideIcons.Image,
                 contentDescription = null,
                 tint = hw.textTertiary,
                 modifier = Modifier.size(20.dp),
@@ -3761,7 +3711,7 @@ private fun VaultMediaThumbnail(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.PlayArrow,
+                    imageVector = LucideIcons.Play,
                     contentDescription = "视频标记",
                     tint = Color.White,
                     modifier = Modifier.size(playIconSize),
@@ -3905,7 +3855,7 @@ private fun NoteDeleteConfirmDialog(
                 )
                 HandworkDestructiveButton(
                     text = "确认删除",
-                    icon = Icons.Outlined.DeleteOutline,
+                    icon = LucideIcons.Trash2,
                     onClick = onConfirmDelete,
                 )
             }

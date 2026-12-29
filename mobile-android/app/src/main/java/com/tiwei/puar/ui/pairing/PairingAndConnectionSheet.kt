@@ -54,25 +54,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.LinkOff
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -141,6 +122,7 @@ import com.tiwei.puar.ui.components.HandworkSecondaryButton
 import com.tiwei.puar.ui.components.HandworkSectionHeader
 import com.tiwei.puar.ui.components.HandworkSoftInput
 import com.tiwei.puar.ui.components.HandworkStatusBanner
+import com.tiwei.puar.ui.icons.LucideIcons
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
 import kotlinx.coroutines.launch
@@ -258,7 +240,7 @@ fun PairingAndConnectionSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HandworkGhostIconButton(
-                        icon = Icons.Outlined.Refresh,
+                        icon = LucideIcons.RefreshCw,
                         contentDescription = "刷新局域网探测",
                         tint = hw.inkAccent,
                         active = true,
@@ -268,7 +250,7 @@ fun PairingAndConnectionSheet(
                         },
                     )
                     HandworkGhostIconButton(
-                        icon = Icons.Outlined.Close,
+                        icon = LucideIcons.X,
                         contentDescription = "关闭配对抽屉",
                         onClick = onDismiss,
                     )
@@ -330,7 +312,7 @@ fun PairingAndConnectionSheet(
                 HandworkStatusBanner(
                     message = inlineError.orEmpty(),
                     tone = HandworkTone.DANGER,
-                    icon = Icons.Outlined.ErrorOutline,
+                    icon = LucideIcons.CircleAlert,
                     actionTitle = "知道了",
                     onAction = { inlineError = null },
                 )
@@ -477,7 +459,7 @@ private fun ConnectionWorkspaceStatusSection(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     HandworkIconBadge(
-                        icon = Icons.Outlined.Computer,
+                        icon = LucideIcons.Laptop,
                         tone = HandworkTone.ACCENT,
                         size = 46.dp,
                         cornerRadius = 14.dp,
@@ -553,7 +535,7 @@ private fun ConnectionWorkspaceStatusSection(
                             HandworkBadge(
                                 text = state.computer.saveDirName.ifBlank { "Downloads" },
                                 tone = HandworkTone.ACCENT,
-                                icon = Icons.Outlined.Folder,
+                                icon = LucideIcons.Folder,
                             )
                         }
                     }
@@ -596,7 +578,7 @@ private fun ConnectionWorkspaceStatusSection(
                 ) {
                     HandworkPrimaryButton(
                         text = "立即同步全站",
-                        icon = Icons.Outlined.Sync,
+                        icon = LucideIcons.RefreshCw,
                         compact = true,
                         loading = isSyncing,
                         onClick = onSyncAllNow,
@@ -604,14 +586,14 @@ private fun ConnectionWorkspaceStatusSection(
                     )
                     HandworkSecondaryButton(
                         text = "暂停连接",
-                        icon = Icons.Outlined.Pause,
+                        icon = LucideIcons.Pause,
                         compact = true,
                         onClick = { onPauseToggle(true) },
                         modifier = Modifier.weight(0.92f),
                     )
                     HandworkDestructiveButton(
                         text = "解除绑定",
-                        icon = Icons.Outlined.LinkOff,
+                        icon = LucideIcons.Unlink,
                         compact = true,
                         onClick = onUnbind,
                         modifier = Modifier.weight(0.92f),
@@ -630,7 +612,7 @@ private fun ConnectionWorkspaceStatusSection(
                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
                     HandworkIconBadge(
-                        icon = Icons.Outlined.WifiTethering,
+                        icon = LucideIcons.Wifi,
                         tone = HandworkTone.WARNING,
                         size = 42.dp,
                     )
@@ -668,7 +650,7 @@ private fun ConnectionWorkspaceStatusSection(
                 ) {
                     HandworkPrimaryButton(
                         text = "立即探测重连",
-                        icon = Icons.Outlined.Refresh,
+                        icon = LucideIcons.RefreshCw,
                         compact = true,
                         onClick = onReconnect,
                         modifier = Modifier.weight(1.2f),
@@ -743,7 +725,7 @@ private fun ConnectionWorkspaceStatusSection(
                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
                     HandworkIconBadge(
-                        icon = Icons.Outlined.Pause,
+                        icon = LucideIcons.Pause,
                         tone = HandworkTone.NEUTRAL,
                         size = 40.dp,
                     )
@@ -779,7 +761,7 @@ private fun ConnectionWorkspaceStatusSection(
                 ) {
                     HandworkPrimaryButton(
                         text = "恢复同网自动连接",
-                        icon = Icons.Outlined.PlayArrow,
+                        icon = LucideIcons.Play,
                         compact = true,
                         onClick = { onPauseToggle(false) },
                         modifier = Modifier.weight(1.3f),
@@ -787,7 +769,7 @@ private fun ConnectionWorkspaceStatusSection(
                     if (state.paired != null) {
                         HandworkDestructiveButton(
                             text = "解除绑定",
-                            icon = Icons.Outlined.LinkOff,
+                            icon = LucideIcons.Unlink,
                             compact = true,
                             onClick = onUnbind,
                             modifier = Modifier.weight(0.8f),
@@ -807,7 +789,7 @@ private fun ConnectionWorkspaceStatusSection(
                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
                     HandworkIconBadge(
-                        icon = Icons.Outlined.WarningAmber,
+                        icon = LucideIcons.TriangleAlert,
                         tone = HandworkTone.DANGER,
                         size = 42.dp,
                     )
@@ -833,14 +815,14 @@ private fun ConnectionWorkspaceStatusSection(
                 ) {
                     HandworkPrimaryButton(
                         text = "重新扫码授权",
-                        icon = Icons.Outlined.QrCodeScanner,
+                        icon = LucideIcons.ScanLine,
                         compact = true,
                         onClick = onRequestScan,
                         modifier = Modifier.weight(1.2f),
                     )
                     HandworkDestructiveButton(
                         text = "清除旧记录",
-                        icon = Icons.Outlined.LinkOff,
+                        icon = LucideIcons.Unlink,
                         compact = true,
                         onClick = onUnbind,
                         modifier = Modifier.weight(0.9f),
@@ -884,7 +866,7 @@ private fun RadarAndQrScannerSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     HandworkIconBadge(
-                        icon = Icons.Outlined.QrCodeScanner,
+                        icon = LucideIcons.ScanLine,
                         tone = HandworkTone.ACCENT,
                         size = 32.dp,
                         cornerRadius = 9.dp,
@@ -952,7 +934,7 @@ private fun RadarAndQrScannerSection(
 
                 HandworkPrimaryButton(
                     text = "扫码极速绑定",
-                    icon = Icons.Outlined.QrCodeScanner,
+                    icon = LucideIcons.ScanLine,
                     loading = busyPairing,
                     onClick = onOpenScanner,
                     modifier = Modifier.fillMaxWidth(),
@@ -975,7 +957,7 @@ private fun RadarAndQrScannerSection(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     HandworkIconBadge(
-                        icon = Icons.Outlined.QrCodeScanner,
+                        icon = LucideIcons.ScanLine,
                         tone = HandworkTone.ACCENT,
                         size = 34.dp,
                         cornerRadius = 10.dp,
@@ -1078,7 +1060,7 @@ private fun PineRadarPulseHeader() {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Outlined.QrCodeScanner,
+                imageVector = LucideIcons.ScanLine,
                 contentDescription = null,
                 tint = hw.onAccent,
                 modifier = Modifier.size(24.dp),
@@ -1178,7 +1160,7 @@ private fun NearbyDiscoveredMacSection(
                                     .padding(end = 8.dp),
                             ) {
                                 HandworkIconBadge(
-                                    icon = Icons.Outlined.Computer,
+                                    icon = LucideIcons.Laptop,
                                     tone = if (isCurrentConnected) HandworkTone.ACCENT else HandworkTone.INFO,
                                     size = 38.dp,
                                     cornerRadius = 11.dp,
@@ -1207,7 +1189,7 @@ private fun NearbyDiscoveredMacSection(
                                         HandworkBadge(
                                             text = if (comp.requiresPasscode) "需 6 位密码" else "免密开放",
                                             tone = if (comp.requiresPasscode) HandworkTone.WARNING else HandworkTone.ACCENT,
-                                            icon = if (comp.requiresPasscode) Icons.Outlined.Lock else Icons.Outlined.Check,
+                                            icon = if (comp.requiresPasscode) LucideIcons.Lock else LucideIcons.Check,
                                         )
                                     }
                                 }
@@ -1470,7 +1452,7 @@ private fun CollapsibleManualPairPanel(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 HandworkIconBadge(
-                    icon = Icons.Outlined.Dns,
+                    icon = LucideIcons.Server,
                     tone = HandworkTone.NEUTRAL,
                     size = 34.dp,
                     cornerRadius = 10.dp,
@@ -1491,7 +1473,7 @@ private fun CollapsibleManualPairPanel(
                 }
             }
             Icon(
-                imageVector = Icons.Outlined.ExpandMore,
+                imageVector = LucideIcons.ChevronDown,
                 contentDescription = if (expanded) "收起面板" else "展开面板",
                 tint = hw.textSecondary,
                 modifier = Modifier
@@ -1529,7 +1511,7 @@ private fun CollapsibleManualPairPanel(
                     fontSize = 13.5.sp,
                     leadingContent = {
                         Icon(
-                            imageVector = Icons.Outlined.Computer,
+                            imageVector = LucideIcons.Laptop,
                             contentDescription = null,
                             tint = hw.textTertiary,
                             modifier = Modifier.size(16.dp),
@@ -1556,7 +1538,7 @@ private fun CollapsibleManualPairPanel(
                         fontSize = 13.5.sp,
                         leadingContent = {
                             Icon(
-                                imageVector = Icons.Outlined.Lock,
+                                imageVector = LucideIcons.Lock,
                                 contentDescription = null,
                                 tint = hw.textTertiary,
                                 modifier = Modifier.size(16.dp),
@@ -1604,7 +1586,7 @@ private fun CollapsibleManualPairPanel(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.ContentPaste,
+                            imageVector = LucideIcons.ClipboardPaste,
                             contentDescription = null,
                             tint = hw.inkAccent,
                             modifier = Modifier.size(12.dp),
@@ -1633,7 +1615,7 @@ private fun CollapsibleManualPairPanel(
                         fontSize = 13.sp,
                         leadingContent = {
                             Icon(
-                                imageVector = Icons.Outlined.Link,
+                                imageVector = LucideIcons.Link,
                                 contentDescription = null,
                                 tint = hw.textTertiary,
                                 modifier = Modifier.size(16.dp),
@@ -1699,7 +1681,7 @@ private fun InlineQrCameraPreview(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             HandworkIconBadge(
-                icon = Icons.Outlined.QrCodeScanner,
+                icon = LucideIcons.ScanLine,
                 tone = HandworkTone.ACCENT,
                 size = 44.dp,
             )

@@ -128,13 +128,12 @@ struct SettingsView: View {
         }
     }
 
-    /// 32pt 连续圆角（Squircle）柔底图标徽章。
-    private func squircleBadge(symbol: String, tone: HandworkTone) -> some View {
+    /// 32pt 连续圆角柔底 Lucide 图标徽章。
+    private func squircleBadge(glyph: LucideGlyph, tone: HandworkTone) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(tone.fill)
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .semibold))
+            LucideIcon(glyph, size: 16, lineWidth: 1.9)
                 .foregroundStyle(tone.ink)
         }
         .frame(width: 32, height: 32)
@@ -157,7 +156,7 @@ struct SettingsView: View {
                 PairingSheetView(viewModel: viewModel, isStandaloneSheet: false)
             } label: {
                 HStack(spacing: 12) {
-                    squircleBadge(symbol: meta.symbol, tone: meta.tone)
+                    squircleBadge(glyph: meta.glyph, tone: meta.tone)
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -180,8 +179,7 @@ struct SettingsView: View {
 
                     Spacer(minLength: 6)
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12.5, weight: .semibold))
+                    LucideIcon(.chevronRight, size: 14, lineWidth: 2.0)
                         .foregroundStyle(HandworkStyle.textTertiary)
                 }
                 .padding(.horizontal, 16)
@@ -197,7 +195,7 @@ struct SettingsView: View {
                 isEditingPhoneNameAlert = true
             } label: {
                 HStack(spacing: 12) {
-                    squircleBadge(symbol: "iphone.gen3", tone: .link)
+                    squircleBadge(glyph: .smartphone, tone: .link)
 
                     Text("本机显示名")
                         .font(.system(size: 15, weight: .medium))
@@ -210,8 +208,7 @@ struct SettingsView: View {
                         .foregroundStyle(HandworkStyle.textSecondary)
                         .lineLimit(1)
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12.5, weight: .semibold))
+                    LucideIcon(.chevronRight, size: 14, lineWidth: 2.0)
                         .foregroundStyle(HandworkStyle.textTertiary)
                 }
                 .padding(.horizontal, 16)
@@ -223,7 +220,7 @@ struct SettingsView: View {
     }
 
     private func connectionRowMeta(for state: PuarConnectionState) -> (
-        symbol: String,
+        glyph: LucideGlyph,
         tone: HandworkTone,
         title: String,
         subtitle: String,
@@ -233,7 +230,7 @@ struct SettingsView: View {
         switch state {
         case let .connected(comp, host, port):
             return (
-                "laptopcomputer",
+                .laptop,
                 .accent,
                 comp.deviceName,
                 "已连接 · \(host):\(port) · 保存至 \(comp.saveDirName)",
@@ -242,7 +239,7 @@ struct SettingsView: View {
             )
         case let .verifying(paired, host):
             return (
-                "lock.shield.fill",
+                .lock,
                 .warning,
                 paired.deviceName,
                 "正在验证节点 \(host) 的安全信任令牌…",
@@ -251,7 +248,7 @@ struct SettingsView: View {
             )
         case let .searching(paired, _):
             return (
-                "dot.radiowaves.left.and.right",
+                .wifi,
                 .warning,
                 paired.deviceName,
                 "正在自动寻回电脑 · 点此管理或扫码换绑",
@@ -260,7 +257,7 @@ struct SettingsView: View {
             )
         case let .paused(paired):
             return (
-                "pause.circle.fill",
+                .circlePause,
                 .neutral,
                 paired?.deviceName ?? "跨端连接已暂停",
                 "同网自动互通已暂停 · 点此一键恢复连接",
@@ -269,7 +266,7 @@ struct SettingsView: View {
             )
         case let .authRevoked(previous, _):
             return (
-                "exclamationmark.shield.fill",
+                .triangleAlert,
                 .danger,
                 previous.deviceName,
                 "电脑端信任凭证已失效 · 点此重新扫码绑定",
@@ -279,7 +276,7 @@ struct SettingsView: View {
         case .unpaired:
             let nearbyCount = viewModel.discoveredComputers.count
             return (
-                "laptopcomputer.and.iphone",
+                .laptop,
                 .accent,
                 "连接我的 Mac",
                 nearbyCount > 0
@@ -298,7 +295,7 @@ struct SettingsView: View {
 
         return Group {
             HStack(alignment: .center, spacing: 12) {
-                squircleBadge(symbol: "doc.on.clipboard", tone: cfg.enabled ? .media : .warning)
+                squircleBadge(glyph: .clipboardList, tone: cfg.enabled ? .media : .warning)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text("电脑主控同步策略")
@@ -322,7 +319,7 @@ struct SettingsView: View {
                 KeyboardSetupGuideContentView()
             } label: {
                 HStack(spacing: 12) {
-                    squircleBadge(symbol: "keyboard", tone: .snippet)
+                    squircleBadge(glyph: .keyboard, tone: .snippet)
 
                     VStack(alignment: .leading, spacing: 2.5) {
                         Text("Puar 速贴键盘")
@@ -335,8 +332,7 @@ struct SettingsView: View {
 
                     Spacer(minLength: 6)
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12.5, weight: .semibold))
+                    LucideIcon(.chevronRight, size: 14, lineWidth: 2.0)
                         .foregroundStyle(HandworkStyle.textTertiary)
                 }
                 .padding(.horizontal, 16)
@@ -366,7 +362,7 @@ struct SettingsView: View {
         Group {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
-                    squircleBadge(symbol: "paintpalette.fill", tone: .accent)
+                    squircleBadge(glyph: .palette, tone: .accent)
 
                     Text("主题色")
                         .font(.system(size: 15, weight: .medium))
@@ -388,7 +384,7 @@ struct SettingsView: View {
             rowDivider
 
             HStack(spacing: 12) {
-                squircleBadge(symbol: "circle.lefthalf.filled", tone: .violet)
+                squircleBadge(glyph: .contrast, tone: .violet)
 
                 Text("外观模式")
                     .font(.system(size: 15, weight: .medium))
@@ -417,7 +413,7 @@ struct SettingsView: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    squircleBadge(symbol: "arrow.triangle.2.circlepath", tone: .accent)
+                    squircleBadge(glyph: .refreshCw, tone: .accent)
 
                     Text(isAnySyncRunning ? "正在全量双向同步…" : "立即全量双向同步")
                         .font(.system(size: 15, weight: .semibold))
@@ -441,7 +437,7 @@ struct SettingsView: View {
             rowDivider
 
             storageOverviewRow(
-                icon: "doc.richtext",
+                glyph: .notebookText,
                 tone: .snippet,
                 title: "Markdown 笔记与图床",
                 detail: "\(storageSummary.noteCount) 篇笔记 · \(storageSummary.noteMediaCount) 项媒体",
@@ -451,7 +447,7 @@ struct SettingsView: View {
             rowDivider
 
             storageOverviewRow(
-                icon: "folder.fill",
+                glyph: .folder,
                 tone: .link,
                 title: "已接收快传文件",
                 detail: "\(storageSummary.receivedFileCount) 个文件",
@@ -461,7 +457,7 @@ struct SettingsView: View {
             rowDivider
 
             storageOverviewRow(
-                icon: "photo.on.rectangle",
+                glyph: .images,
                 tone: .media,
                 title: "剪贴板媒体缓存",
                 detail: "\(storageSummary.clipboardMediaCount) 项缓存",
@@ -471,7 +467,7 @@ struct SettingsView: View {
             rowDivider
 
             HStack(spacing: 12) {
-                squircleBadge(symbol: "leaf.fill", tone: .accent)
+                squircleBadge(glyph: .info, tone: .accent)
 
                 Text("关于 Puar")
                     .font(.system(size: 15, weight: .medium))
@@ -489,14 +485,14 @@ struct SettingsView: View {
     }
 
     private func storageOverviewRow(
-        icon: String,
+        glyph: LucideGlyph,
         tone: HandworkTone,
         title: String,
         detail: String,
         sizeText: String
     ) -> some View {
         HStack(spacing: 12) {
-            squircleBadge(symbol: icon, tone: tone)
+            squircleBadge(glyph: glyph, tone: tone)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title)
@@ -547,7 +543,7 @@ struct KeyboardSetupGuideContentView: View {
     private struct GuideStep: Identifiable {
         let id: Int
         let badge: String
-        let symbol: String
+        let glyph: LucideGlyph
         let tone: HandworkTone
         let title: String
         let detail: String
@@ -557,7 +553,7 @@ struct KeyboardSetupGuideContentView: View {
         GuideStep(
             id: 1,
             badge: "第 1 步",
-            symbol: "gearshape.2.fill",
+            glyph: .settings,
             tone: .accent,
             title: "进入系统键盘设置",
             detail: "打开 iOS「设置 → 通用 → 键盘 → 键盘」，查看本机已安装的输入法列表。"
@@ -565,7 +561,7 @@ struct KeyboardSetupGuideContentView: View {
         GuideStep(
             id: 2,
             badge: "第 2 步",
-            symbol: "keyboard.badge.ellipsis",
+            glyph: .keyboard,
             tone: .link,
             title: "添加「Puar 跨端速贴」键盘",
             detail: "轻点「添加新键盘…」，在第三方键盘栏选择「Puar」，之后在任意输入框按左下角地球键即可切换。"
@@ -573,7 +569,7 @@ struct KeyboardSetupGuideContentView: View {
         GuideStep(
             id: 3,
             badge: "第 3 步",
-            symbol: "wifi.circle.fill",
+            glyph: .wifi,
             tone: .snippet,
             title: "开启「允许完全访问」直连同步",
             detail: "在键盘列表中点进 Puar 并开启「允许完全访问」，即可在键盘内局域网直连 Mac 实时拉取剪贴板与高清截图。"
@@ -588,11 +584,11 @@ struct KeyboardSetupGuideContentView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 13) {
                         HandworkIconTile(
-                            symbol: "keyboard.fill",
+                            glyph: .keyboard,
                             tone: .accent,
                             size: 48,
                             cornerRadius: 14,
-                            symbolSize: 21
+                            symbolSize: 22
                         )
 
                         VStack(alignment: .leading, spacing: 3) {
@@ -611,11 +607,11 @@ struct KeyboardSetupGuideContentView: View {
                         HandworkCard(padding: 15) {
                             HStack(alignment: .top, spacing: 12) {
                                 HandworkIconTile(
-                                    symbol: step.symbol,
+                                    glyph: step.glyph,
                                     tone: step.tone,
                                     size: 40,
                                     cornerRadius: 11,
-                                    symbolSize: 17
+                                    symbolSize: 18
                                 )
 
                                 VStack(alignment: .leading, spacing: 4.5) {
@@ -647,8 +643,7 @@ struct KeyboardSetupGuideContentView: View {
                     }
                 } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: "arrow.up.forward.app.fill")
-                            .font(.system(size: 14.5, weight: .semibold))
+                        LucideIcon(.externalLink, size: 15.5, lineWidth: 2.0)
                         Text("一键打开系统设置")
                             .font(.system(size: 15.5, weight: .semibold))
                     }

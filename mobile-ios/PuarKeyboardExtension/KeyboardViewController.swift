@@ -336,8 +336,7 @@ struct PuarQuickKeyboardPanel: View {
 
             if let tip = bannerTip {
                 HStack(spacing: 5) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .bold))
+                    LucideIcon(.circleCheck, size: 12.5, lineWidth: 2.1)
                     Text(verbatim: tip)
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
@@ -450,8 +449,7 @@ struct PuarQuickKeyboardPanel: View {
                 ZStack {
                     Circle()
                         .fill(colors.barTrackFill)
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 11.5, weight: .semibold))
+                    LucideIcon(.refreshCw, size: 12.5, lineWidth: 2.0)
                         .foregroundStyle(colors.accentInk)
                         .rotationEffect(.degrees(isRefreshingRemote ? 360 : 0))
                         .animation(
@@ -584,8 +582,7 @@ struct PuarQuickKeyboardPanel: View {
 
                         Spacer(minLength: 4)
 
-                        Image(systemName: "arrow.turn.down.left")
-                            .font(.system(size: 11.5, weight: .semibold))
+                        LucideIcon(.cornerDownLeft, size: 12.5, lineWidth: 2.0)
                             .foregroundStyle(colors.colorInk)
                     }
 
@@ -595,7 +592,7 @@ struct PuarQuickKeyboardPanel: View {
                             HStack(spacing: 5) {
                                 semanticMicroBadge(
                                     title: domain,
-                                    icon: "link",
+                                    glyph: .link,
                                     ink: colors.linkInk,
                                     tint: colors.linkTint
                                 )
@@ -612,8 +609,7 @@ struct PuarQuickKeyboardPanel: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        Image(systemName: "arrow.turn.down.left")
-                            .font(.system(size: 11, weight: .semibold))
+                        LucideIcon(.cornerDownLeft, size: 12, lineWidth: 2.0)
                             .foregroundStyle(colors.linkInk)
                     }
 
@@ -634,8 +630,7 @@ struct PuarQuickKeyboardPanel: View {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .fill(colors.mediaTint)
-                                Image(systemName: isVideo ? "video.fill" : "photo")
-                                    .font(.system(size: 15, weight: .semibold))
+                                LucideIcon(isVideo ? .video : .image, size: 16, lineWidth: 1.9)
                                     .foregroundStyle(colors.mediaInk)
                             }
                             .frame(width: 38, height: 38)
@@ -645,7 +640,7 @@ struct PuarQuickKeyboardPanel: View {
                             HStack(spacing: 5) {
                                 semanticMicroBadge(
                                     title: isVideo ? "视频" : "图片",
-                                    icon: isVideo ? "video.fill" : "photo",
+                                    glyph: isVideo ? .video : .image,
                                     ink: colors.mediaInk,
                                     tint: colors.mediaTint
                                 )
@@ -668,8 +663,7 @@ struct PuarQuickKeyboardPanel: View {
 
                         Spacer(minLength: 4)
 
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 12, weight: .semibold))
+                        LucideIcon(.copy, size: 13, lineWidth: 2.0)
                             .foregroundStyle(colors.mediaInk)
                     }
 
@@ -682,8 +676,7 @@ struct PuarQuickKeyboardPanel: View {
                             .lineSpacing(1.5)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        Image(systemName: "arrow.turn.down.left")
-                            .font(.system(size: 10.5, weight: .semibold))
+                        LucideIcon(.cornerDownLeft, size: 11.5, lineWidth: 2.0)
                             .foregroundStyle(colors.textTertiary)
                     }
                 }
@@ -712,7 +705,7 @@ struct PuarQuickKeyboardPanel: View {
                                 if !snip.groupName.isEmpty {
                                     semanticMicroBadge(
                                         title: snip.groupName,
-                                        icon: "bookmark.fill",
+                                        glyph: .bookmark,
                                         ink: colors.snippetInk,
                                         tint: colors.snippetTint
                                     )
@@ -725,8 +718,7 @@ struct PuarQuickKeyboardPanel: View {
 
                                 Spacer(minLength: 4)
 
-                                Image(systemName: "arrow.turn.down.left")
-                                    .font(.system(size: 10.5, weight: .semibold))
+                                LucideIcon(.cornerDownLeft, size: 11.5, lineWidth: 2.0)
                                     .foregroundStyle(colors.snippetInk)
                             }
 
@@ -773,13 +765,12 @@ struct PuarQuickKeyboardPanel: View {
 
     private func semanticMicroBadge(
         title: String,
-        icon: String,
+        glyph: LucideGlyph,
         ink: Color,
         tint: Color
     ) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: icon)
-                .font(.system(size: 8.5, weight: .bold))
+            LucideIcon(glyph, size: 9.5, lineWidth: 2.1)
             Text(verbatim: title)
                 .font(.system(size: 10, weight: .semibold))
                 .lineLimit(1)
@@ -796,8 +787,7 @@ struct PuarQuickKeyboardPanel: View {
         colors: KeyboardThemeColors
     ) -> some View {
         VStack(spacing: 5) {
-            Image(systemName: "doc.on.clipboard")
-                .font(.system(size: 18, weight: .medium))
+            LucideIcon(.clipboard, size: 20, lineWidth: 1.8)
                 .foregroundStyle(colors.accentInk)
                 .padding(.bottom, 1)
 
@@ -828,8 +818,7 @@ struct PuarQuickKeyboardPanel: View {
                     horizontalPadding: 11,
                     action: onAdvanceNextKeyboard
                 ) {
-                    Image(systemName: "globe")
-                        .font(.system(size: 15, weight: .medium))
+                    LucideIcon(.globe, size: 16.5, lineWidth: 1.85)
                 }
                 .accessibilityLabel("切换输入法")
             }
@@ -842,8 +831,7 @@ struct PuarQuickKeyboardPanel: View {
                 action: pasteLatestFirstItem
             ) {
                 HStack(spacing: 4) {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 11, weight: .bold))
+                    LucideIcon(.zap, size: 12.5, lineWidth: 2.0)
                     Text("一键粘贴首条")
                         .font(.system(size: 12, weight: .semibold))
                         .lineLimit(1)
@@ -869,8 +857,7 @@ struct PuarQuickKeyboardPanel: View {
                 horizontalPadding: 11,
                 action: { onInsertText("\n") }
             ) {
-                Image(systemName: "return")
-                    .font(.system(size: 14, weight: .semibold))
+                LucideIcon(.cornerDownLeft, size: 15.5, lineWidth: 2.0)
             }
             .accessibilityLabel("换行")
 
@@ -880,8 +867,7 @@ struct PuarQuickKeyboardPanel: View {
                 horizontalPadding: 11,
                 action: onDeleteBackward
             ) {
-                Image(systemName: "delete.left")
-                    .font(.system(size: 15, weight: .medium))
+                LucideIcon(.delete, size: 16.5, lineWidth: 1.85)
             }
             .accessibilityLabel("退格删除")
         }

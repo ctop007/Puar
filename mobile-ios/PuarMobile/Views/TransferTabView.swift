@@ -177,14 +177,14 @@ struct TransferTabView: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task { await viewModel.refreshOutbox(silent: false) }
             } label: {
-                Label("刷新电脑待收文件", systemImage: "arrow.clockwise")
+                LucideMenuLabel("刷新电脑待收文件", glyph: .refreshCw)
             }
 
             if viewModel.transferJobs.contains(where: { $0.status == .completed || $0.status == .failed }) {
                 Button {
                     viewModel.clearFinishedTransferJobs()
                 } label: {
-                    Label("清除失败与已完成任务", systemImage: "checkmark.circle")
+                    LucideMenuLabel("清除失败与已完成任务", glyph: .circleCheck)
                 }
             }
 
@@ -194,12 +194,11 @@ struct TransferTabView: View {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     viewModel.clearAllTransferHistory()
                 } label: {
-                    Label("清空全部收发记录", systemImage: "trash")
+                    LucideMenuLabel("清空全部收发记录", glyph: .trash2)
                 }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.system(size: 16.5, weight: .medium))
+            LucideIcon(.ellipsis, size: 17, lineWidth: 1.9)
                 .foregroundStyle(HandworkStyle.textSecondary)
                 .frame(width: 34, height: 34)
                 .contentShape(Circle())
@@ -218,7 +217,7 @@ struct TransferTabView: View {
                 return "未绑定电脑 · 扫码绑定后同网自动直连"
             }()
             PuarSubtleNoticeBanner(
-                icon: "qrcode.viewfinder",
+                icon: .scanLine,
                 text: nearbyHint,
                 tone: .accent,
                 actionTitle: "去绑定",
@@ -227,7 +226,7 @@ struct TransferTabView: View {
 
         case let .authRevoked(previous, _):
             PuarSubtleNoticeBanner(
-                icon: "exclamationmark.shield.fill",
+                icon: .triangleAlert,
                 text: "「\(previous.deviceName)」信任凭证失效，请重新绑定",
                 tone: .danger,
                 actionTitle: "重新绑定",
@@ -262,8 +261,7 @@ struct TransferTabView: View {
                             viewModel.downloadAllOutboxAsArchive()
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "doc.zipper")
-                                    .font(.system(size: 11, weight: .semibold))
+                                LucideIcon(.fileArchive, size: 12.5, lineWidth: 1.95)
                                 Text("打包 ZIP")
                                     .font(.system(size: 12, weight: .semibold))
                             }
@@ -327,10 +325,10 @@ struct TransferTabView: View {
                             .scaledToFill()
                     default:
                         HandworkIconTile(
-                            symbol: visual.symbol,
+                            glyph: visual.glyph,
                             size: 40,
                             cornerRadius: 10,
-                            symbolSize: 16,
+                            symbolSize: 17,
                             customFill: visual.fill,
                             customInk: visual.ink
                         )
@@ -340,10 +338,10 @@ struct TransferTabView: View {
                 .clipShape(HandworkStyle.shape(10))
             } else {
                 HandworkIconTile(
-                    symbol: visual.symbol,
+                    glyph: visual.glyph,
                     size: 40,
                     cornerRadius: 10,
-                    symbolSize: 16,
+                    symbolSize: 17,
                     customFill: visual.fill,
                     customInk: visual.ink
                 )
@@ -389,8 +387,7 @@ struct TransferTabView: View {
         return HandworkCard(padding: 13) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Image(systemName: isFailed ? "exclamationmark.triangle.fill" : (isUpload ? "arrow.up.circle.fill" : "arrow.down.circle.fill"))
-                        .font(.system(size: 15, weight: .semibold))
+                    LucideIcon(isFailed ? .triangleAlert : (isUpload ? .upload : .download), size: 15.5, lineWidth: 1.95)
                         .foregroundStyle(isFailed ? HandworkStyle.danger : HandworkStyle.accent)
 
                     Text(job.fileName)
@@ -476,8 +473,7 @@ struct TransferTabView: View {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     Task { await viewModel.refreshOutbox(silent: false) }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .semibold))
+                    LucideIcon(.refreshCw, size: 14, lineWidth: 1.95)
                         .foregroundStyle(HandworkStyle.textSecondary)
                         .frame(width: 32, height: 32)
                         .background(HandworkStyle.surface, in: Circle())
@@ -536,23 +532,23 @@ struct TransferTabView: View {
     }
 
     private var emptyTimelineCard: some View {
-        let copy: (symbol: String, title: String, detail: String) = {
+        let copy: (glyph: LucideGlyph, title: String, detail: String) = {
             switch timelineFilter {
             case .all:
                 return (
-                    "arrow.left.arrow.right",
+                    .arrowLeftRight,
                     "局域网极速直传",
                     "通过下方快传坞发送原图、4K 视频、任意文件或文字，电脑发来的文件也会自动出现在这里。"
                 )
             case .received:
                 return (
-                    "tray.and.arrow.down",
+                    .inbox,
                     "暂无收到文件",
                     "在电脑端拖入文件发送后，可在此直接原画预览并分享导出。"
                 )
             case .sent:
                 return (
-                    "paperplane",
+                    .send,
                     "暂无发出记录",
                     "向电脑发送的照片、文档与文字记录将柔和留存于此。"
                 )
@@ -561,7 +557,7 @@ struct TransferTabView: View {
 
         return VStack(spacing: 0) {
             HandworkEmptyState(
-                symbol: copy.symbol,
+                glyph: copy.glyph,
                 title: copy.title,
                 detail: copy.detail
             )
@@ -607,8 +603,7 @@ struct TransferTabView: View {
                 HStack(spacing: 4) {
                     if let localURL {
                         ShareLink(item: localURL) {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 13.5, weight: .medium))
+                            LucideIcon(.share, size: 14.5, lineWidth: 1.9)
                                 .foregroundStyle(HandworkStyle.inkAccent)
                                 .frame(width: 32, height: 32)
                                 .background(HandworkStyle.softAccent, in: Circle())
@@ -621,16 +616,16 @@ struct TransferTabView: View {
                             Button {
                                 openLocalFilePreview(record: record, fileURL: validURL, isImage: isLocalImage)
                             } label: {
-                                Label(
+                                LucideMenuLabel(
                                     isLocalImage ? "查看高清原图" : "播放音视频",
-                                    systemImage: isLocalImage ? "photo" : "play.circle"
+                                    glyph: isLocalImage ? .image : .play
                                 )
                             }
                         }
 
                         if let localURL {
                             ShareLink(item: localURL) {
-                                Label("导出或分享", systemImage: "square.and.arrow.up")
+                                LucideMenuLabel("导出或分享", glyph: .share)
                             }
                         }
 
@@ -642,11 +637,10 @@ struct TransferTabView: View {
                                 viewModel.deleteTransferHistoryRecord(record)
                             }
                         } label: {
-                            Label("删除记录", systemImage: "trash")
+                            LucideMenuLabel("删除记录", glyph: .trash2)
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 13.5, weight: .semibold))
+                        LucideIcon(.ellipsis, size: 15, lineWidth: 2.0)
                             .foregroundStyle(HandworkStyle.textTertiary)
                             .frame(width: 28, height: 32)
                             .contentShape(Rectangle())
@@ -660,13 +654,16 @@ struct TransferTabView: View {
                 Button {
                     openLocalFilePreview(record: record, fileURL: validURL, isImage: isLocalImage)
                 } label: {
-                    Label(isLocalImage ? "查看原图" : "播放媒体", systemImage: isLocalImage ? "photo" : "play.fill")
+                    LucideMenuLabel(
+                        isLocalImage ? "查看原图" : "播放媒体",
+                        glyph: isLocalImage ? .image : .play
+                    )
                 }
             }
             Button(role: .destructive) {
                 viewModel.deleteTransferHistoryRecord(record)
             } label: {
-                Label("删除记录", systemImage: "trash")
+                LucideMenuLabel("删除记录", glyph: .trash2)
             }
         }
         .overlay(alignment: .bottom) {
@@ -691,16 +688,15 @@ struct TransferTabView: View {
             } else if isLocalPlayableMedia {
                 ZStack(alignment: .bottomTrailing) {
                     HandworkIconTile(
-                        symbol: visual.symbol,
+                        glyph: visual.glyph,
                         size: 44,
                         cornerRadius: 10,
-                        symbolSize: 18,
+                        symbolSize: 19,
                         customFill: visual.fill,
                         customInk: visual.ink
                     )
 
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 8, weight: .bold))
+                    LucideIcon(.play, size: 9, lineWidth: 2.2)
                         .foregroundStyle(.white)
                         .padding(4)
                         .background(visual.ink, in: Circle())
@@ -708,10 +704,10 @@ struct TransferTabView: View {
                 }
             } else {
                 HandworkIconTile(
-                    symbol: visual.symbol,
+                    glyph: visual.glyph,
                     size: 44,
                     cornerRadius: 10,
-                    symbolSize: 18,
+                    symbolSize: 19,
                     customFill: visual.fill,
                     customInk: visual.ink
                 )
@@ -772,8 +768,7 @@ struct TransferTabView: View {
                 showFileImporter = true
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 13.5, weight: .semibold))
+                    LucideIcon(.folder, size: 15, lineWidth: 1.95)
                     Text("文件")
                         .font(.system(size: 13.5, weight: .semibold))
                         .lineLimit(1)
@@ -790,8 +785,7 @@ struct TransferTabView: View {
                 showQuickTextSheet = true
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: "text.bubble")
-                        .font(.system(size: 13.5, weight: .semibold))
+                    LucideIcon(.squarePen, size: 15, lineWidth: 1.95)
                     Text("发文字")
                         .font(.system(size: 13.5, weight: .semibold))
                         .lineLimit(1)
@@ -900,8 +894,7 @@ struct TransferTabView: View {
 private struct TransferDockPhotoButtonLabel: View {
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 13.5, weight: .semibold))
+            LucideIcon(.images, size: 15, lineWidth: 1.95)
             Text("照片视频")
                 .font(.system(size: 13.5, weight: .semibold))
                 .lineLimit(1)
@@ -968,8 +961,7 @@ private struct QuickTextSendSheet: View {
                         dismiss()
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "doc.on.clipboard")
-                                .font(.system(size: 12.5, weight: .semibold))
+                            LucideIcon(.clipboardPaste, size: 14, lineWidth: 1.95)
                             Text("粘贴剪贴板并发送")
                                 .lineLimit(1)
                         }
@@ -985,8 +977,7 @@ private struct QuickTextSendSheet: View {
                         dismiss()
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "paperplane.fill")
-                                .font(.system(size: 12, weight: .semibold))
+                            LucideIcon(.send, size: 13.5, lineWidth: 2.0)
                             Text("发送")
                         }
                     }
@@ -1038,7 +1029,7 @@ private enum TransferFileCategory: Sendable {
 
 private struct TransferFileVisualDescriptor {
     let category: TransferFileCategory
-    let symbol: String
+    let glyph: LucideGlyph
     let typeLabel: String
     let ink: Color
     let fill: Color
@@ -1071,7 +1062,7 @@ private enum TransferFileVisuals {
         if imageExtensions.contains(ext) {
             return TransferFileVisualDescriptor(
                 category: .image,
-                symbol: "photo.fill",
+                glyph: .image,
                 typeLabel: "图片",
                 ink: HandworkStyle.Clip.imageInk,
                 fill: HandworkStyle.Clip.imageTint
@@ -1080,7 +1071,7 @@ private enum TransferFileVisuals {
         if videoExtensions.contains(ext) {
             return TransferFileVisualDescriptor(
                 category: .video,
-                symbol: "film.fill",
+                glyph: .film,
                 typeLabel: "视频",
                 ink: HandworkStyle.Clip.imageInk,
                 fill: HandworkStyle.Clip.imageTint
@@ -1089,7 +1080,7 @@ private enum TransferFileVisuals {
         if ext == "pdf" {
             return TransferFileVisualDescriptor(
                 category: .pdf,
-                symbol: "doc.richtext.fill",
+                glyph: .fileText,
                 typeLabel: "PDF 文档",
                 ink: HandworkStyle.dynamicColor(light: 0xB83E72, dark: 0xF49AC1),
                 fill: HandworkStyle.dynamicColor(light: 0xFCEEF4, dark: 0x3A212D)
@@ -1098,7 +1089,7 @@ private enum TransferFileVisuals {
         if archiveExtensions.contains(ext) {
             return TransferFileVisualDescriptor(
                 category: .archive,
-                symbol: "doc.zipper",
+                glyph: .fileArchive,
                 typeLabel: "压缩归档",
                 ink: HandworkStyle.Clip.violetInk,
                 fill: HandworkStyle.Clip.violetTint
@@ -1107,7 +1098,7 @@ private enum TransferFileVisuals {
         if audioExtensions.contains(ext) {
             return TransferFileVisualDescriptor(
                 category: .audio,
-                symbol: "waveform",
+                glyph: .music,
                 typeLabel: "音频",
                 ink: HandworkStyle.dynamicColor(light: 0x1F5FAF, dark: 0x8CC2FF),
                 fill: HandworkStyle.dynamicColor(light: 0xEAF3FE, dark: 0x1E2D40)
@@ -1116,7 +1107,7 @@ private enum TransferFileVisuals {
         if codeExtensions.contains(ext) {
             return TransferFileVisualDescriptor(
                 category: .codeAndDoc,
-                symbol: "chevron.left.forwardslash.chevron.right",
+                glyph: .fileCode,
                 typeLabel: "代码文件",
                 ink: HandworkStyle.Clip.snippetInk,
                 fill: HandworkStyle.Clip.snippetTint
@@ -1125,7 +1116,7 @@ private enum TransferFileVisuals {
         if docExtensions.contains(ext) {
             return TransferFileVisualDescriptor(
                 category: .codeAndDoc,
-                symbol: "doc.text.fill",
+                glyph: .fileText,
                 typeLabel: "文档资料",
                 ink: HandworkStyle.Clip.snippetInk,
                 fill: HandworkStyle.Clip.snippetTint
@@ -1133,7 +1124,7 @@ private enum TransferFileVisuals {
         }
         return TransferFileVisualDescriptor(
             category: .other,
-            symbol: "doc.fill",
+            glyph: .fileText,
             typeLabel: ext.isEmpty ? "通用文件" : "\(ext.uppercased()) 文件",
             ink: HandworkStyle.textSecondary,
             fill: HandworkStyle.softFill
@@ -1165,11 +1156,11 @@ private struct LocalDownsampledThumbnailView: View {
                     .clipShape(shape)
             } else {
                 HandworkIconTile(
-                    symbol: "photo.fill",
+                    glyph: .image,
                     tone: .media,
                     size: size,
                     cornerRadius: cornerRadius,
-                    symbolSize: 18
+                    symbolSize: 19
                 )
             }
         }
@@ -1250,8 +1241,7 @@ private struct LocalMediaPlayerSheet: View {
 
                         ShareLink(item: item.fileURL) {
                             HStack(spacing: 5) {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 12, weight: .semibold))
+                                LucideIcon(.share, size: 13.5, lineWidth: 2.0)
                                 Text("导出分享")
                             }
                             .font(.system(size: 13, weight: .semibold))
@@ -1335,7 +1325,7 @@ private struct OutboxOnlinePreviewSheet: View {
                                     .padding(8)
                             case .failure:
                                 HandworkEmptyState(
-                                    symbol: "photo.badge.exclamationmark",
+                                    glyph: .image,
                                     title: "图片预览加载失败",
                                     detail: "可直接点击下方按钮将原文件接收至本机查看。"
                                 )
@@ -1382,8 +1372,7 @@ private struct OutboxOnlinePreviewSheet: View {
                     onDownload()
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                        LucideIcon(.download, size: 15.5, lineWidth: 2.0)
                         Text("接收并保存到手机（\(PuarFormatters.formatBytes(item.size))）")
                             .font(.system(size: 14.5, weight: .semibold))
                     }

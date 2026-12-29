@@ -72,8 +72,7 @@ struct PairingSheetView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             viewModel.triggerImmediateReconnect()
         } label: {
-            Image(systemName: "arrow.clockwise")
-                .font(.system(size: 14, weight: .semibold))
+            LucideIcon(.refreshCw, size: 15.5, lineWidth: 1.9)
                 .foregroundStyle(HandworkStyle.textSecondary)
         }
         .accessibilityLabel("重新搜索附近电脑")
@@ -137,11 +136,11 @@ struct PairingSheetView: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center, spacing: 12) {
                     HandworkIconTile(
-                        symbol: "laptopcomputer",
+                        glyph: .laptop,
                         tone: .accent,
                         size: 46,
                         cornerRadius: 12,
-                        symbolSize: 20
+                        symbolSize: 21
                     )
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -165,8 +164,7 @@ struct PairingSheetView: View {
                     Button {
                         toggleScannerDrawer()
                     } label: {
-                        Image(systemName: showCameraScanner ? "xmark" : "qrcode.viewfinder")
-                            .font(.system(size: 14, weight: .semibold))
+                        LucideIcon(showCameraScanner ? .x : .scanLine, size: 15.5, lineWidth: 1.95)
                             .foregroundStyle(HandworkStyle.inkAccent)
                             .frame(width: 34, height: 34)
                             .background(HandworkStyle.softAccent, in: Circle())
@@ -182,8 +180,7 @@ struct PairingSheetView: View {
                         viewModel.triggerManualFullSync()
                     } label: {
                         HStack(spacing: 4.5) {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 11.5, weight: .semibold))
+                            LucideIcon(.refreshCw, size: 13, lineWidth: 2.0)
                             Text("全量同步")
                                 .lineLimit(1)
                         }
@@ -219,11 +216,11 @@ struct PairingSheetView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
                     HandworkIconTile(
-                        symbol: "dot.radiowaves.left.and.right",
+                        glyph: .wifi,
                         tone: .warning,
                         size: 42,
                         cornerRadius: 11,
-                        symbolSize: 18
+                        symbolSize: 19
                     )
 
                     VStack(alignment: .leading, spacing: 3.5) {
@@ -277,11 +274,11 @@ struct PairingSheetView: View {
         HandworkCard(padding: 16) {
             HStack(spacing: 12) {
                 HandworkIconTile(
-                    symbol: "lock.shield.fill",
+                    glyph: .lock,
                     tone: .accent,
                     size: 42,
                     cornerRadius: 11,
-                    symbolSize: 18
+                    symbolSize: 19
                 )
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -307,7 +304,7 @@ struct PairingSheetView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     HandworkIconTile(
-                        symbol: "pause.circle.fill",
+                        glyph: .circlePause,
                         tone: .neutral,
                         size: 42,
                         cornerRadius: 11,
@@ -358,7 +355,7 @@ struct PairingSheetView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
                     HandworkIconTile(
-                        symbol: "exclamationmark.shield.fill",
+                        glyph: .triangleAlert,
                         tone: .danger,
                         size: 42,
                         cornerRadius: 11,
@@ -401,11 +398,11 @@ struct PairingSheetView: View {
         HandworkCard(padding: 18, cornerRadius: HandworkStyle.Radius.panel) {
             VStack(spacing: 14) {
                 HandworkIconTile(
-                    symbol: "laptopcomputer.and.iphone",
+                    glyph: .laptop,
                     tone: .accent,
                     size: 56,
                     cornerRadius: 16,
-                    symbolSize: 24
+                    symbolSize: 25
                 )
 
                 VStack(spacing: 5) {
@@ -426,8 +423,7 @@ struct PairingSheetView: View {
                     toggleScannerDrawer()
                 } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: showCameraScanner ? "chevron.up.circle.fill" : "qrcode.viewfinder")
-                            .font(.system(size: 15.5, weight: .semibold))
+                        LucideIcon(showCameraScanner ? .chevronUp : .scanLine, size: 16.5, lineWidth: 2.0)
                         Text(showCameraScanner ? "收起扫码取景器" : "扫码极速绑定")
                             .font(.system(size: 15, weight: .semibold))
                     }
@@ -459,7 +455,7 @@ struct PairingSheetView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     HStack(spacing: 7) {
-                        HandworkBadge(text: "扫码配对", icon: "qrcode.viewfinder", tone: .accent)
+                        HandworkBadge(text: "扫码配对", icon: .scanLine, tone: .accent)
                         Text("对准电脑端快传二维码")
                             .font(HandworkStyle.cardTitle)
                             .foregroundStyle(HandworkStyle.textPrimary)
@@ -472,8 +468,7 @@ struct PairingSheetView: View {
                             showCameraScanner = false
                         }
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 18))
+                        LucideIcon(.circleX, size: 18, lineWidth: 1.85)
                             .foregroundStyle(HandworkStyle.textTertiary)
                     }
                     .buttonStyle(.plain)
@@ -562,7 +557,7 @@ struct PairingSheetView: View {
 
         return VStack(spacing: 12) {
             HandworkIconTile(
-                symbol: "camera.metering.unknown",
+                glyph: .camera,
                 tone: .accent,
                 size: 50,
                 cornerRadius: 14,
@@ -639,8 +634,7 @@ struct PairingSheetView: View {
     private func errorBannerCard(message: String) -> some View {
         HandworkCard(padding: 14, fill: HandworkStyle.dangerSoft) {
             HStack(alignment: .top, spacing: 9) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 14, weight: .semibold))
+                LucideIcon(.triangleAlert, size: 15, lineWidth: 1.95)
                     .foregroundStyle(HandworkStyle.dangerInk)
                     .padding(.top, 1)
 
@@ -656,8 +650,7 @@ struct PairingSheetView: View {
                         errorMessage = nil
                     }
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
+                    LucideIcon(.x, size: 12.5, lineWidth: 2.2)
                         .foregroundStyle(HandworkStyle.dangerInk.opacity(0.75))
                         .padding(4)
                 }
@@ -686,8 +679,7 @@ struct PairingSheetView: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         viewModel.triggerImmediateReconnect()
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 12.5, weight: .semibold))
+                        LucideIcon(.refreshCw, size: 13.5, lineWidth: 2.0)
                             .foregroundStyle(HandworkStyle.inkAccent)
                             .frame(width: 28, height: 28)
                             .background(HandworkStyle.softAccent, in: Circle())
@@ -699,11 +691,11 @@ struct PairingSheetView: View {
                 if viewModel.discoveredComputers.isEmpty {
                     HStack(spacing: 11) {
                         HandworkIconTile(
-                            symbol: "antenna.radiowaves.left.and.right",
+                            glyph: .wifi,
                             tone: .neutral,
                             size: 38,
                             cornerRadius: 10,
-                            symbolSize: 16
+                            symbolSize: 17
                         )
 
                         VStack(alignment: .leading, spacing: 2) {
@@ -738,11 +730,11 @@ struct PairingSheetView: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 11) {
                 HandworkIconTile(
-                    symbol: "desktopcomputer",
+                    glyph: .monitor,
                     tone: isConnected ? .accent : .link,
                     size: 40,
                     cornerRadius: 11,
-                    symbolSize: 17
+                    symbolSize: 18
                 )
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -753,8 +745,7 @@ struct PairingSheetView: View {
                             .lineLimit(1)
 
                         if comp.requiresPasscode {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 10))
+                            LucideIcon(.lock, size: 11.5, lineWidth: 2.0)
                                 .foregroundStyle(HandworkStyle.textTertiary)
                         }
                     }
@@ -768,7 +759,7 @@ struct PairingSheetView: View {
                 Spacer(minLength: 6)
 
                 if isConnected {
-                    HandworkBadge(text: "已连接", icon: "checkmark.circle.fill", tone: .accent)
+                    HandworkBadge(text: "已连接", icon: .circleCheck, tone: .accent)
                 } else if isEnteringCode {
                     Button("收起") {
                         handleTapComputerPairButton(comp: comp, isEnteringCode: true)
@@ -828,9 +819,12 @@ struct PairingSheetView: View {
             HandworkDivider()
 
             HStack {
-                Label("输入电脑端 6 位连接密码", systemImage: "key.horizontal.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(HandworkStyle.inkAccent)
+                HStack(spacing: 5) {
+                    LucideIcon(.keyRound, size: 13, lineWidth: 2.0)
+                    Text("输入电脑端 6 位连接密码")
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(HandworkStyle.inkAccent)
 
                 Spacer()
 
@@ -948,11 +942,11 @@ struct PairingSheetView: View {
                 } label: {
                     HStack(spacing: 11) {
                         HandworkIconTile(
-                            symbol: "network",
+                            glyph: .globe,
                             tone: isManualDrawerExpanded ? .accent : .neutral,
                             size: 36,
                             cornerRadius: 10,
-                            symbolSize: 15.5
+                            symbolSize: 16.5
                         )
 
                         VStack(alignment: .leading, spacing: 2) {
@@ -966,8 +960,7 @@ struct PairingSheetView: View {
 
                         Spacer(minLength: 8)
 
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
+                        LucideIcon(.chevronRight, size: 14, lineWidth: 2.0)
                             .foregroundStyle(HandworkStyle.textTertiary)
                             .rotationEffect(.degrees(isManualDrawerExpanded ? 90 : 0))
                     }
@@ -988,7 +981,7 @@ struct PairingSheetView: View {
                             HandworkSoftField(
                                 placeholder: "如 192.168.1.10:52310",
                                 text: $manualAddress,
-                                icon: "server.rack",
+                                icon: .server,
                                 keyboardType: .URL,
                                 submitLabel: .next,
                                 surfaceFill: HandworkStyle.canvas
@@ -1000,7 +993,7 @@ struct PairingSheetView: View {
                                 HandworkSoftField(
                                     placeholder: "6 位密码（无密码可留空）",
                                     text: $manualPasscode,
-                                    icon: "key.fill",
+                                    icon: .keyRound,
                                     isSecure: true,
                                     keyboardType: .numberPad,
                                     submitLabel: .go,
@@ -1037,9 +1030,12 @@ struct PairingSheetView: View {
                                         viewModel.showToast("系统剪贴板暂无文本链接")
                                     }
                                 } label: {
-                                    Label("粘贴", systemImage: "doc.on.clipboard")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(HandworkStyle.inkAccent)
+                                    HStack(spacing: 4) {
+                                        LucideIcon(.clipboardPaste, size: 13, lineWidth: 1.9)
+                                        Text("粘贴")
+                                    }
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(HandworkStyle.inkAccent)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1048,7 +1044,7 @@ struct PairingSheetView: View {
                                 HandworkSoftField(
                                     placeholder: "粘贴 puardrop://pair?...",
                                     text: $qrLinkInput,
-                                    icon: "link",
+                                    icon: .link,
                                     keyboardType: .URL,
                                     submitLabel: .go,
                                     surfaceFill: HandworkStyle.canvas,

@@ -41,25 +41,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.AccessTime
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Event
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
@@ -124,6 +105,7 @@ import com.tiwei.puar.ui.components.HandworkSegmentedControl
 import com.tiwei.puar.ui.components.HandworkSoftInput
 import com.tiwei.puar.ui.components.HandworkTabHeader
 import com.tiwei.puar.ui.components.TransferIncomingFloatStrip
+import com.tiwei.puar.ui.icons.LucideIcons
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
 import com.tiwei.puar.ui.theme.rememberPriorityStyle
@@ -300,7 +282,7 @@ fun TodoTabScreen(
                 onOpenTransfer = onOpenTransfer,
                 actions = {
                     HandworkHeaderIconButton(
-                        icon = Icons.Outlined.Search,
+                        icon = LucideIcons.Search,
                         contentDescription = "搜索待办",
                         active = showSearchBar || searchQuery.isNotBlank(),
                         onClick = {
@@ -310,7 +292,7 @@ fun TodoTabScreen(
                     )
                     Box {
                         HandworkHeaderIconButton(
-                            icon = Icons.Outlined.FilterList,
+                            icon = LucideIcons.SlidersHorizontal,
                             contentDescription = "筛选与同步",
                             active = secondaryFilter != TodoSecondaryFilter.ALL,
                             showIndicatorDot = secondaryFilter != TodoSecondaryFilter.ALL,
@@ -336,7 +318,7 @@ fun TodoTabScreen(
                                     trailingIcon = if (selected) {
                                         {
                                             Icon(
-                                                imageVector = Icons.Outlined.Check,
+                                                imageVector = LucideIcons.Check,
                                                 contentDescription = null,
                                                 tint = hw.accent,
                                                 modifier = Modifier.size(16.dp),
@@ -366,7 +348,7 @@ fun TodoTabScreen(
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Outlined.Sync,
+                                        imageVector = LucideIcons.RefreshCw,
                                         contentDescription = null,
                                         tint = hw.inkAccent,
                                         modifier = Modifier.size(17.dp),
@@ -471,7 +453,7 @@ fun TodoTabScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Icon(
-                            imageVector = Icons.Outlined.Close,
+                            imageVector = LucideIcons.X,
                             contentDescription = "清除筛选",
                             tint = hw.inkAccent,
                             modifier = Modifier.size(13.dp),
@@ -510,7 +492,7 @@ fun TodoTabScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.TaskAlt,
+                                    imageVector = LucideIcons.CircleCheck,
                                     contentDescription = null,
                                     tint = hw.inkAccent,
                                     modifier = Modifier.size(28.dp),
@@ -601,7 +583,7 @@ fun TodoTabScreen(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Outlined.Add,
+                imageVector = LucideIcons.Plus,
                 contentDescription = "快速新建待办",
                 tint = hw.onAccent,
                 modifier = Modifier.size(26.dp),
@@ -794,7 +776,7 @@ private fun CleanTodoItemRow(
             ) {
                 if (isCompleted) {
                     Icon(
-                        imageVector = Icons.Outlined.Check,
+                        imageVector = LucideIcons.Check,
                         contentDescription = "已完成",
                         tint = hw.onAccent,
                         modifier = Modifier.size(14.dp),
@@ -854,7 +836,7 @@ private fun CleanTodoItemRow(
                                 horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Schedule,
+                                    imageVector = LucideIcons.Clock,
                                     contentDescription = null,
                                     tint = timeColor,
                                     modifier = Modifier.size(12.dp),
@@ -880,7 +862,7 @@ private fun CleanTodoItemRow(
                                 horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.BookmarkBorder,
+                                    imageVector = LucideIcons.Bookmark,
                                     contentDescription = null,
                                     tint = hw.inkAccent,
                                     modifier = Modifier.size(11.5.dp),
@@ -944,7 +926,7 @@ private fun CleanTodoItemRow(
                 text = { Text("上移排序", color = hw.textPrimary, fontSize = 13.5.sp) },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                        imageVector = LucideIcons.ArrowUp,
                         contentDescription = null,
                         tint = hw.textSecondary,
                         modifier = Modifier.size(18.dp),
@@ -959,7 +941,7 @@ private fun CleanTodoItemRow(
                 text = { Text("下移排序", color = hw.textPrimary, fontSize = 13.5.sp) },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        imageVector = LucideIcons.ArrowDown,
                         contentDescription = null,
                         tint = hw.textSecondary,
                         modifier = Modifier.size(18.dp),
@@ -974,7 +956,7 @@ private fun CleanTodoItemRow(
                 text = { Text("新建并关联笔记", color = hw.inkAccent, fontSize = 13.5.sp) },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.BookmarkBorder,
+                        imageVector = LucideIcons.Bookmark,
                         contentDescription = null,
                         tint = hw.inkAccent,
                         modifier = Modifier.size(17.dp),
@@ -990,7 +972,7 @@ private fun CleanTodoItemRow(
                 text = { Text("删除待办", color = hw.dangerInk, fontSize = 13.5.sp) },
                 leadingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
+                        imageVector = LucideIcons.Trash2,
                         contentDescription = null,
                         tint = hw.dangerInk,
                         modifier = Modifier.size(17.dp),
@@ -1109,7 +1091,7 @@ private fun TodoQuickAddBottomSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Send,
+                        imageVector = LucideIcons.Send,
                         contentDescription = "保存待办",
                         tint = if (canSend) hw.onAccent else hw.textTertiary,
                         modifier = Modifier.size(19.dp),
@@ -1144,7 +1126,7 @@ private fun TodoQuickAddBottomSheet(
                 HandworkFilterPill(
                     label = "今天",
                     selected = scheduledMillis == presetToday,
-                    icon = Icons.Outlined.Event,
+                    icon = LucideIcons.Calendar,
                     onClick = {
                         scheduledMillis = if (scheduledMillis == presetToday) null else presetToday
                     },
@@ -1153,7 +1135,7 @@ private fun TodoQuickAddBottomSheet(
                 HandworkFilterPill(
                     label = "明天",
                     selected = scheduledMillis == presetTomorrow,
-                    icon = Icons.Outlined.Schedule,
+                    icon = LucideIcons.Clock,
                     onClick = {
                         scheduledMillis = if (scheduledMillis == presetTomorrow) null else presetTomorrow
                     },
@@ -1162,7 +1144,7 @@ private fun TodoQuickAddBottomSheet(
                 HandworkFilterPill(
                     label = "更多详情",
                     selected = false,
-                    icon = Icons.Outlined.Tune,
+                    icon = LucideIcons.SlidersHorizontal,
                     onClick = { onExpandToFullEditor(title.trim(), priority, scheduledMillis) },
                 )
             }
@@ -1377,7 +1359,7 @@ private fun TodoDetailEditorBottomSheet(
                         ) {
                             if (isCompleted) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Check,
+                                    imageVector = LucideIcons.Check,
                                     contentDescription = "已完成",
                                     tint = hw.onAccent,
                                     modifier = Modifier.size(14.dp),
@@ -1452,7 +1434,7 @@ private fun TodoDetailEditorBottomSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Event,
+                                imageVector = LucideIcons.Calendar,
                                 contentDescription = null,
                                 tint = if (draftScheduledMillis != null) hw.accent else hw.textSecondary,
                                 modifier = Modifier.size(19.dp),
@@ -1469,7 +1451,7 @@ private fun TodoDetailEditorBottomSheet(
                         }
                         if (draftScheduledMillis != null) {
                             HandworkGhostIconButton(
-                                icon = Icons.Outlined.Close,
+                                icon = LucideIcons.X,
                                 contentDescription = "清除提醒时间",
                                 size = 28.dp,
                                 onClick = { draftScheduledMillis = null },
@@ -1575,7 +1557,7 @@ private fun TodoDetailEditorBottomSheet(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.BookmarkBorder,
+                                        imageVector = LucideIcons.Bookmark,
                                         contentDescription = null,
                                         tint = hw.accent,
                                         modifier = Modifier.size(16.dp),
@@ -1600,7 +1582,7 @@ private fun TodoDetailEditorBottomSheet(
                                             .padding(horizontal = 9.dp, vertical = 3.dp),
                                     )
                                     HandworkGhostIconButton(
-                                        icon = Icons.Outlined.Close,
+                                        icon = LucideIcons.X,
                                         contentDescription = "取消关联",
                                         size = 28.dp,
                                         onClick = { draftNoteIds = draftNoteIds.filterNot { it == note.id } },
@@ -1640,9 +1622,9 @@ private fun TodoDetailEditorBottomSheet(
                             )
                             Icon(
                                 imageVector = if (candidateNotesExpanded) {
-                                    Icons.Outlined.ExpandLess
+                                    LucideIcons.ChevronUp
                                 } else {
-                                    Icons.Outlined.ExpandMore
+                                    LucideIcons.ChevronDown
                                 },
                                 contentDescription = if (candidateNotesExpanded) "收起" else "展开",
                                 tint = hw.textTertiary,
@@ -1691,7 +1673,7 @@ private fun TodoDetailEditorBottomSheet(
                                         horizontalArrangement = Arrangement.spacedBy(9.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.Add,
+                                            imageVector = LucideIcons.Plus,
                                             contentDescription = null,
                                             tint = hw.accent,
                                             modifier = Modifier.size(16.dp),
@@ -1877,7 +1859,7 @@ private fun TodoDetailEditorBottomSheet(
                         Spacer(Modifier.width(10.dp))
                         HandworkPrimaryButton(
                             text = "确认时间",
-                            icon = Icons.Outlined.Check,
+                            icon = LucideIcons.Check,
                             onClick = {
                                 val chosenTime = LocalTime.of(timePickerState.hour, timePickerState.minute)
                                 draftScheduledMillis = seedDateTime.toLocalDate()

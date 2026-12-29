@@ -25,13 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -58,6 +51,7 @@ import com.tiwei.puar.repository.PuarWorkspaceContainer
 import com.tiwei.puar.ui.clipboard.ClipboardTabScreen
 import com.tiwei.puar.ui.components.HandworkBottomDock
 import com.tiwei.puar.ui.components.HandworkDockTabSpec
+import com.tiwei.puar.ui.icons.LucideIcons
 import com.tiwei.puar.ui.organizer.NotesTabScreen
 import com.tiwei.puar.ui.organizer.TodoTabScreen
 import com.tiwei.puar.ui.pairing.PairingAndConnectionSheet
@@ -231,23 +225,23 @@ private fun PuarMainRootScreen(
         }
     }
 
-    // 底部精简 3 大日常内容 Tab
+    // 底部精简 3 大日常内容 Tab（与 iOS 端共用同一套 Lucide 线性矢量图标，靠主题色与柔光胶囊区分状态）
     val dockTabs = remember {
         listOf(
             HandworkDockTabSpec(
                 title = "笔记",
-                icon = Icons.Outlined.Description,
-                selectedIcon = Icons.Filled.Description,
+                icon = LucideIcons.NotebookText,
+                selectedIcon = LucideIcons.NotebookText,
             ),
             HandworkDockTabSpec(
                 title = "待办",
-                icon = Icons.Outlined.CheckCircle,
-                selectedIcon = Icons.Filled.CheckCircle,
+                icon = LucideIcons.CircleCheck,
+                selectedIcon = LucideIcons.CircleCheck,
             ),
             HandworkDockTabSpec(
                 title = "剪贴板",
-                icon = Icons.Outlined.ContentPaste,
-                selectedIcon = Icons.Filled.ContentPaste,
+                icon = LucideIcons.ClipboardList,
+                selectedIcon = LucideIcons.ClipboardList,
             ),
         )
     }

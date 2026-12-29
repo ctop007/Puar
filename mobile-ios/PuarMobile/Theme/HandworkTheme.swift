@@ -297,16 +297,16 @@ enum HandworkTone: Sendable {
         }
     }
 
-    var defaultSymbol: String {
+    var defaultGlyph: LucideGlyph {
         switch self {
-        case .accent: "checkmark.circle.fill"
-        case .neutral, .info: "info.circle.fill"
-        case .warning: "exclamationmark.triangle.fill"
-        case .danger: "exclamationmark.octagon.fill"
-        case .link: "link"
-        case .media: "photo"
-        case .snippet: "bookmark.fill"
-        case .violet: "sparkles"
+        case .accent: .circleCheck
+        case .neutral, .info: .info
+        case .warning: .triangleAlert
+        case .danger: .circleAlert
+        case .link: .link
+        case .media: .image
+        case .snippet: .bookmark
+        case .violet: .sparkles
         }
     }
 }
@@ -376,7 +376,7 @@ struct HandworkSegmentedPicker<Selection: Hashable>: View {
     struct Option: Identifiable {
         let value: Selection
         let title: String
-        var icon: String? = nil
+        var icon: LucideGlyph? = nil
         var count: Int? = nil
         var id: Selection { value }
     }
@@ -400,9 +400,7 @@ struct HandworkSegmentedPicker<Selection: Hashable>: View {
                 } label: {
                     HStack(spacing: 4) {
                         if let icon = option.icon {
-                            Image(systemName: icon)
-                                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                                .accessibilityHidden(true)
+                            LucideIcon(icon, size: 12.5, lineWidth: selected ? 2.0 : 1.75)
                         }
                         Text(verbatim: option.title)
                             .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
@@ -455,10 +453,8 @@ struct HandworkSearchField: View {
 
     var body: some View {
         HStack(spacing: 8.5) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14.5, weight: .medium))
+            LucideIcon(.search, size: 15, lineWidth: 1.85)
                 .foregroundStyle(isFocused ? HandworkStyle.accent : HandworkStyle.textTertiary)
-                .accessibilityHidden(true)
 
             TextField(placeholder, text: $text)
                 .font(.system(size: 14.5))
@@ -471,8 +467,7 @@ struct HandworkSearchField: View {
                 Button {
                     text = ""
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
+                    LucideIcon(.circleX, size: 15.5, lineWidth: 1.8)
                         .foregroundStyle(HandworkStyle.textTertiary)
                 }
                 .buttonStyle(.plain)
@@ -490,7 +485,7 @@ struct HandworkSearchField: View {
 struct HandworkSoftField: View {
     let placeholder: String
     @Binding var text: String
-    var icon: String? = nil
+    var icon: LucideGlyph? = nil
     var isSecure: Bool = false
     var keyboardType: UIKeyboardType = .default
     var submitLabel: SubmitLabel = .done
@@ -504,11 +499,9 @@ struct HandworkSoftField: View {
 
         HStack(spacing: 8.5) {
             if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
+                LucideIcon(icon, size: 15, lineWidth: 1.85)
                     .foregroundStyle(isFocused ? HandworkStyle.accent : HandworkStyle.textTertiary)
                     .frame(width: 18)
-                    .accessibilityHidden(true)
             }
 
             Group {
@@ -529,8 +522,7 @@ struct HandworkSoftField: View {
                 Button {
                     text = ""
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14.5))
+                    LucideIcon(.circleX, size: 15, lineWidth: 1.8)
                         .foregroundStyle(HandworkStyle.textTertiary)
                 }
                 .buttonStyle(.plain)
@@ -548,7 +540,7 @@ struct HandworkSoftField: View {
 struct HandworkFilterPill: View {
     let title: String
     let isSelected: Bool
-    var icon: String? = nil
+    var icon: LucideGlyph? = nil
     var dotColor: Color? = nil
     var count: Int? = nil
     var activeTone: HandworkTone = .accent
@@ -570,8 +562,7 @@ struct HandworkFilterPill: View {
                         .fill(dotColor)
                         .frame(width: 6.5, height: 6.5)
                 } else if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
+                    LucideIcon(icon, size: 12, lineWidth: 1.9)
                         .foregroundStyle(isSelected ? activeInk : HandworkStyle.textSecondary)
                 }
 
@@ -603,9 +594,9 @@ struct HandworkFilterPill: View {
     }
 }
 
-/// 5. `HandworkIconTile`：38~44pt `.continuous` 柔和色块衬底 SF Symbol 图标底座。
+/// 5. `HandworkIconTile`：38~44pt 连续曲率柔和色块衬底 Lucide 矢量图标底座。
 struct HandworkIconTile: View {
-    let symbol: String
+    let glyph: LucideGlyph
     var tone: HandworkTone = .accent
     var size: CGFloat = 40
     var cornerRadius: CGFloat = 11
@@ -622,8 +613,7 @@ struct HandworkIconTile: View {
 
         ZStack {
             shape.fill(fill)
-            Image(systemName: symbol)
-                .font(.system(size: symbolSize, weight: .semibold))
+            LucideIcon(glyph, size: symbolSize, lineWidth: max(1.65, symbolSize * 0.105))
                 .foregroundStyle(ink)
         }
         .frame(width: size, height: size)
@@ -633,7 +623,7 @@ struct HandworkIconTile: View {
 
 /// 6. `HandworkEmptyState`：空气感双层主题色弥散光晕圆环 + 精致图标 + 温润标题/副标题 + 主行动按钮。
 struct HandworkEmptyState: View {
-    let symbol: String
+    let glyph: LucideGlyph
     let title: String
     var detail: String? = nil
     var actionTitle: String? = nil
@@ -661,8 +651,7 @@ struct HandworkEmptyState: View {
                     .fill(HandworkStyle.softAccent)
                     .frame(width: 60, height: 60)
 
-                Image(systemName: symbol)
-                    .font(.system(size: 24, weight: .medium))
+                LucideIcon(glyph, size: 25, lineWidth: 1.8)
                     .foregroundStyle(HandworkStyle.inkAccent)
             }
             .accessibilityHidden(true)
@@ -696,7 +685,7 @@ struct HandworkEmptyState: View {
 /// 精致胶囊状态徽章（同时兼容语义 `tone` 与自定义背景/前景色）。
 struct HandworkBadge: View {
     let text: String
-    var icon: String? = nil
+    var icon: LucideGlyph? = nil
     var tone: HandworkTone = .accent
     var dot: Bool = false
     var customBackground: Color? = nil
@@ -704,7 +693,7 @@ struct HandworkBadge: View {
 
     init(
         text: String,
-        icon: String? = nil,
+        icon: LucideGlyph? = nil,
         tone: HandworkTone = .accent,
         dot: Bool = false
     ) {
@@ -714,7 +703,7 @@ struct HandworkBadge: View {
         self.dot = dot
     }
 
-    init(text: String, background: Color, foreground: Color, icon: String? = nil) {
+    init(text: String, background: Color, foreground: Color, icon: LucideGlyph? = nil) {
         self.text = text
         self.icon = icon
         self.customBackground = background
@@ -727,9 +716,7 @@ struct HandworkBadge: View {
 
         HStack(spacing: 4) {
             if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .accessibilityHidden(true)
+                LucideIcon(icon, size: 10.5, lineWidth: 2.0)
             } else if dot {
                 Circle()
                     .fill(fg)
@@ -898,8 +885,7 @@ struct HandworkAccentChooser: View {
                                 .fill(HandworkStyle.staticColor(preset.rgb))
                                 .frame(width: 24, height: 24)
                             if selected {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10.5, weight: .bold))
+                                LucideIcon(.check, size: 11.5, lineWidth: 2.4)
                                     .foregroundStyle(.white)
                             }
                         }
@@ -1095,8 +1081,7 @@ struct HandworkImageLightboxModal: View {
                     Spacer()
 
                     Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13.5, weight: .bold))
+                        LucideIcon(.x, size: 14.5, lineWidth: 2.2)
                             .foregroundStyle(.white)
                             .frame(width: 34, height: 34)
                             .background(.white.opacity(0.18), in: Circle())
@@ -1122,35 +1107,44 @@ struct HandworkImageLightboxModal: View {
                         Button {
                             saveImageToPhotoLibrary(uiImg)
                         } label: {
-                            Label("保存到相册", systemImage: "square.and.arrow.down")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .background(.white.opacity(0.18), in: Capsule())
+                            HStack(spacing: 5.5) {
+                                LucideIcon(.download, size: 14, lineWidth: 1.9)
+                                Text("保存到相册")
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(.white.opacity(0.18), in: Capsule())
                         }
 
                         Button {
                             UIPasteboard.general.image = uiImg
                             showFeedback("原图已复制")
                         } label: {
-                            Label("复制图片", systemImage: "doc.on.doc")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .background(.white.opacity(0.18), in: Capsule())
+                            HStack(spacing: 5.5) {
+                                LucideIcon(.copy, size: 14, lineWidth: 1.9)
+                                Text("复制图片")
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(.white.opacity(0.18), in: Capsule())
                         }
                     }
 
                     if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
                         ShareLink(item: fileURL) {
-                            Label("分享", systemImage: "square.and.arrow.up")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .background(.white.opacity(0.18), in: Capsule())
+                            HStack(spacing: 5.5) {
+                                LucideIcon(.share, size: 14, lineWidth: 1.9)
+                                Text("分享")
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .background(.white.opacity(0.18), in: Capsule())
                         }
                     }
                 }
@@ -1309,8 +1303,7 @@ struct PuarTransferShortcutButton: View {
             action()
         } label: {
             ZStack(alignment: .topTrailing) {
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 15.5, weight: isHighlighted ? .semibold : .medium))
+                LucideIcon(.arrowLeftRight, size: 17, lineWidth: isHighlighted ? 2.0 : 1.8)
                     .foregroundStyle(isHighlighted ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                     .frame(width: 34, height: 34)
                     .background(isHighlighted ? HandworkStyle.softAccent : Color.clear, in: Circle())
@@ -1351,7 +1344,7 @@ struct PuarTransferShortcutButton: View {
 
 /// 顶栏 34pt 轻巧圆形图标按钮（用于视图切换、搜索、筛选、一键投送剪贴板等高频动作，适配 375pt 窄屏）。
 struct PuarToolbarIconButton: View {
-    let systemImage: String
+    let glyph: LucideGlyph
     let accessibilityLabel: String
     var isActive: Bool = false
     var isSpinning: Bool = false
@@ -1362,8 +1355,7 @@ struct PuarToolbarIconButton: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            Image(systemName: systemImage)
-                .font(.system(size: 16, weight: .medium))
+            LucideIcon(glyph, size: 17, lineWidth: 1.85)
                 .foregroundStyle(isActive ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                 .rotationEffect(.degrees(isSpinning ? 360 : 0))
                 .animation(
@@ -1408,8 +1400,7 @@ struct PuarIncomingTransferStrip: View {
                 onTap()
             } label: {
                 HStack(spacing: 9) {
-                    Image(systemName: pendingCount > 0 ? "tray.and.arrow.down.fill" : "arrow.up.arrow.down.circle.fill")
-                        .font(.system(size: 13.5, weight: .semibold))
+                    LucideIcon(pendingCount > 0 ? .inbox : .arrowLeftRight, size: 15, lineWidth: 1.9)
                         .foregroundStyle(HandworkStyle.inkAccent)
 
                     Text(verbatim: titleText)
@@ -1422,8 +1413,7 @@ struct PuarIncomingTransferStrip: View {
                     HStack(spacing: 3) {
                         Text("查看")
                             .font(.system(size: 12.5, weight: .semibold))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5, weight: .bold))
+                        LucideIcon(.chevronRight, size: 12, lineWidth: 2.1)
                     }
                     .foregroundStyle(HandworkStyle.inkAccent)
                     .padding(.horizontal, 10)
@@ -1492,8 +1482,7 @@ struct PuarSettingsGearButton: View {
             action()
         } label: {
             ZStack(alignment: .topTrailing) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 16.5, weight: .medium))
+                LucideIcon(.settings, size: 17.5, lineWidth: 1.8)
                     .foregroundStyle(HandworkStyle.textSecondary)
                     .frame(width: 34, height: 34)
 
@@ -1517,7 +1506,7 @@ struct PuarSettingsGearButton: View {
 
 /// 条件性单行极轻薄无框浮卡引导条（仅未绑定、凭证失效或功能关闭时按需浮现，已连接时零占位）。
 struct PuarSubtleNoticeBanner: View {
-    let icon: String
+    let icon: LucideGlyph
     let text: String
     var tone: HandworkTone = .accent
     var actionTitle: String? = nil
@@ -1531,8 +1520,7 @@ struct PuarSubtleNoticeBanner: View {
         let hairline = HandworkStyle.hairline(scale)
 
         HStack(spacing: 9) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
+            LucideIcon(icon, size: 15.5, lineWidth: 1.9)
                 .foregroundStyle(tone.ink)
 
             Text(verbatim: text)
@@ -1579,7 +1567,7 @@ struct PuarSubtleNoticeBanner: View {
 
 /// 小米笔记标志性 56pt 完美正圆主题色悬浮按钮（配同色系弥散柔光彩色投影与弹性按压反馈）。
 struct PuarFloatingActionButton: View {
-    let symbol: String
+    let glyph: LucideGlyph
     let accessibilityLabel: String
     let action: () -> Void
 
@@ -1588,8 +1576,7 @@ struct PuarFloatingActionButton: View {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             action()
         } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 22, weight: .semibold))
+            LucideIcon(glyph, size: 22, lineWidth: 2.1)
                 .foregroundStyle(HandworkStyle.onAccent)
                 .frame(width: 56, height: 56)
                 .background(
@@ -1631,8 +1618,7 @@ struct HandworkCompactAccentChooser: View {
                             .fill(HandworkStyle.staticColor(preset.rgb))
                             .frame(width: 28, height: 28)
                         if selected {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11.5, weight: .bold))
+                            LucideIcon(.check, size: 12.5, lineWidth: 2.4)
                                 .foregroundStyle(.white)
                         }
                     }

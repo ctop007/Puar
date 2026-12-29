@@ -191,7 +191,7 @@ struct TodoTabView: View {
                         onOpenSettings: onOpenSettings
                     ) {
                         PuarToolbarIconButton(
-                            systemImage: "magnifyingglass",
+                            glyph: .search,
                             accessibilityLabel: isSearchVisible ? "收起待办搜索" : "搜索待办",
                             isActive: isSearchVisible || !searchQuery.isEmpty
                         ) {
@@ -261,7 +261,7 @@ struct TodoTabView: View {
 
                 // ④ 右下角经典 56pt 完美正圆主题色悬浮 + 按钮（呼出 1 秒速记弹窗）
                 PuarFloatingActionButton(
-                    symbol: "plus",
+                    glyph: .plus,
                     accessibilityLabel: "快速新建待办"
                 ) {
                     showQuickAddSheet = true
@@ -330,16 +330,15 @@ struct TodoTabView: View {
                     referenceDate = Date()
                     Task { await viewModel.syncNotesNow(silent: false) }
                 } label: {
-                    Label(
+                    LucideMenuLabel(
                         viewModel.isSyncingNotes ? "正在同步…" : "立即双向同步",
-                        systemImage: "arrow.triangle.2.circlepath"
+                        glyph: .refreshCw
                     )
                 }
                 .disabled(viewModel.isSyncingNotes)
             }
         } label: {
-            Image(systemName: hasFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                .font(.system(size: 16.5, weight: .medium))
+            LucideIcon(.slidersHorizontal, size: 16.5, lineWidth: 1.85)
                 .foregroundStyle(hasFilter ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                 .frame(width: 34, height: 34)
                 .background(hasFilter ? HandworkStyle.softAccent : Color.clear, in: Circle())
@@ -356,7 +355,7 @@ struct TodoTabView: View {
             }
         } label: {
             if secondaryFilter == target {
-                Label(title, systemImage: "checkmark")
+                LucideMenuLabel(title, glyph: .check)
             } else {
                 Text(title)
             }
@@ -376,8 +375,7 @@ struct TodoTabView: View {
             HStack(spacing: 5) {
                 Text("筛选：\(secondaryFilter.activeChipTitle)")
                     .font(.system(size: 12.5, weight: .semibold))
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 12.5))
+                LucideIcon(.circleX, size: 13.5, lineWidth: 1.9)
             }
             .foregroundStyle(tone.ink)
             .padding(.horizontal, 11)
@@ -442,7 +440,7 @@ struct TodoTabView: View {
         let hasQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if hasQuery {
             return HandworkEmptyState(
-                symbol: "magnifyingglass",
+                glyph: .search,
                 title: "未找到匹配的待办",
                 detail: "换一个关键词试试，或清空当前搜索词。",
                 actionTitle: "清空搜索",
@@ -451,7 +449,7 @@ struct TodoTabView: View {
         }
         if secondaryFilter != .all {
             return HandworkEmptyState(
-                symbol: "line.3.horizontal.decrease.circle",
+                glyph: .slidersHorizontal,
                 title: "当前筛选下暂无待办",
                 detail: "轻点清除筛选条件即可查看全部待办事项。",
                 actionTitle: "清除筛选",
@@ -461,7 +459,7 @@ struct TodoTabView: View {
         switch primaryScope {
         case .pending:
             return HandworkEmptyState(
-                symbol: "checkmark.circle",
+                glyph: .circleCheckBig,
                 title: "待办已清空",
                 detail: "轻点右下角「+」1 秒记录新事项，同网自动同步至你的 Mac。",
                 actionTitle: "新建待办",
@@ -469,7 +467,7 @@ struct TodoTabView: View {
             )
         case .today:
             return HandworkEmptyState(
-                symbol: "sun.max",
+                glyph: .calendar,
                 title: "今日暂无到期事项",
                 detail: "设定今日计划时间的任务会自动汇聚于此。",
                 actionTitle: "记录今日待办",
@@ -477,7 +475,7 @@ struct TodoTabView: View {
             )
         case .completed:
             return HandworkEmptyState(
-                symbol: "tray",
+                glyph: .inbox,
                 title: "暂无已完成归档",
                 detail: "勾选任务左侧圆环即可完成并跨端同步归档。"
             )
@@ -607,32 +605,32 @@ private struct TodoCleanRowCard: View {
                         onSetPriority(level)
                     } label: {
                         if priority == level {
-                            Label(level.title, systemImage: "checkmark")
+                            LucideMenuLabel(level.title, glyph: .check)
                         } else {
                             Text(level.title)
                         }
                     }
                 }
             } label: {
-                Label("更改优先级", systemImage: "flag")
+                LucideMenuLabel("更改优先级", glyph: .flag)
             }
 
             Button {
                 onMoveOrder(-1.0)
             } label: {
-                Label("上移一位", systemImage: "arrow.up")
+                LucideMenuLabel("上移一位", glyph: .arrowUp)
             }
 
             Button {
                 onMoveOrder(1.0)
             } label: {
-                Label("下移一位", systemImage: "arrow.down")
+                LucideMenuLabel("下移一位", glyph: .arrowDown)
             }
 
             Button {
                 onCreateLinkedNote()
             } label: {
-                Label("新建并关联笔记", systemImage: "doc.badge.plus")
+                LucideMenuLabel("新建并关联笔记", glyph: .filePlus)
             }
 
             Divider()
@@ -640,7 +638,7 @@ private struct TodoCleanRowCard: View {
             Button(role: .destructive) {
                 onDelete()
             } label: {
-                Label("删除待办", systemImage: "trash")
+                LucideMenuLabel("删除待办", glyph: .trash2)
             }
         }
     }
@@ -670,8 +668,7 @@ private struct TodoCleanRowCard: View {
                     Circle()
                         .fill(HandworkStyle.accent)
                         .frame(width: 22, height: 22)
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
+                    LucideIcon(.check, size: 12, lineWidth: 2.4)
                         .foregroundStyle(HandworkStyle.onAccent)
                 } else {
                     Circle()
@@ -702,8 +699,7 @@ private struct TodoCleanRowCard: View {
                 let isToday = !isCompleted && TodoDateFormatterBox.isSameDay(millis: scheduledMillis, as: referenceDate)
 
                 HStack(spacing: 3.5) {
-                    Image(systemName: isOverdue ? "exclamationmark.circle.fill" : "calendar")
-                        .font(.system(size: 10.5, weight: .semibold))
+                    LucideIcon(isOverdue ? .circleAlert : .calendar, size: 11.5, lineWidth: 1.95)
                     Text(verbatim: isOverdue ? "逾期 · \(formatted)" : formatted)
                         .font(.system(size: 11.5, weight: (isOverdue || isToday) ? .semibold : .medium))
                 }
@@ -720,8 +716,7 @@ private struct TodoCleanRowCard: View {
                     onJumpToNote(note)
                 } label: {
                     HStack(spacing: 3.5) {
-                        Image(systemName: "doc.text")
-                            .font(.system(size: 9.5, weight: .semibold))
+                        LucideIcon(.fileText, size: 10.5, lineWidth: 2.0)
                         Text(verbatim: note.title)
                             .lineLimit(1)
                     }
@@ -853,16 +848,15 @@ private struct TodoQuickAddSheet: View {
                         }
                         .buttonStyle(.plain)
 
-                        quickDayChip(title: "今天", icon: "sun.max", target: .today)
-                        quickDayChip(title: "明天", icon: "sunrise", target: .tomorrow)
+                        quickDayChip(title: "今天", glyph: .calendar, target: .today)
+                        quickDayChip(title: "明天", glyph: .clock, target: .tomorrow)
 
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             onOpenFullEditor(trimmedTitle, priority, resolvedScheduledMillis)
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 11, weight: .semibold))
+                                LucideIcon(.slidersHorizontal, size: 12, lineWidth: 1.95)
                                 Text("更多详情")
                                     .font(.system(size: 12.5, weight: .medium))
                             }
@@ -878,8 +872,7 @@ private struct TodoQuickAddSheet: View {
                 Button {
                     commitQuickAdd()
                 } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
+                    LucideIcon(.arrowUp, size: 16, lineWidth: 2.2)
                         .foregroundStyle(trimmedTitle.isEmpty ? HandworkStyle.textTertiary : HandworkStyle.onAccent)
                         .frame(width: 38, height: 38)
                         .background(
@@ -906,7 +899,7 @@ private struct TodoQuickAddSheet: View {
         }
     }
 
-    private func quickDayChip(title: String, icon: String, target: QuickScheduleDay) -> some View {
+    private func quickDayChip(title: String, glyph: LucideGlyph, target: QuickScheduleDay) -> some View {
         let selected = (quickDay == target)
 
         return Button {
@@ -914,8 +907,7 @@ private struct TodoQuickAddSheet: View {
             quickDay = selected ? .none : target
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
+                LucideIcon(glyph, size: 12, lineWidth: 1.95)
                 Text(title)
                     .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
             }
@@ -1137,8 +1129,7 @@ private struct TodoDetailEditorSheet: View {
                                 Circle()
                                     .fill(HandworkStyle.accent)
                                     .frame(width: 22, height: 22)
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 11, weight: .bold))
+                                LucideIcon(.check, size: 12, lineWidth: 2.4)
                                     .foregroundStyle(HandworkStyle.onAccent)
                             } else {
                                 Circle()
@@ -1363,8 +1354,7 @@ private struct TodoDetailEditorSheet: View {
                                     viewModel.selectedMainTab = 2
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Image(systemName: "doc.text")
-                                            .font(.system(size: 10.5, weight: .semibold))
+                                        LucideIcon(.fileText, size: 11.5, lineWidth: 1.95)
                                         Text(verbatim: note.title)
                                             .lineLimit(1)
                                     }
@@ -1374,8 +1364,7 @@ private struct TodoDetailEditorSheet: View {
                                 Button {
                                     toggleNoteLink(note.id)
                                 } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 12))
+                                    LucideIcon(.circleX, size: 13, lineWidth: 1.9)
                                         .opacity(0.75)
                                 }
                                 .buttonStyle(.plain)
@@ -1393,7 +1382,7 @@ private struct TodoDetailEditorSheet: View {
                     HandworkSoftField(
                         placeholder: "输入标题新建关联笔记…",
                         text: $inlineNewNoteTitle,
-                        icon: "doc.badge.plus",
+                        icon: .filePlus,
                         submitLabel: .done
                     ) {
                         createAndSelectInlineNote()
@@ -1432,8 +1421,7 @@ private struct TodoDetailEditorSheet: View {
             toggleNoteLink(note.id)
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: "plus.circle")
-                    .font(.system(size: 16, weight: .medium))
+                LucideIcon(.circlePlus, size: 16.5, lineWidth: 1.85)
                     .foregroundStyle(HandworkStyle.inkAccent)
 
                 Text(verbatim: note.title)

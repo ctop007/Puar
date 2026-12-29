@@ -35,25 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.AccessibilityNew
-import androidx.compose.material.icons.outlined.BubbleChart
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.Contrast
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.PauseCircleOutline
-import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.Smartphone
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material.icons.outlined.Widgets
-import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -96,6 +77,7 @@ import com.tiwei.puar.ui.components.HandworkPrimaryButton
 import com.tiwei.puar.ui.components.HandworkSecondaryButton
 import com.tiwei.puar.ui.components.HandworkSoftInput
 import com.tiwei.puar.ui.components.HandworkSwitch
+import com.tiwei.puar.ui.icons.LucideIcons
 import com.tiwei.puar.ui.theme.ComputedAccentRoles
 import com.tiwei.puar.ui.theme.HandworkAccentPreset
 import com.tiwei.puar.ui.theme.LocalHandworkColors
@@ -210,7 +192,7 @@ fun SettingsScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                    imageVector = LucideIcons.ArrowLeft,
                     contentDescription = "返回",
                     tint = hw.textPrimary,
                     modifier = Modifier.size(22.dp),
@@ -246,7 +228,7 @@ fun SettingsScreen(
                 SettingsRowDivider()
 
                 SettingsNavRow(
-                    icon = Icons.Outlined.Smartphone,
+                    icon = LucideIcons.Smartphone,
                     iconBg = hw.infoSoft,
                     iconTint = hw.info,
                     title = "本机显示名",
@@ -314,7 +296,7 @@ fun SettingsScreen(
                 // 后台无感保活服务开关
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SettingsSwitchRow(
-                        icon = Icons.Outlined.NotificationsActive,
+                        icon = LucideIcons.Bell,
                         iconBg = hw.warningSoft,
                         iconTint = hw.warningInk,
                         title = "后台无感保活服务",
@@ -344,7 +326,7 @@ fun SettingsScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                imageVector = LucideIcons.ChevronRight,
                                 contentDescription = null,
                                 tint = hw.warningInk,
                                 modifier = Modifier.size(16.dp),
@@ -358,7 +340,7 @@ fun SettingsScreen(
                 // 全局边缘悬浮速贴球开关
                 Column(modifier = Modifier.fillMaxWidth()) {
                     SettingsSwitchRow(
-                        icon = Icons.Outlined.BubbleChart,
+                        icon = LucideIcons.Layers,
                         iconBg = hw.purpleTint,
                         iconTint = hw.purpleInk,
                         title = "全局边缘悬浮速贴球",
@@ -398,7 +380,7 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Medium,
                             )
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                imageVector = LucideIcons.ExternalLink,
                                 contentDescription = null,
                                 tint = hw.inkAccent,
                                 modifier = Modifier.size(13.dp),
@@ -411,7 +393,7 @@ fun SettingsScreen(
 
                 // 无障碍焦点直填状态行
                 SettingsNavRow(
-                    icon = Icons.Outlined.AccessibilityNew,
+                    icon = LucideIcons.Accessibility,
                     iconBg = hw.linkTint,
                     iconTint = hw.linkInk,
                     title = "无障碍焦点直填",
@@ -441,7 +423,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SettingsSquircleIcon(
-                        icon = Icons.Outlined.Widgets,
+                        icon = LucideIcons.LayoutTemplate,
                         bg = hw.subtleSurface,
                         tint = hw.textSecondary,
                     )
@@ -480,7 +462,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SettingsSquircleIcon(
-                        icon = Icons.Outlined.Contrast,
+                        icon = LucideIcons.Contrast,
                         bg = hw.dangerSoft,
                         tint = hw.dangerInk,
                     )
@@ -513,7 +495,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SettingsSquircleIcon(
-                        icon = Icons.Outlined.Sync,
+                        icon = LucideIcons.RefreshCw,
                         bg = hw.snippetTint,
                         tint = hw.snippetInk,
                     )
@@ -538,7 +520,7 @@ fun SettingsScreen(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            imageVector = LucideIcons.ChevronRight,
                             contentDescription = null,
                             tint = hw.textTertiary,
                             modifier = Modifier.size(18.dp),
@@ -558,7 +540,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SettingsSquircleIcon(
-                        icon = Icons.Outlined.Storage,
+                        icon = LucideIcons.HardDrive,
                         bg = hw.imageTint,
                         tint = hw.imageInk,
                         modifier = Modifier.padding(top = 1.dp),
@@ -616,7 +598,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     SettingsSquircleIcon(
-                        icon = Icons.Outlined.Info,
+                        icon = LucideIcons.Info,
                         bg = hw.subtleSurface,
                         tint = hw.textSecondary,
                     )
@@ -687,7 +669,7 @@ private fun ComputerConnectionSummaryRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Computer,
+                        imageVector = LucideIcons.Laptop,
                         contentDescription = null,
                         tint = hw.inkAccent,
                         modifier = Modifier.size(21.dp),
@@ -725,7 +707,7 @@ private fun ComputerConnectionSummaryRow(
                     )
                 }
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    imageVector = LucideIcons.ChevronRight,
                     contentDescription = "管理设备连接",
                     tint = hw.textTertiary,
                     modifier = Modifier.size(19.dp),
@@ -762,7 +744,7 @@ private fun ComputerConnectionSummaryRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.WifiTethering,
+                        imageVector = LucideIcons.Wifi,
                         contentDescription = null,
                         tint = hw.warningInk,
                         modifier = Modifier.size(20.dp),
@@ -812,7 +794,7 @@ private fun ComputerConnectionSummaryRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.PauseCircleOutline,
+                        imageVector = LucideIcons.CirclePause,
                         contentDescription = null,
                         tint = hw.textSecondary,
                         modifier = Modifier.size(21.dp),
@@ -861,7 +843,7 @@ private fun ComputerConnectionSummaryRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.WarningAmber,
+                        imageVector = LucideIcons.TriangleAlert,
                         contentDescription = null,
                         tint = hw.dangerInk,
                         modifier = Modifier.size(20.dp),
@@ -910,7 +892,7 @@ private fun ComputerConnectionSummaryRow(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.QrCodeScanner,
+                        imageVector = LucideIcons.QrCode,
                         contentDescription = null,
                         tint = hw.inkAccent,
                         modifier = Modifier.size(21.dp),
@@ -931,7 +913,7 @@ private fun ComputerConnectionSummaryRow(
                     )
                 }
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    imageVector = LucideIcons.ChevronRight,
                     contentDescription = "进入配对页面",
                     tint = hw.textTertiary,
                     modifier = Modifier.size(19.dp),
@@ -1055,7 +1037,7 @@ private fun SettingsNavRow(
             )
         }
         Icon(
-            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            imageVector = LucideIcons.ChevronRight,
             contentDescription = null,
             tint = hw.textTertiary,
             modifier = Modifier.size(18.dp),
@@ -1183,7 +1165,7 @@ private fun ThemeAccentSelectorRow(
                         ) {
                             if (isSelected) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Check,
+                                    imageVector = LucideIcons.Check,
                                     contentDescription = preset.displayName,
                                     tint = Color.White,
                                     modifier = Modifier.size(13.dp),

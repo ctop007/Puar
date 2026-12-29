@@ -36,29 +36,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.Send
-import androidx.compose.material.icons.outlined.Archive
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.PictureAsPdf
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -120,6 +97,7 @@ import com.tiwei.puar.ui.components.HandworkIconBadge
 import com.tiwei.puar.ui.components.HandworkPrimaryButton
 import com.tiwei.puar.ui.components.HandworkSecondaryButton
 import com.tiwei.puar.ui.components.HandworkSoftInput
+import com.tiwei.puar.ui.icons.LucideIcons
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
 import kotlinx.coroutines.Dispatchers
@@ -256,7 +234,7 @@ fun TransferTabScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        imageVector = LucideIcons.ArrowLeft,
                         contentDescription = "返回",
                         tint = hw.textPrimary,
                         modifier = Modifier.size(22.dp),
@@ -275,7 +253,7 @@ fun TransferTabScreen(
             if (history.isNotEmpty() || outboxItems.isNotEmpty()) {
                 Box {
                     HandworkHeaderIconButton(
-                        icon = Icons.Outlined.MoreHoriz,
+                        icon = LucideIcons.Ellipsis,
                         contentDescription = "快传更多操作",
                         onClick = { showTopMoreMenu = true },
                     )
@@ -288,7 +266,7 @@ fun TransferTabScreen(
                             text = { Text("刷新待接收队列", color = hw.textPrimary, fontSize = 13.5.sp) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.Refresh,
+                                    imageVector = LucideIcons.RefreshCw,
                                     contentDescription = null,
                                     tint = hw.inkAccent,
                                     modifier = Modifier.size(18.dp),
@@ -305,7 +283,7 @@ fun TransferTabScreen(
                                 text = { Text("清空收发记录", color = hw.dangerInk, fontSize = 13.5.sp) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        imageVector = LucideIcons.Trash2,
                                         contentDescription = null,
                                         tint = hw.dangerInk,
                                         modifier = Modifier.size(18.dp),
@@ -413,7 +391,7 @@ fun TransferTabScreen(
                         }
 
                         HandworkGhostIconButton(
-                            icon = Icons.Outlined.Refresh,
+                            icon = LucideIcons.RefreshCw,
                             contentDescription = "刷新待收队列",
                             size = 32.dp,
                             onClick = { scope.launch { workspace.refreshOutbox(silent = false) } },
@@ -457,7 +435,7 @@ fun TransferTabScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.SwapHoriz,
+                                    imageVector = LucideIcons.ArrowLeftRight,
                                     contentDescription = null,
                                     tint = hw.inkAccent,
                                     modifier = Modifier.size(28.dp),
@@ -647,7 +625,7 @@ private fun TransferPairingInlineNotice(
     ) {
         if (isRevoked) {
             Icon(
-                imageVector = Icons.Outlined.WarningAmber,
+                imageVector = LucideIcons.TriangleAlert,
                 contentDescription = null,
                 tint = hw.dangerInk,
                 modifier = Modifier.size(16.dp),
@@ -733,7 +711,7 @@ private fun PendingOutboxQueueCard(
                 Spacer(Modifier.width(8.dp))
                 HandworkSecondaryButton(
                     text = "打包下载 ZIP",
-                    icon = Icons.Outlined.Archive,
+                    icon = LucideIcons.FileArchive,
                     compact = true,
                     tintAccent = true,
                     onClick = onDownloadAllZip,
@@ -862,7 +840,7 @@ private fun CompactTransferJobRow(
                         fontWeight = FontWeight.SemiBold,
                     )
                     HandworkGhostIconButton(
-                        icon = Icons.Outlined.Close,
+                        icon = LucideIcons.X,
                         contentDescription = "移除失败记录",
                         size = 24.dp,
                         onClick = onDismissFailed,
@@ -970,7 +948,7 @@ private fun CleanTransferHistoryRowCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PlayArrow,
+                            imageVector = LucideIcons.Play,
                             contentDescription = null,
                             tint = hw.onAccent,
                             modifier = Modifier.size(12.dp),
@@ -1012,14 +990,14 @@ private fun CleanTransferHistoryRowCard(
             // 右侧极简分享图标 + 更多菜单
             Row(verticalAlignment = Alignment.CenterVertically) {
                 HandworkGhostIconButton(
-                    icon = Icons.Outlined.Share,
+                    icon = LucideIcons.Share,
                     contentDescription = "分享文件",
                     size = 32.dp,
                     onClick = onShareFile,
                 )
                 Box {
                     HandworkGhostIconButton(
-                        icon = Icons.Outlined.MoreHoriz,
+                        icon = LucideIcons.Ellipsis,
                         contentDescription = "更多操作",
                         size = 32.dp,
                         onClick = { showMenu = true },
@@ -1033,7 +1011,7 @@ private fun CleanTransferHistoryRowCard(
                             text = { Text("打开文件", color = hw.textPrimary, fontSize = 13.5.sp) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.FolderOpen,
+                                    imageVector = LucideIcons.FolderOpen,
                                     contentDescription = null,
                                     tint = hw.inkAccent,
                                     modifier = Modifier.size(17.dp),
@@ -1048,7 +1026,7 @@ private fun CleanTransferHistoryRowCard(
                             text = { Text("分享导出", color = hw.textPrimary, fontSize = 13.5.sp) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.Share,
+                                    imageVector = LucideIcons.Share,
                                     contentDescription = null,
                                     tint = hw.textSecondary,
                                     modifier = Modifier.size(17.dp),
@@ -1064,7 +1042,7 @@ private fun CleanTransferHistoryRowCard(
                             text = { Text("删除记录", color = hw.dangerInk, fontSize = 13.5.sp) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    imageVector = LucideIcons.Trash2,
                                     contentDescription = null,
                                     tint = hw.dangerInk,
                                     modifier = Modifier.size(17.dp),
@@ -1144,7 +1122,7 @@ private fun TransferBottomActionBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.PhotoLibrary,
+                    imageVector = LucideIcons.Images,
                     contentDescription = null,
                     tint = hw.onAccent,
                     modifier = Modifier.size(17.dp),
@@ -1172,7 +1150,7 @@ private fun TransferBottomActionBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.FolderOpen,
+                    imageVector = LucideIcons.FolderOpen,
                     contentDescription = null,
                     tint = hw.textPrimary,
                     modifier = Modifier.size(17.dp),
@@ -1208,7 +1186,7 @@ private fun TransferBottomActionBar(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Edit,
+                    imageVector = LucideIcons.Pencil,
                     contentDescription = null,
                     tint = hw.textPrimary,
                     modifier = Modifier.size(17.dp),
@@ -1290,7 +1268,7 @@ private fun QuickTextNoteBottomSheet(
                     modifier = Modifier.padding(start = 4.dp),
                 )
                 HandworkGhostIconButton(
-                    icon = Icons.Outlined.Close,
+                    icon = LucideIcons.X,
                     contentDescription = "关闭",
                     onClick = onDismiss,
                 )
@@ -1320,13 +1298,13 @@ private fun QuickTextNoteBottomSheet(
             ) {
                 HandworkSecondaryButton(
                     text = "粘贴剪贴板并发送",
-                    icon = Icons.Outlined.ContentPaste,
+                    icon = LucideIcons.ClipboardPaste,
                     onClick = onPasteAndSend,
                     modifier = Modifier.weight(1.1f),
                 )
                 HandworkPrimaryButton(
                     text = "发送",
-                    icon = Icons.AutoMirrored.Outlined.Send,
+                    icon = LucideIcons.Send,
                     enabled = draft.trim().isNotEmpty(),
                     onClick = onSendNow,
                     modifier = Modifier.weight(0.75f),
@@ -1523,7 +1501,7 @@ private fun OutboxMediaPreviewDialog(
                     )
                 }
                 HandworkGhostIconButton(
-                    icon = Icons.Outlined.Close,
+                    icon = LucideIcons.X,
                     contentDescription = "关闭预览",
                     onClick = onDismiss,
                 )
@@ -1608,7 +1586,7 @@ private fun OutboxMediaPreviewDialog(
                 Spacer(Modifier.width(10.dp))
                 HandworkPrimaryButton(
                     text = "接收保存到手机",
-                    icon = Icons.Outlined.CloudDownload,
+                    icon = LucideIcons.CloudDownload,
                     onClick = onDownload,
                 )
             }
@@ -1663,7 +1641,7 @@ private fun LocalVideoPlayerDialog(
                     )
                 }
                 HandworkGhostIconButton(
-                    icon = Icons.Outlined.Close,
+                    icon = LucideIcons.X,
                     contentDescription = "关闭播放器",
                     onClick = onDismiss,
                 )
@@ -1702,7 +1680,7 @@ private fun LocalVideoPlayerDialog(
             ) {
                 HandworkSecondaryButton(
                     text = "分享导出",
-                    icon = Icons.Outlined.Share,
+                    icon = LucideIcons.Share,
                     tintAccent = true,
                     onClick = onShare,
                 )
@@ -1725,7 +1703,7 @@ private fun resolveFileCategoryVisual(fileName: String, mimeType: String): FileC
         mimeType.startsWith("image/", ignoreCase = true) ||
             ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "svg") ->
             FileCategoryVisual(
-                icon = Icons.Outlined.Image,
+                icon = LucideIcons.Image,
                 tone = HandworkTone.IMAGE,
                 isImage = true,
                 isVideo = false,
@@ -1734,7 +1712,7 @@ private fun resolveFileCategoryVisual(fileName: String, mimeType: String): FileC
         mimeType.startsWith("video/", ignoreCase = true) ||
             ext in setOf("mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp") ->
             FileCategoryVisual(
-                icon = Icons.Outlined.Videocam,
+                icon = LucideIcons.Video,
                 tone = HandworkTone.PURPLE,
                 isImage = false,
                 isVideo = true,
@@ -1743,7 +1721,7 @@ private fun resolveFileCategoryVisual(fileName: String, mimeType: String): FileC
         mimeType.startsWith("audio/", ignoreCase = true) ||
             ext in setOf("mp3", "m4a", "wav", "flac", "aac", "ogg") ->
             FileCategoryVisual(
-                icon = Icons.Outlined.MusicNote,
+                icon = LucideIcons.Music,
                 tone = HandworkTone.PURPLE,
                 isImage = false,
                 isVideo = false,
@@ -1751,7 +1729,7 @@ private fun resolveFileCategoryVisual(fileName: String, mimeType: String): FileC
 
         ext == "pdf" || mimeType.equals("application/pdf", ignoreCase = true) ->
             FileCategoryVisual(
-                icon = Icons.Outlined.PictureAsPdf,
+                icon = LucideIcons.FileText,
                 tone = HandworkTone.DANGER,
                 isImage = false,
                 isVideo = false,
@@ -1759,7 +1737,7 @@ private fun resolveFileCategoryVisual(fileName: String, mimeType: String): FileC
 
         ext in setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "dmg") ->
             FileCategoryVisual(
-                icon = Icons.Outlined.Archive,
+                icon = LucideIcons.FileArchive,
                 tone = HandworkTone.WARNING,
                 isImage = false,
                 isVideo = false,
@@ -1767,7 +1745,7 @@ private fun resolveFileCategoryVisual(fileName: String, mimeType: String): FileC
 
         ext in setOf("kt", "kts", "swift", "java", "py", "js", "ts", "tsx", "json", "yaml", "yml", "sh", "html", "css", "sql", "md") ->
             FileCategoryVisual(
-                icon = Icons.Outlined.Code,
+                icon = LucideIcons.FileCode,
                 tone = HandworkTone.SNIPPET,
                 isImage = false,
                 isVideo = false,
@@ -1775,7 +1753,7 @@ private fun resolveFileCategoryVisual(fileName: String, mimeType: String): FileC
 
         else ->
             FileCategoryVisual(
-                icon = Icons.Outlined.Description,
+                icon = LucideIcons.FileText,
                 tone = HandworkTone.LINK,
                 isImage = false,
                 isVideo = false,
