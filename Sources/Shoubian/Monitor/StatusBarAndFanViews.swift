@@ -503,7 +503,7 @@ struct WorkspaceFanControlView: View {
     }
 
     private var needsHelperBanner: Bool {
-        fanManager.hasFans && !fanManager.helperReady && (fanManager.mode != .quiet || !fanManager.errorMessage.isEmpty)
+        (fanManager.mode != .quiet || !fanManager.errorMessage.isEmpty) && fanManager.hasFans && !fanManager.helperReady
     }
 
     var body: some View {
@@ -663,7 +663,9 @@ struct WorkspaceFanControlView: View {
             ForEach(fanManager.fans) { fan in
                 FanUnitMeterRow(
                     fan: fan,
-                    totalFanCount: fanManager.fans.count
+                    totalFanCount: fanManager.fans.count,
+                    targetRPM: fanManager.currentTargetRPMs[fan.index],
+                    isUnlockingHandshake: fanManager.isUnlockingThermalControl && !fan.manualMode
                 )
             }
         }
@@ -851,6 +853,8 @@ struct WorkspaceFanControlView: View {
 private struct FanUnitMeterRow: View {
     let fan: FanHardwareUnit
     let totalFanCount: Int
+    var targetRPM: Int? = nil
+    var isUnlockingHandshake: Bool = false
 
     private var fanTitle: String {
         if totalFanCount <= 1 {
@@ -874,17 +878,30 @@ private struct FanUnitMeterRow: View {
                     .font(HandworkStyle.rowTitle)
                     .foregroundStyle(HandworkStyle.textPrimary)
 
-                HandworkBadge(
-                    text: fan.manualMode ? "主动调速" : "系统自动",
-                    tone: fan.manualMode ? .accent : .neutral
-                )
+                if isUnlockingHandshake {
+                    HandworkBadge(
+                        text: "温控握手中…",
+                        tone: .info,
+                        dot: true
+                    )
+                } else if fan.manualMode, let targetRPM {
+                    HandworkBadge(
+                        text: "主动调速 · 目标 \(targetRPM) RPM",
+                        tone: .accent
+                    )
+                } else {
+                    HandworkBadge(
+                        text: fan.manualMode ? "主动调速" : "系统自动",
+                        tone: fan.manualMode ? .accent : .neutral
+                    )
+                }
 
                 Spacer(minLength: 4)
 
                 if fan.currentRPM == 0 {
-                    Text("0 RPM · 静音停转")
+                    Text(isUnlockingHandshake ? "等待系统释放温控锁…" : "0 RPM · 静音停转")
                         .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(HandworkStyle.textSecondary)
+                        .foregroundStyle(isUnlockingHandshake ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                 } else {
                     Text("\(fan.currentRPM) RPM")
                         .font(.system(size: 14, weight: .bold).monospacedDigit())

@@ -4,7 +4,7 @@ import XCTest
 
 final class MonitorAndFanTests: XCTestCase {
 
-    // MARK: - AppleSMC 编码解码与代表温度聚合测试
+    // ── AppleSMC 编码解码与代表温度聚合测试 ──
 
     func testSMCFourCCAndNumericCodecRoundTrip() {
         let keyCode = SMCKeyData.fourCC("F0Ac")
@@ -38,7 +38,7 @@ final class MonitorAndFanTests: XCTestCase {
         }
     }
 
-    // MARK: - 状态栏低功耗默认零唤醒与按需指标切换测试
+    // ── 状态栏低功耗默认零唤醒与按需指标切换测试 ──
 
     @MainActor
     func testStatusBarMetricsDefaultZeroTimerAndOnDemandRendering() {
@@ -80,7 +80,7 @@ final class MonitorAndFanTests: XCTestCase {
         XCTAssertTrue(image.isTemplate)
     }
 
-    // MARK: - 风扇三档预设与高温系统调度优先保护测试
+    // ── 风扇三档预设与高温系统调度优先保护测试 ──
 
     func testFanControlModesLowTempBoostAndHighTempSystemPriorityOverride() {
         let sampleFans = [
@@ -160,5 +160,93 @@ final class MonitorAndFanTests: XCTestCase {
             previousThermalOverride: true
         )
         XCTAssertFalse(cooledResult.thermalOverride, "温度降至 80°C 以下后平稳解除高温保护")
+    }
+
+    // ── Apple Silicon (M3/M4) Mode 3 温控锁（代码 130 / 0x82）无感握手重试与硬件偏离自愈测试 ──
+
+    @MainActor
+    func testAppleSiliconMode3Lock130HandshakeAndHardwareDriftRecovery() async throws {
+        let suiteName = "FanM3HandshakeTest." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let manager = FanControlManager(defaults: defaults, autoObserveLifecycle: false)
+        defer { manager.shutdownRestoreSystemAuto() }
+
+        final class SimulatedM3SMC: @unchecked Sendable {
+            private let lock = NSLock()
+            var callCount = 0
+            var manualUnlocked = false
+            var currentRPM = 0
+
+            func withLock<T>(_ body: (SimulatedM3SMC) throws -> T) rethrows -> T {
+                lock.lock()
+                defer { lock.unlock() }
+                return try body(self)
+            }
+        }
+        let sim = SimulatedM3SMC()
+
+        manager.isPrivilegedHelperReady = { true }
+        manager.hardwareSnapshotProvider = {
+            sim.withLock { state in
+                let fans = [
+                    FanHardwareUnit(index: 0, currentRPM: state.currentRPM, minRPM: 2317, maxRPM: 6800, manualMode: state.manualUnlocked),
+                    FanHardwareUnit(index: 1, currentRPM: state.currentRPM, minRPM: 2317, maxRPM: 6800, manualMode: state.manualUnlocked)
+                ]
+                return (temperature: 63.6, fans: fans)
+            }
+        }
+        manager.privilegedExecutor = { command in
+            try sim.withLock { state in
+                state.callCount += 1
+                if command.manual {
+                    // 模拟 M3 Pro 前 2 次写入 Ftst=1 后 thermalmonitord 尚未释放 F0Md=3 锁（返回代码 130），第 3 次成功放锁。
+                    if state.callCount < 3 {
+                        throw AppleSMCError.smcError(result: 130, key: "F0Md")
+                    }
+                    state.manualUnlocked = true
+                    state.currentRPM = command.targetRPMByIndex[0] ?? 4500
+                } else {
+                    state.manualUnlocked = false
+                    state.currentRPM = 0
+                    // 模拟切回自动模式时系统已抢先锁回 Mode 3 返回 130。
+                    throw AppleSMCError.smcError(result: 130, key: "F0Md")
+                }
+            }
+        }
+
+        manager.refreshHardwareState()
+        manager.selectMode(.smart)
+
+        // 首次触发遇到 130 时，绝不能向用户抛出黄色报错横幅，而应进入无感温控握手状态。
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(manager.errorMessage.isEmpty, "M3/M4 温控解锁握手期间不应将 130 状态作为错误显示")
+        XCTAssertTrue(manager.isUnlockingThermalControl)
+
+        // 等待 0.6s 握手重试自动完成接管（第 3 次调用放锁成功）。
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !manager.fans.allSatisfy(\.manualMode) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(manager.fans.allSatisfy(\.manualMode), "握手完成后双风扇应全部进入手动主动调速模式")
+        XCTAssertFalse(manager.isUnlockingThermalControl)
+        XCTAssertTrue(manager.errorMessage.isEmpty)
+        XCTAssertGreaterThan(manager.fans[0].currentRPM, 4000)
+
+        // 验证硬件偏离自愈：若睡眠唤醒后系统将风扇重置回 manualMode=false，shouldSendCommand 必须返回 true 重新接管。
+        sim.withLock { state in
+            state.manualUnlocked = false
+            state.currentRPM = 0
+        }
+        manager.refreshHardwareState()
+        let nextCalc = FanControlManager.computeCommand(mode: .smart, fans: manager.fans, cpuTemperature: 63.6)
+        XCTAssertTrue(manager.shouldSendCommand(nextCalc.command), "检测到硬件退回系统自动模式时必须重新下发接管")
+
+        // 验证切回安静模式遇到系统已锁 130 时同样静默成功无报错。
+        manager.selectMode(.quiet)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertTrue(manager.errorMessage.isEmpty)
+        XCTAssertFalse(manager.isUnlockingThermalControl)
     }
 }

@@ -121,6 +121,12 @@ final class FanControlManager: ObservableObject {
     /// 当前是否处于 ≥ 88°C 高温保护接管状态。
     @Published private(set) var thermalOverrideActive = false
 
+    /// 当前是否正在与 macOS `thermalmonitord` 进行 `Ftst` 解锁握手（M3/M4 机型切换至手动调速时约需 2~8 秒）。
+    @Published private(set) var isUnlockingThermalControl = false
+
+    /// 当前主动调速模式下各风扇对应的计算目标转速（供界面直观显示目标 RPM）。
+    @Published private(set) var currentTargetRPMs: [Int: Int] = [:]
+
     /// 最近一次特权调速或服务安装错误信息（空字符串代表正常）。
     @Published var errorMessage: String = ""
 
@@ -145,6 +151,7 @@ final class FanControlManager: ObservableObject {
     private let keyPrefix: String
     private var suppressModeObserver = false
     private var controlLoopTimer: Timer?
+    private var handshakeRetryTask: Task<Void, Never>?
     private var lastAppliedCommand: FanPrivilegedCommand?
     private var lifecycleObservers: [NSObjectProtocol] = []
 
@@ -282,6 +289,17 @@ final class FanControlManager: ObservableObject {
         return min(1.0, max(floorRatio, floorRatio + (1.0 - floorRatio) * smooth))
     }
 
+    /// 识别 M3/M4 等 Apple Silicon 机型在 `Ftst=1` 刚写入后等待 `thermalmonitord` 释放 Mode 3 独占锁期间产生的瞬态 130 (`0x82`) 状态。
+    nonisolated static func isTransientSMCModeLockError(_ error: Error) -> Bool {
+        if AppleSMC.isThermalModeLockedError(error) {
+            return true
+        }
+        let text = error.localizedDescription
+        let mentionsFanKey = text.contains("F0Md") || text.contains("F1Md") || text.contains("F0Tg") || text.contains("F1Tg")
+        let mentionsLockCode = text.contains("130") || text.lowercased().contains("0x82")
+        return mentionsFanKey && mentionsLockCode
+    }
+
     // ── 硬件状态刷新与外部指标同步 ──
 
     /// 主动从 `AppleSMC`（或注入的读取器）刷新一次当前温度与风扇硬件读数。
@@ -306,6 +324,12 @@ final class FanControlManager: ObservableObject {
         }
         if fans != latestFans {
             fans = latestFans
+        }
+        if isUnlockingThermalControl,
+           mode != .quiet,
+           !latestFans.isEmpty,
+           latestFans.allSatisfy(\.manualMode) {
+            isUnlockingThermalControl = false
         }
         // 即便处于安静模式也同步更新高温状态指示，方便 UI 准确呈现芯片温区。
         let (_, overrideState) = Self.computeCommand(
@@ -359,11 +383,14 @@ final class FanControlManager: ObservableObject {
     /// 应用退出或系统进入休眠时恢复系统硬件原生自动温控。
     func shutdownRestoreSystemAuto() {
         stopControlLoop()
-        let needsRestore = mode != .quiet || thermalOverrideActive || lastAppliedCommand?.manual == true || fans.contains(where: \.manualMode)
+        cancelHandshakeRetry()
+        let needsRestore = mode != .quiet || thermalOverrideActive || isUnlockingThermalControl || lastAppliedCommand?.manual == true || fans.contains(where: \.manualMode)
         suppressModeObserver = true
         mode = .quiet
         suppressModeObserver = false
         thermalOverrideActive = false
+        isUnlockingThermalControl = false
+        currentTargetRPMs = [:]
         lastAppliedCommand = nil
 
         guard needsRestore else { return }
@@ -382,11 +409,14 @@ final class FanControlManager: ObservableObject {
     /// 异步等待特权恢复指令执行完毕的版本（方便退出流程或单元测试精确等待）。
     func shutdownRestoreSystemAutoAsync() async {
         stopControlLoop()
-        let needsRestore = mode != .quiet || thermalOverrideActive || lastAppliedCommand?.manual == true || fans.contains(where: \.manualMode)
+        cancelHandshakeRetry()
+        let needsRestore = mode != .quiet || thermalOverrideActive || isUnlockingThermalControl || lastAppliedCommand?.manual == true || fans.contains(where: \.manualMode)
         suppressModeObserver = true
         mode = .quiet
         suppressModeObserver = false
         thermalOverrideActive = false
+        isUnlockingThermalControl = false
+        currentTargetRPMs = [:]
         lastAppliedCommand = nil
 
         guard needsRestore else { return }
@@ -413,7 +443,10 @@ final class FanControlManager: ObservableObject {
         }
 
         errorMessage = ""
+        cancelHandshakeRetry()
         if newMode == .quiet {
+            isUnlockingThermalControl = false
+            currentTargetRPMs = [:]
             stopControlLoop()
             scheduleImmediateEvaluation(forceSend: true)
         } else {
@@ -425,20 +458,71 @@ final class FanControlManager: ObservableObject {
 
     private func startControlLoopIfNeeded() {
         guard controlLoopTimer == nil else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.mode != .quiet else { return }
                 self.refreshHardwareState()
                 await self.evaluateAndApplyNow(forceSend: false)
             }
         }
-        timer.tolerance = 0.6
+        timer.tolerance = 0.4
         controlLoopTimer = timer
     }
 
     private func stopControlLoop() {
         controlLoopTimer?.invalidate()
         controlLoopTimer = nil
+    }
+
+    private func cancelHandshakeRetry() {
+        handshakeRetryTask?.cancel()
+        handshakeRetryTask = nil
+    }
+
+    /// 当 M3/M4 机型正在等待 `thermalmonitord` 响应 `Ftst=1` 释放 Mode 3 锁时，以 0.6s 高频重试直至全部风扇成功进入手动调速。
+    private func startThermalHandshakeRetryIfNeeded() {
+        guard handshakeRetryTask == nil, mode != .quiet else { return }
+        isUnlockingThermalControl = true
+        handshakeRetryTask = Task { @MainActor [weak self] in
+            defer { self?.handshakeRetryTask = nil }
+            for attempt in 1...24 {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard !Task.isCancelled, let self, self.mode != .quiet else { return }
+                self.refreshHardwareState()
+                let calc = Self.computeCommand(
+                    mode: self.mode,
+                    fans: self.fans,
+                    cpuTemperature: self.cpuTemperature,
+                    smartMinimumBoostPercent: self.smartMinimumBoostPercent,
+                    previousThermalOverride: self.thermalOverrideActive
+                )
+                self.currentTargetRPMs = calc.command.targetRPMByIndex
+                do {
+                    try await self.dispatchPrivilegedCommand(calc.command)
+                    self.refreshHardwareState()
+                    if !self.fans.isEmpty && self.fans.allSatisfy(\.manualMode) {
+                        self.lastAppliedCommand = calc.command
+                        self.isUnlockingThermalControl = false
+                        self.errorMessage = ""
+                        AppLog.info("Monitor", "已完成系统温控解锁握手并接管风扇转速", metadata: ["attempts": String(attempt)])
+                        return
+                    }
+                } catch {
+                    if Self.isTransientSMCModeLockError(error) {
+                        // 继续等待 thermalmonitord 在下一个周期放锁。
+                        continue
+                    } else {
+                        self.isUnlockingThermalControl = false
+                        self.errorMessage = error.localizedDescription
+                        return
+                    }
+                }
+            }
+            if let self {
+                self.refreshHardwareState()
+                self.isUnlockingThermalControl = false
+            }
+        }
     }
 
     private func scheduleImmediateEvaluation(forceSend: Bool) {
@@ -469,36 +553,71 @@ final class FanControlManager: ObservableObject {
         }
 
         guard !fans.isEmpty else { return }
+        currentTargetRPMs = result.command.manual ? result.command.targetRPMByIndex : [:]
 
         if !forceSend && !shouldSendCommand(result.command) {
             return
         }
 
-        // 若需要发送手动转速指令但免密服务未就绪，提前提示用户开启服务，不盲目刷屏报错。
+        // 若需要发送手动转速指令但免密服务未就绪（未安装或旧版本不支持风扇指令），提前引导用户一键启用/升级服务。
         if result.command.manual,
            let readyCheck = isPrivilegedHelperReady,
            !readyCheck(),
-           privilegedExecutor == nil,
            geteuid() != 0 {
-            errorMessage = "尚未启用免密散热控制服务，请点击上方按钮一键启用后再应用主动调速。"
+            isUnlockingThermalControl = false
+            errorMessage = "尚未启用或需升级免密散热控制服务，请点击上方按钮一键授权后再应用主动调速。"
             return
         }
 
         applying = true
         do {
             try await dispatchPrivilegedCommand(result.command)
-            lastAppliedCommand = result.command
-            errorMessage = ""
             applying = false
+            errorMessage = ""
+            refreshHardwareState()
+            if result.command.manual && fans.contains(where: { !$0.manualMode }) {
+                // 新版 Helper 已非阻塞置 Ftst=1，启动高频轮询及时刷新 UI 并确保接管到位。
+                startThermalHandshakeRetryIfNeeded()
+            } else {
+                lastAppliedCommand = result.command
+                isUnlockingThermalControl = false
+            }
         } catch {
             applying = false
-            errorMessage = error.localizedDescription
-            AppLog.warn("Monitor", "下发风扇转速指令失败", metadata: ["error": error.localizedDescription])
+            if Self.isTransientSMCModeLockError(error) {
+                if result.command.manual {
+                    // 兼容已安装的旧版 PuarHelper：首次写入 Ftst=1 时 F0Md 仍处于 Mode 3 锁定期，自动进入无感握手重试。
+                    errorMessage = ""
+                    startThermalHandshakeRetryIfNeeded()
+                } else {
+                    // 恢复自动模式时返回 130 代表系统已锁定回 Mode 3 自动温控，视为成功。
+                    refreshHardwareState()
+                    if !fans.contains(where: \.manualMode) {
+                        lastAppliedCommand = result.command
+                        isUnlockingThermalControl = false
+                        errorMessage = ""
+                    } else {
+                        errorMessage = error.localizedDescription
+                    }
+                }
+            } else {
+                isUnlockingThermalControl = false
+                errorMessage = error.localizedDescription
+                AppLog.warn("Monitor", "下发风扇转速指令失败", metadata: ["error": error.localizedDescription])
+            }
         }
     }
 
-    /// 判断新指令相对于上次已生效指令是否超过 80 RPM 死区阈值，避免温度微幅波动造成频繁 IPC 唤醒。
-    private func shouldSendCommand(_ next: FanPrivilegedCommand) -> Bool {
+    /// 判断新指令相对于上次已生效指令及真实硬件状态是否需要下发：既兼顾 80 RPM 死区防抖，又能在硬件未进入手动模式或被系统重置时自动自愈。
+    func shouldSendCommand(_ next: FanPrivilegedCommand) -> Bool {
+        if next.manual {
+            // 只要硬件中仍有目标风扇未处于手动模式（例如刚解锁完或睡眠唤醒被系统抢回 Mode 3），必须立即重发接管。
+            for index in next.targetRPMByIndex.keys {
+                if let hwFan = fans.first(where: { $0.index == index }), !hwFan.manualMode {
+                    return true
+                }
+            }
+        }
         guard let previous = lastAppliedCommand else {
             if !next.manual && !fans.contains(where: \.manualMode) {
                 return false

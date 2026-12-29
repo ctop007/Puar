@@ -317,6 +317,13 @@ struct SMCKeyData: Sendable {
     }
 }
 
+/// SMC 风扇目标应用结果：在 M3/M4 等机型上首次写入 `Ftst=1` 后需等待 `thermalmonitord` 周期性让出 Mode 3 独占锁。
+enum SMCFanApplyStatus: Equatable, Sendable {
+    /// 已全部写入 `F*Md=1` 及目标转速 `F*Tg`。
+    case applied
+    /// 已成功写入 `Ftst=1` 请求解锁，正等待 `thermalmonitord` 释放 Mode 3 独占锁（通常需 2~8 秒）。
+    case awaitingThermalYield
+}
 /// 单颗散热风扇的硬件实时状态快照。
 struct FanHardwareUnit: Equatable, Identifiable, Codable, Sendable {
     let index: Int
@@ -564,7 +571,20 @@ final class AppleSMC: @unchecked Sendable {
     ///   - manual: `false` 时立即恢复系统原生硬件自动温控；`true` 时按 `targetRPMByIndex` 设定手动目标转速。
     ///   - targetRPMByIndex: 风扇索引到目标 RPM 的映射，内部强制限制在 `[minRPM, maxRPM]` 安全区间内。
     static func applyFanTargetsAsRoot(manual: Bool, targetRPMByIndex: [Int: Int]) throws {
+        _ = try shared.applyFanTargetsLockedEntry(manual: manual, targetRPMByIndex: targetRPMByIndex)
+    }
+
+    /// 以 root 权限执行风扇控制并返回握手状态（区分立即生效与 M3/M4 等待 `thermalmonitord` 放锁）。
+    static func applyFanTargetsWithStatusAsRoot(manual: Bool, targetRPMByIndex: [Int: Int]) throws -> SMCFanApplyStatus {
         try shared.applyFanTargetsLockedEntry(manual: manual, targetRPMByIndex: targetRPMByIndex)
+    }
+
+    /// 判断错误是否为 Apple Silicon `thermalmonitord` 持有 Mode 3 独占锁导致的瞬态写入拒绝（代码 130 / `0x82`）。
+    static func isThermalModeLockedError(_ error: Error) -> Bool {
+        if case let AppleSMCError.smcError(result, _) = error, result == 0x82 {
+            return true
+        }
+        return false
     }
 
     // ── 内部温度聚合与读写实现 ──
@@ -666,38 +686,48 @@ final class AppleSMC: @unchecked Sendable {
         return units
     }
 
-    private func applyFanTargetsLockedEntry(manual: Bool, targetRPMByIndex: [Int: Int]) throws {
+    private func applyFanTargetsLockedEntry(manual: Bool, targetRPMByIndex: [Int: Int]) throws -> SMCFanApplyStatus {
         lock.lock()
         defer { lock.unlock() }
 
         let fans = try readFansLocked()
         if !manual {
-            // 恢复系统原生自动温控：若存在风扇无需报错，无风扇直接静默成功返回。
-            guard !fans.isEmpty else { return }
+            // 恢复系统原生自动温控：无风扇直接静默成功返回。
+            guard !fans.isEmpty else { return .applied }
 
+            var firstError: Error?
+            // 先将处于手动模式（F*Md == 1）的风扇切回自动（0）；若已处于 0 或 3（系统锁死自动模式）则无需重复写，避免 130 报错。
+            for fan in fans {
+                let mdKey = "F\(fan.index)Md"
+                if keyExistsLocked(mdKey) {
+                    let currentMd = Int(((try? readNumericValueLocked(forKey: mdKey)) ?? 0).rounded())
+                    guard currentMd == 1 else { continue }
+                    do {
+                        try writeNumericValueLocked(0, forKey: mdKey)
+                    } catch {
+                        if !Self.isThermalModeLockedError(error), firstError == nil {
+                            firstError = error
+                        }
+                    }
+                }
+            }
+
+            // 再将 Ftst 归零，交还 macOS thermalmonitord 系统保护模式。
             if keyExistsLocked("Ftst"),
                let ftst = try? readNumericValueLocked(forKey: "Ftst"),
                Int(ftst.rounded()) != 0 {
                 try? writeNumericValueLocked(0, forKey: "Ftst")
             }
 
-            var firstError: Error?
-            for fan in fans {
-                let mdKey = "F\(fan.index)Md"
-                if keyExistsLocked(mdKey) {
-                    do {
-                        try writeNumericValueLocked(0, forKey: mdKey)
-                    } catch {
-                        if firstError == nil { firstError = error }
-                    }
-                }
-            }
-
-            if keyExistsLocked("FS! ") {
+            if keyExistsLocked("FS! "),
+               let rawMask = try? readNumericValueLocked(forKey: "FS! "),
+               Int(rawMask.rounded()) != 0 {
                 do {
                     try writeNumericValueLocked(0, forKey: "FS! ")
                 } catch {
-                    if firstError == nil { firstError = error }
+                    if !Self.isThermalModeLockedError(error), firstError == nil {
+                        firstError = error
+                    }
                 }
             }
 
@@ -705,7 +735,7 @@ final class AppleSMC: @unchecked Sendable {
                 throw firstError
             }
             AppLog.info("Monitor", "已恢复系统硬件原生自动风扇温控")
-            return
+            return .applied
         }
 
         guard !fans.isEmpty else {
@@ -713,12 +743,27 @@ final class AppleSMC: @unchecked Sendable {
         }
 
         let hasFSKey = keyExistsLocked("FS! ")
+        let hasFtstKey = keyExistsLocked("Ftst")
         var fsMask: Int = {
             guard hasFSKey, let val = try? readNumericValueLocked(forKey: "FS! ") else { return 0 }
             return max(0, Int(val.rounded()))
         }()
         var needWriteFSMask = false
-        var unlockedFtst = false
+        var awaitingThermalYield = false
+
+        // 在 M3/M4 等配备 Ftst 的 Apple Silicon 机型上，若检测到任意风扇处于 Mode 3（thermalmonitord 独占锁），先置 Ftst = 1 请求放锁。
+        if hasFtstKey {
+            let anySystemLocked = fans.contains { fan in
+                let md = Int(((try? readNumericValueLocked(forKey: "F\(fan.index)Md")) ?? 0).rounded())
+                return md == 3
+            }
+            if anySystemLocked {
+                let currentFtst = Int(((try? readNumericValueLocked(forKey: "Ftst")) ?? 0).rounded())
+                if currentFtst != 1 {
+                    try? writeNumericValueLocked(1, forKey: "Ftst")
+                }
+            }
+        }
 
         for fan in fans {
             let mdKey = "F\(fan.index)Md"
@@ -727,7 +772,10 @@ final class AppleSMC: @unchecked Sendable {
             guard let requestedRPM = targetRPMByIndex[fan.index] else {
                 // 未指定目标转速的风扇切回自动模式，避免残留旧目标。
                 if keyExistsLocked(mdKey) {
-                    try? writeNumericValueLocked(0, forKey: mdKey)
+                    let currentMd = Int(((try? readNumericValueLocked(forKey: mdKey)) ?? 0).rounded())
+                    if currentMd == 1 {
+                        try? writeNumericValueLocked(0, forKey: mdKey)
+                    }
                 } else if hasFSKey {
                     fsMask &= ~(1 << fan.index)
                     needWriteFSMask = true
@@ -739,23 +787,38 @@ final class AppleSMC: @unchecked Sendable {
             let safeMin = fan.minRPM > 0 ? fan.minRPM : 1200
             let safeMax = max(safeMin, fan.maxRPM > 0 ? fan.maxRPM : safeMin)
             let clampedRPM = min(max(requestedRPM, safeMin), safeMax)
+            let preferBigEndianFloat = detectsBigEndianFloatLocked(forFanIndex: fan.index)
 
             var switchedToManual = false
             if keyExistsLocked(mdKey) {
-                do {
-                    try writeNumericValueLocked(1, forKey: mdKey)
+                let currentMd = Int(((try? readNumericValueLocked(forKey: mdKey)) ?? 0).rounded())
+                if currentMd == 1 {
                     switchedToManual = true
-                } catch {
-                    // 部分初代 Apple Silicon 固件需先将 Ftst 置 1 解锁手动控制权限。
-                    if !unlockedFtst && keyExistsLocked("Ftst") {
-                        unlockedFtst = true
-                        try? writeNumericValueLocked(1, forKey: "Ftst")
-                        if (try? writeNumericValueLocked(1, forKey: mdKey)) != nil {
-                            switchedToManual = true
+                } else {
+                    do {
+                        try writeNumericValueLocked(1, forKey: mdKey)
+                        switchedToManual = true
+                    } catch {
+                        if hasFtstKey {
+                            try? writeNumericValueLocked(1, forKey: "Ftst")
+                            if (try? writeNumericValueLocked(1, forKey: mdKey)) != nil {
+                                switchedToManual = true
+                            }
                         }
-                    }
-                    if !switchedToManual && !hasFSKey {
-                        throw error
+                        if !switchedToManual {
+                            if Self.isThermalModeLockedError(error) && hasFtstKey {
+                                // M3/M4 刚写入 Ftst=1 后 thermalmonitord 需数秒才释放 Mode 3 锁，预写目标转速并进入非阻塞握手等待。
+                                awaitingThermalYield = true
+                                try? writeNumericValueLocked(
+                                    Double(clampedRPM),
+                                    forKey: tgKey,
+                                    preferBigEndianFloat: preferBigEndianFloat
+                                )
+                                continue
+                            } else if !hasFSKey {
+                                throw error
+                            }
+                        }
                     }
                 }
             }
@@ -768,17 +831,26 @@ final class AppleSMC: @unchecked Sendable {
                 needWriteFSMask = true
             }
 
-            let preferBigEndianFloat = detectsBigEndianFloatLocked(forFanIndex: fan.index)
-            try writeNumericValueLocked(
-                Double(clampedRPM),
-                forKey: tgKey,
-                preferBigEndianFloat: preferBigEndianFloat
-            )
+            do {
+                try writeNumericValueLocked(
+                    Double(clampedRPM),
+                    forKey: tgKey,
+                    preferBigEndianFloat: preferBigEndianFloat
+                )
+            } catch {
+                if Self.isThermalModeLockedError(error) && hasFtstKey {
+                    try? writeNumericValueLocked(1, forKey: "Ftst")
+                    awaitingThermalYield = true
+                } else {
+                    throw error
+                }
+            }
         }
 
         if needWriteFSMask && hasFSKey {
             try writeNumericValueLocked(Double(fsMask), forKey: "FS! ")
         }
+        return awaitingThermalYield ? .awaitingThermalYield : .applied
     }
 
     /// 根据同组风扇 `F\(i)Mn` 的原始浮点字节检测当前机型 `flt ` 是否采用大端序（绝大多数 Apple Silicon 与 T2 均为小端序）。

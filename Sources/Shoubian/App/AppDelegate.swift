@@ -520,17 +520,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             .store(in: &relaySubscriptions)
 
+        var cachedFanSupport: (ready: Bool, timestamp: TimeInterval)?
         fanControl.isPrivilegedHelperReady = {
-            RelayHelperClient.shared.supportsFanControl(timeout: 0.4)
+            let now = ProcessInfo.processInfo.systemUptime
+            if let cached = cachedFanSupport, now - cached.timestamp < (cached.ready ? 5.0 : 1.5) {
+                return cached.ready
+            }
+            let ready = RelayHelperClient.shared.supportsFanControl(timeout: 0.4)
+            cachedFanSupport = (ready, now)
+            return ready
         }
         fanControl.installPrivilegedHelper = {
             try await RelayHelperClient.shared.install(from: RelayHelperClient.bundledHelperURL())
+            cachedFanSupport = nil
         }
         fanControl.privilegedExecutor = { command in
-            try RelayHelperClient.shared.setFanControl(
-                manual: command.manual,
-                targetRPMByIndex: command.targetRPMByIndex
-            )
+            try await Task.detached(priority: .userInitiated) {
+                _ = try RelayHelperClient.shared.setFanControl(
+                    manual: command.manual,
+                    targetRPMByIndex: command.targetRPMByIndex
+                )
+            }.value
         }
     }
 
