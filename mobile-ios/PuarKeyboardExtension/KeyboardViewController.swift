@@ -24,6 +24,9 @@ final class KeyboardViewController: UIInputViewController {
     private func setupKeyboardHostingView() {
         let rootView = PuarQuickKeyboardPanel(
             needsGlobeKey: needsInputModeSwitchKey,
+            hasFullAccessProvider: { [weak self] in
+                self?.hasFullAccess ?? false
+            },
             onInsertText: { [weak self] text in
                 guard let self, !text.isEmpty else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -278,6 +281,7 @@ struct PuarQuickKeyboardPanel: View {
     }
 
     let needsGlobeKey: Bool
+    let hasFullAccessProvider: () -> Bool
     let onInsertText: (String) -> Void
     let onDeleteBackward: () -> Void
     let onAdvanceNextKeyboard: () -> Void
@@ -290,6 +294,7 @@ struct PuarQuickKeyboardPanel: View {
     @State private var selectedGroupId: String?
     @State private var bannerTip: String?
     @State private var isRefreshingRemote: Bool = false
+    @State private var lastAutoRefreshDate: Date = .distantPast
 
     @Namespace private var tabNamespace
     @Environment(\.colorScheme) private var colorScheme
@@ -349,10 +354,10 @@ struct PuarQuickKeyboardPanel: View {
         .background(colors.trayBackground)
         .animation(.easeOut(duration: 0.16), value: bannerTip)
         .onAppear {
-            reloadFromAppGroup()
+            reloadAndAutoRefreshIfPossible()
         }
         .onReceive(NotificationCenter.default.publisher(for: .puarKeyboardShouldReload)) { _ in
-            reloadFromAppGroup()
+            reloadAndAutoRefreshIfPossible()
         }
     }
 
@@ -440,7 +445,7 @@ struct PuarQuickKeyboardPanel: View {
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                Task { await refreshDirectlyFromPairedMac() }
+                Task { await refreshDirectlyFromPairedMac(silent: false) }
             } label: {
                 ZStack {
                     Circle()
@@ -937,6 +942,20 @@ struct PuarQuickKeyboardPanel: View {
         }
     }
 
+    private func reloadAndAutoRefreshIfPossible() {
+        reloadFromAppGroup()
+        guard hasFullAccessProvider(),
+              !isRefreshingRemote,
+              Date().timeIntervalSince(lastAutoRefreshDate) >= 3.0,
+              sharedStore.loadPairedComputer() != nil else {
+            return
+        }
+        lastAutoRefreshDate = Date()
+        Task {
+            await refreshDirectlyFromPairedMac(silent: true)
+        }
+    }
+
     private func reloadFromAppGroup() {
         accentRGB = sharedStore.accentThemeRGB
         snapshot = sharedStore.loadClipboardSnapshot()
@@ -981,6 +1000,10 @@ struct PuarQuickKeyboardPanel: View {
             return
 
         case .image:
+            guard hasFullAccessProvider() else {
+                showBanner("请在系统键盘设置中开启「允许完全访问」以复制图片")
+                return
+            }
             if let mediaId = item.mediaId, PuarFormatters.isSafeMediaFileName(mediaId) {
                 let fileURL = sharedStore.clipboardMediaDirURL.appendingPathComponent(mediaId, isDirectory: false)
                 if let data = try? Data(contentsOf: fileURL), let fullImage = UIImage(data: data) {
@@ -996,9 +1019,12 @@ struct PuarQuickKeyboardPanel: View {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 UIPasteboard.general.image = thumbImage
                 showBanner("图片已复制，长按输入框粘贴")
-                Task { await prefetchOriginalImageIfPossible(item) }
+                Task { await prefetchOriginalImageIfPossible(item, notifyWhenReady: false) }
                 return
             }
+            showBanner("正在从 Mac 获取原图…")
+            Task { await prefetchOriginalImageIfPossible(item, notifyWhenReady: true) }
+            return
 
         case .video:
             if let fileName = item.mediaFileName, !fileName.isEmpty {
@@ -1007,14 +1033,19 @@ struct PuarQuickKeyboardPanel: View {
         }
     }
 
-    private func prefetchOriginalImageIfPossible(_ item: SyncClipEntry) async {
+    private func prefetchOriginalImageIfPossible(_ item: SyncClipEntry, notifyWhenReady: Bool) async {
         guard let mediaId = item.mediaId,
               PuarFormatters.isSafeMediaFileName(mediaId),
               let paired = sharedStore.loadPairedComputer() else {
+            if notifyWhenReady { showBanner("请先在 Puar 主应用中绑定电脑") }
             return
         }
         let destURL = sharedStore.clipboardMediaDirURL.appendingPathComponent(mediaId, isDirectory: false)
-        guard !FileManager.default.fileExists(atPath: destURL.path) else { return }
+        if let existing = try? Data(contentsOf: destURL), let fullImage = UIImage(data: existing) {
+            UIPasteboard.general.image = fullImage
+            if notifyWhenReady { showBanner("图片已复制，长按输入框粘贴") }
+            return
+        }
 
         let client = PuarApiClient()
         for host in paired.lastHosts where !host.isEmpty {
@@ -1026,16 +1057,26 @@ struct PuarQuickKeyboardPanel: View {
                 destinationURL: destURL
             ), let data = try? Data(contentsOf: downloaded), let fullImage = UIImage(data: data) {
                 UIPasteboard.general.image = fullImage
+                if notifyWhenReady { showBanner("原图已复制，长按输入框粘贴") }
                 return
             }
         }
+        if notifyWhenReady { showBanner("原图获取失败，请确认与电脑同网") }
     }
 
     /// 开启「允许完全访问」后，直接通过局域网从已绑定 Mac 拉取最新剪贴板与常用片段。
-    private func refreshDirectlyFromPairedMac() async {
+    private func refreshDirectlyFromPairedMac(silent: Bool = false) async {
         reloadFromAppGroup()
         guard let paired = sharedStore.loadPairedComputer(), !paired.primaryHost.isEmpty else {
-            showBanner("已刷新本地共享剪贴板")
+            if !silent {
+                showBanner("已刷新本地缓存，请先在 Puar 绑定电脑")
+            }
+            return
+        }
+        guard hasFullAccessProvider() else {
+            if !silent {
+                showBanner("已刷新本地缓存（开启「允许完全访问」可直连电脑）")
+            }
             return
         }
         isRefreshingRemote = true
@@ -1085,15 +1126,19 @@ struct PuarQuickKeyboardPanel: View {
                     phoneItems: phoneTrim.retainedEntries,
                     snippetGroups: snips.groups,
                     snippets: snips.snippets,
-                    updatedAtMillis: state.serverTime
+                    updatedAtMillis: max(state.serverTime, Int64(Date().timeIntervalSince1970 * 1000))
                 )
                 sharedStore.saveClipboardSnapshot(fresh)
                 snapshot = fresh
-                showBanner("已从 \(paired.deviceName) 同步最新内容")
+                if !silent {
+                    showBanner("已从 \(paired.deviceName) 同步最新内容")
+                }
                 return
             }
         }
-        showBanner("已刷新缓存（电脑暂未同网在线）")
+        if !silent {
+            showBanner("已刷新缓存（电脑暂未同网在线）")
+        }
     }
 
     private func showBanner(_ text: String) {

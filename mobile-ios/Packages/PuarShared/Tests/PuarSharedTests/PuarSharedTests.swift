@@ -745,6 +745,51 @@ final class PuarSharedTests: XCTestCase {
         XCTAssertTrue(store.loadTransferHistory().isEmpty)
     }
 
+    func testCompactKeychainSnapshotCompressionAndTrimming() throws {
+        // 构造含大量 Base64 缩略图与常用片段的剪贴板快照，验证 zlib 压缩与超限瘦身还原
+        let largeThumb = String(repeating: "AbCdEf0123456789", count: 900)
+        var macEntries: [SyncClipEntry] = []
+        for idx in 0..<25 {
+            let isImg = (idx % 3 == 0)
+            let kind = isImg ? SyncClipEntry.kindImage : SyncClipEntry.kindText
+            let text: String? = isImg ? nil : "跨端文本记录 #\(idx)"
+            let mediaId: String? = isImg ? "img_\(idx).png" : nil
+            let thumb: String? = isImg ? largeThumb : nil
+            macEntries.append(
+                SyncClipEntry(
+                    id: "clip-\(idx)",
+                    origin: SyncClipEntry.originMac,
+                    deviceName: "ctop MacBook Pro",
+                    kind: kind,
+                    text: text,
+                    mediaId: mediaId,
+                    thumbnailBase64: thumb,
+                    createdAt: Int64(10_000 - idx)
+                )
+            )
+        }
+        let snippets = [
+            SyncSnippet(id: "s1", groupId: "g1", groupName: "常用回复", name: "收货地址", text: "上海市浦东新区张江路 88 号")
+        ]
+        let snapshot = SharedClipboardSnapshot(
+            config: ClipboardSyncConfig(enabled: true, maxHistoryCount: 50, syncText: true, syncImage: true, syncVideo: false, syncSnippets: true),
+            macItems: macEntries,
+            phoneItems: [],
+            snippetGroups: [SyncSnippetGroup(id: "g1", name: "常用回复", position: 0)],
+            snippets: snippets,
+            updatedAtMillis: 1_735_444_000_000
+        )
+
+        let encoded = try XCTUnwrap(PuarKeychainStore.encodeCompactSnapshot(snapshot, maxBytes: 4_096))
+        XCTAssertLessThanOrEqual(encoded.count, 4_096)
+
+        let decoded = try XCTUnwrap(PuarKeychainStore.decodeCompactSnapshot(encoded))
+        XCTAssertEqual(decoded.updatedAtMillis, snapshot.updatedAtMillis)
+        XCTAssertEqual(decoded.macItems.count, 25)
+        XCTAssertEqual(decoded.snippets.count, 1)
+        XCTAssertEqual(decoded.snippets.first?.text, "上海市浦东新区张江路 88 号")
+    }
+
     private static func readBodyStreamOrData(from request: URLRequest) -> Data {
         if let body = request.httpBody {
             return body

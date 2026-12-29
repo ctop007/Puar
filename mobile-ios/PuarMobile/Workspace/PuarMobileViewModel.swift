@@ -42,6 +42,8 @@ final class PuarMobileViewModel {
         self.notesVault = NotesVaultStorage(vaultRootURL: sharedStorage.notesVaultRootURL)
         self.clipboardSnapshot = sharedStorage.loadClipboardSnapshot()
         self.transferHistory = sharedStorage.loadTransferHistory()
+        // 启动时将本地已有配对凭证、剪贴板快照与主题色镜像到共享 Keychain，确保覆盖升级后输入法即刻可见
+        sharedStorage.mirrorLocalStateToSharedKeychainIfNeeded()
 
         configureActorsAndMonitors()
         bootstrapNotesVault()
@@ -106,9 +108,10 @@ final class PuarMobileViewModel {
 
     func onAppBecameActive() {
         discoveryService.sendImmediateProbe()
-        // 同步最新主题色与可能在自定义快捷键盘扩展中变更的共享剪贴板快照
+        // 同步最新主题色与可能在自定义快捷键盘扩展中变更的共享剪贴板快照，并刷新共享 Keychain 镜像
         HandworkThemeManager.shared.reloadFromStorage()
         clipboardSnapshot = sharedStorage.loadClipboardSnapshot()
+        sharedStorage.mirrorLocalStateToSharedKeychainIfNeeded()
         Task {
             _ = await reconnectActor.attemptReconnect(userInitiated: false)
         }
