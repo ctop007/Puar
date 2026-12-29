@@ -537,10 +537,13 @@ struct WorkspaceFanControlView: View {
     @ViewBuilder
     private var statusBanners: some View {
         if fanManager.thermalOverrideActive {
+            let passiveSystemAuto = fanManager.mode == .quiet && !fanManager.fans.contains(where: \.manualMode)
             HandworkStatusBanner(
                 tone: .warning,
                 icon: "thermometer.high",
-                message: "高温系统调度优先保护已激活（CPU ≥ 88°C）：已自动释放最高散热优先级全力排热，待温度回落至 80°C 以下自动恢复常规策略。"
+                message: passiveSystemAuto
+                    ? "检测到芯片持续高热（CPU ≥ 88°C）：当前处于安静模式（由 macOS 系统温控自动调度），如需提前拉满风量排热可切换至智能模式或狂暴模式。"
+                    : "高温系统调度优先保护已激活（CPU ≥ 88°C）：已自动拉满最高安全转速全力排热，待温度回落至 80°C 以下自动恢复常规策略。"
             )
         }
 
@@ -645,17 +648,23 @@ struct WorkspaceFanControlView: View {
                     Text("CPU 核心温度")
                         .font(HandworkStyle.caption)
                         .foregroundStyle(HandworkStyle.textSecondary)
+                        .fixedSize(horizontal: true, vertical: false)
                     HandworkBadge(text: stageLabel, tone: tone, dot: true)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 Text(verbatim: temperature.map { String(format: "%.1f°C", $0) } ?? "--.-°C")
                     .font(.system(size: 28, weight: .bold).monospacedDigit())
                     .foregroundStyle(HandworkStyle.textPrimary)
-                Text(fanManager.thermalOverrideActive ? "高温保护接管中" : "当前模式：\(fanManager.mode.title)")
+                Text(
+                    fanManager.thermalOverrideActive && (fanManager.mode != .quiet || fanManager.fans.contains(where: \.manualMode))
+                        ? "高温满速保护中"
+                        : "当前模式：\(fanManager.mode.title)"
+                )
                     .font(HandworkStyle.caption)
                     .foregroundStyle(HandworkStyle.textSecondary)
             }
         }
-        .frame(minWidth: 225, alignment: .leading)
+        .frame(minWidth: 234, alignment: .leading)
     }
 
     private var fanGaugesList: some View {
@@ -842,7 +851,7 @@ struct WorkspaceFanControlView: View {
 
     static func thermalStageLabel(for celsius: Double?) -> String {
         guard let celsius, celsius.isFinite else { return "检测中" }
-        if celsius >= 88.0 { return "高温满速保护" }
+        if celsius >= 88.0 { return "高温保护" }
         if celsius >= 80.0 { return "高热负载" }
         if celsius >= 62.0 { return "温热运行" }
         return "清凉舒畅"

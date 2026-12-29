@@ -29,12 +29,31 @@ final class MonitorAndFanTests: XCTestCase {
             XCTFail("flt 浮点数编解码失败")
         }
 
-        // 验证异常温度读数过滤与代表值计算。
-        XCTAssertNil(AppleSMC.representativeTemperature(from: [-5.0, 0.0, 180.0]))
+        // 验证异常温度读数过滤与全传感器算术均值计算（对齐 Lemon / Stats 口径）。
+        XCTAssertNil(AppleSMC.representativeTemperature(from: [-5.0, 0.0, 20.0, 110.0, 180.0]))
         let rep = AppleSMC.representativeTemperature(from: [42.0, 46.0, 50.0, 52.0])
         XCTAssertNotNil(rep)
         if let rep {
-            XCTAssertTrue((42.0...52.0).contains(rep))
+            XCTAssertEqual(rep, 47.5, accuracy: 0.05)
+        }
+
+        // 验证各代芯片 SMC 温度键严格分代隔离，防止 M3 误命中 M1/M2 的 Tp05 / Tp0D 单点虚拟热点键。
+        XCTAssertEqual(AppleSMC.detectCPUThermalGeneration(fromBrandString: "Apple M1"), .m1Base)
+        XCTAssertEqual(AppleSMC.detectCPUThermalGeneration(fromBrandString: "Apple M1 Max"), .m1ProMaxUltra)
+        XCTAssertEqual(AppleSMC.detectCPUThermalGeneration(fromBrandString: "Apple M2 Pro"), .m2Family)
+        XCTAssertEqual(AppleSMC.detectCPUThermalGeneration(fromBrandString: "Apple M3 Pro"), .m3Family)
+        XCTAssertEqual(AppleSMC.detectCPUThermalGeneration(fromBrandString: "Apple M4 Max"), .m4Family)
+        XCTAssertEqual(AppleSMC.detectCPUThermalGeneration(fromBrandString: "Apple M5"), .m5Family)
+        XCTAssertEqual(AppleSMC.detectCPUThermalGeneration(fromBrandString: "Intel(R) Core(TM) i9-9980HK"), .intel)
+        XCTAssertEqual(AppleSMC.detectCPUThermalGeneration(fromBrandString: "Apple M6 Pro"), .otherAppleSilicon)
+
+        let m3Keys = AppleSMC.smcTemperatureKeys(for: .m3Family)
+        XCTAssertFalse(m3Keys.contains("Tp05"), "M3 代际不得混入 M1/M2 的 Tp05 单核虚拟峰值偏移键")
+        XCTAssertFalse(m3Keys.contains("Tp0D"), "M3 代际不得混入 M1/M2 的 Tp0D 单核虚拟峰值偏移键")
+        XCTAssertTrue(m3Keys.contains("Te05") && m3Keys.contains("Tf14"))
+
+        if let hostTemp = AppleSMC.shared.readCPUTemperature() {
+            XCTAssertTrue(hostTemp > 20.0 && hostTemp < 110.0)
         }
     }
 

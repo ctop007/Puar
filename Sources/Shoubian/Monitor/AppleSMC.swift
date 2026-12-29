@@ -404,7 +404,7 @@ private final class IOHIDTemperatureBridge {
                 continue
             }
             let celsius = getFloatValue(event, Self.temperatureLevelField)
-            if celsius.isFinite && (15.0...125.0).contains(celsius) {
+            if celsius.isFinite && celsius > 20.0 && celsius < 110.0 {
                 values.append(celsius)
             }
         }
@@ -483,16 +483,102 @@ private final class IOHIDTemperatureBridge {
 
 // ── AppleSMC 原生内核通信客户端 ──
 
+/// Mac 处理器代际分类（用于隔离不同代际 Apple Silicon 互不兼容的 SMC 温度键映射）。
+enum AppleCPUThermalGeneration: Equatable, Sendable {
+    case intel
+    case m1Base
+    case m1ProMaxUltra
+    case m2Family
+    case m3Family
+    case m4Family
+    case m5Family
+    case otherAppleSilicon
+}
+
 /// 纯原生 IOKit `AppleSMC` 硬件传感器读取与风扇温控原语封装，零外部子进程开销。
 final class AppleSMC: @unchecked Sendable {
     static let shared = AppleSMC()
 
-    /// 常见 Apple Silicon 与 Intel CPU 核心温度 SMC 候选键列表。
-    private static let candidateCPUTemperatureKeys: [String] = [
-        "Tp09", "Tp01", "Tp05", "Tp0D", "Tp0H", "Tp0P",
-        "Tc0a", "Tc0p", "Tc0c", "Tc0d",
-        "TC0P", "TC0E", "TC0F", "TC0D", "TC0C", "TC1C"
-    ]
+    /// 读取并缓存本机处理器型号描述字符串（`machdep.cpu.brand_string`）。
+    static let hostCPUBrandString: String = {
+        var size: Int = 0
+        guard sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0) == 0, size > 0 else {
+            return ""
+        }
+        var buffer = [CChar](repeating: 0, count: size + 1)
+        guard sysctlbyname("machdep.cpu.brand_string", &buffer, &size, nil, 0) == 0 else {
+            return ""
+        }
+        let utf8Bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        return String(decoding: utf8Bytes, as: UTF8.self)
+    }()
+
+    /// 当前宿主机的处理器代际（启动后仅判定一次）。
+    static let hostCPUGeneration: AppleCPUThermalGeneration = detectCPUThermalGeneration(fromBrandString: hostCPUBrandString)
+
+    /// 根据 `machdep.cpu.brand_string` 识别处理器温度传感器代际（纯函数，支持全代际单元测试）。
+    static func detectCPUThermalGeneration(fromBrandString brand: String) -> AppleCPUThermalGeneration {
+        let normalized = brand
+            .lowercased()
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        if normalized.contains("intel") {
+            return .intel
+        }
+        if normalized.contains("m1") {
+            if normalized.contains("pro") || normalized.contains("max") || normalized.contains("ultra") {
+                return .m1ProMaxUltra
+            }
+            return .m1Base
+        }
+        if normalized.contains("m2") {
+            return .m2Family
+        }
+        if normalized.contains("m3") {
+            return .m3Family
+        }
+        if normalized.contains("m4") {
+            return .m4Family
+        }
+        if normalized.contains("m5") {
+            return .m5Family
+        }
+        #if arch(x86_64)
+        if normalized.isEmpty {
+            return .intel
+        }
+        #endif
+        return .otherAppleSilicon
+    }
+
+    /// 返回指定处理器代际对应的权威 SMC CPU/SoC 温度键列表（对齐 `Tencent/lemon-cleaner` 与 `exelban/stats` 分代传感器矩阵）。
+    /// 注意：Apple Silicon 不同代际会复用相同 FourCC（例如 M3 的 `Tp05`/`Tp0D` 为单核虚拟偏移峰值热点），严禁跨代混用。
+    static func smcTemperatureKeys(for generation: AppleCPUThermalGeneration) -> [String] {
+        switch generation {
+        case .intel:
+            return ["TC0P", "TC0D", "TC0H", "TC0E", "TC0F", "TCAD", "TC0C", "TC1C"]
+        case .m1Base:
+            return ["Tc0a", "Tc0b", "Tc0x", "Tc0z", "Tc7a", "Tc7b", "Tc7x", "Tc7z", "Tc8a", "Tc8b", "Tc9a", "Tc9b", "Tc9x", "Tc9z"]
+        case .m1ProMaxUltra:
+            return ["Tp09", "Tp0T", "Tp01", "Tp05", "Tp0D", "Tp0H", "Tp0L", "Tp0P", "Tp0X", "Tp0b", "Tg05", "Tg0D", "Tg0L", "Tg0T"]
+        case .m2Family:
+            return ["Tp1h", "Tp1t", "Tp1p", "Tp1l", "Tp01", "Tp05", "Tp09", "Tp0D", "Tp0X", "Tp0b", "Tp0f", "Tp0j", "Tg0f", "Tg0j"]
+        case .m3Family:
+            return [
+                "Te05", "Te0L", "Te0P", "Te0S",
+                "Tf04", "Tf09", "Tf0A", "Tf0B", "Tf0D", "Tf0E",
+                "Tf44", "Tf49", "Tf4A", "Tf4B", "Tf4D", "Tf4E",
+                "Tf14", "Tf18", "Tf19", "Tf1A", "Tf24", "Tf28", "Tf29", "Tf2A"
+            ]
+        case .m4Family:
+            return ["Te05", "Te09", "Te0H", "Te0S", "Tp01", "Tp05", "Tp09", "Tp0D", "Tp0V", "Tp0Y", "Tp0b", "Tp0e"]
+        case .m5Family:
+            return ["Te04", "Te08", "Te0C", "Te0R", "Tp00", "Tp04", "Tp0C", "Tp0G", "Tp0O", "Tp0R", "Tp0X", "Tp0a", "Tp0p", "Tp0u", "Tp0y"]
+        case .otherAppleSilicon:
+            // 未知或更新代际不盲猜复用 SMC FourCC，直接回退至 IOHID `PMU tdie` / `pACC` / `eACC` 核心硅片传感器均值。
+            return []
+        }
+    }
 
     private let lock = NSLock()
     private var connection: io_connect_t = 0
@@ -589,18 +675,39 @@ final class AppleSMC: @unchecked Sendable {
 
     // ── 内部温度聚合与读写实现 ──
 
-    /// 从多颗核心传感器有效读数中提取代表温度（取较高热半区核心均值以敏锐响应负载并抑制单点噪声）。
+    /// 从多颗有效传感器读数中计算整体代表温度（过滤保留 `20°C < T < 110°C` 物理有效区间并取算术均值，对齐 Lemon 与 Stats 标准口径）。
     static func representativeTemperature(from validReadings: [Double]) -> Double? {
-        let filtered = validReadings.filter { $0.isFinite && (15.0...125.0).contains($0) }
+        let filtered = validReadings.filter { $0.isFinite && $0 > 20.0 && $0 < 110.0 }
         guard !filtered.isEmpty else { return nil }
-        let sorted = filtered.sorted()
-        let warmCount = max(1, (sorted.count + 1) / 2)
-        let warmSlice = sorted.suffix(warmCount)
-        let mean = warmSlice.reduce(0.0, +) / Double(warmSlice.count)
+        let mean = filtered.reduce(0.0, +) / Double(filtered.count)
         return (mean * 10.0).rounded() / 10.0
     }
 
     private func readSMCCPUTemperatureLocked() -> Double? {
+        let generation = Self.hostCPUGeneration
+        let candidateKeys = Self.smcTemperatureKeys(for: generation)
+        guard !candidateKeys.isEmpty else {
+            return nil
+        }
+
+        // Intel 机型按优先级读取首个有效 CPU 核心/封装传感器（对齐 Lemon CmcGetCpuTemperature 行为）。
+        if generation == .intel {
+            if let cachedKey = cachedSMCTempKeys?.first,
+               let val = try? readNumericValueLocked(forKey: cachedKey),
+               val.isFinite && val > 20.0 && val < 110.0 {
+                return (val * 10.0).rounded() / 10.0
+            }
+            for key in candidateKeys {
+                if let val = try? readNumericValueLocked(forKey: key),
+                   val.isFinite && val > 20.0 && val < 110.0 {
+                    cachedSMCTempKeys = [key]
+                    return (val * 10.0).rounded() / 10.0
+                }
+            }
+            cachedSMCTempKeys = []
+            return nil
+        }
+
         if let cachedKeys = cachedSMCTempKeys {
             if cachedKeys.isEmpty {
                 return nil
@@ -609,7 +716,7 @@ final class AppleSMC: @unchecked Sendable {
             readings.reserveCapacity(cachedKeys.count)
             for key in cachedKeys {
                 if let val = try? readNumericValueLocked(forKey: key),
-                   val.isFinite && (15.0...125.0).contains(val) {
+                   val.isFinite && val > 20.0 && val < 110.0 {
                     readings.append(val)
                 }
             }
@@ -622,9 +729,9 @@ final class AppleSMC: @unchecked Sendable {
 
         var matchedKeys: [String] = []
         var readings: [Double] = []
-        for key in Self.candidateCPUTemperatureKeys {
+        for key in candidateKeys {
             if let val = try? readNumericValueLocked(forKey: key),
-               val.isFinite && (15.0...125.0).contains(val) {
+               val.isFinite && val > 20.0 && val < 110.0 {
                 matchedKeys.append(key)
                 readings.append(val)
             }
