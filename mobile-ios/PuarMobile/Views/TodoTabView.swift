@@ -73,6 +73,7 @@ private struct TodoEditorSession: Identifiable, Equatable, Sendable {
 struct TodoTabView: View {
     @Bindable var viewModel: PuarMobileViewModel
     var onOpenSettings: () -> Void = {}
+    var onOpenTransfer: () -> Void = {}
 
     @Bindable private var themeManager = HandworkThemeManager.shared
 
@@ -180,10 +181,13 @@ struct TodoTabView: View {
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
                 VStack(spacing: 0) {
-                    // ① 极简顶栏：「待办」 + 搜索 + 筛选/同步菜单 + 设置
+                    // ① 极简顶栏：「待办」 + 搜索 + 筛选/同步菜单 + 无感快传 + 设置
                     PuarTabTopBar(
                         title: "待办",
                         connectionState: viewModel.connectionState,
+                        transferPendingCount: viewModel.outboxItems.count,
+                        hasActiveTransfer: viewModel.transferJobs.contains { $0.status == .running || $0.status == .queued },
+                        onOpenTransfer: onOpenTransfer,
                         onOpenSettings: onOpenSettings
                     ) {
                         PuarToolbarIconButton(
@@ -235,10 +239,18 @@ struct TodoTabView: View {
 
                     // ③ 高呼吸感纯净任务清单
                     ScrollView {
-                        todoListContent
-                            .padding(.horizontal, 16)
-                            .padding(.top, 2)
-                            .padding(.bottom, 88)
+                        VStack(alignment: .leading, spacing: 10) {
+                            PuarIncomingTransferStrip(
+                                pendingCount: viewModel.outboxItems.count,
+                                activeJobCount: viewModel.transferJobs.filter { $0.status == .running || $0.status == .queued }.count,
+                                onTap: onOpenTransfer
+                            )
+
+                            todoListContent
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 2)
+                        .padding(.bottom, 88)
                     }
                     .scrollDismissesKeyboard(.interactively)
                     .refreshable {
@@ -327,9 +339,9 @@ struct TodoTabView: View {
             }
         } label: {
             Image(systemName: hasFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                .font(.system(size: 17, weight: .medium))
+                .font(.system(size: 16.5, weight: .medium))
                 .foregroundStyle(hasFilter ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                .frame(width: 36, height: 36)
+                .frame(width: 34, height: 34)
                 .background(hasFilter ? HandworkStyle.softAccent : Color.clear, in: Circle())
                 .contentShape(Circle())
         }
@@ -351,10 +363,9 @@ struct TodoTabView: View {
         }
     }
 
-    /// 仅激活次级筛选时浮现的可清除微筛选胶囊。
+    /// 仅激活次级筛选时浮现的可清除无框微筛选胶囊。
     private var activeFilterClearPill: some View {
         let tone = secondaryFilter.activeTone
-        let hairline = HandworkStyle.hairline(scale)
 
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()
@@ -364,18 +375,14 @@ struct TodoTabView: View {
         } label: {
             HStack(spacing: 5) {
                 Text("筛选：\(secondaryFilter.activeChipTitle)")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 12))
+                    .font(.system(size: 12.5))
             }
             .foregroundStyle(tone.ink)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
             .background(tone.fill, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(tone.ink.opacity(0.26), lineWidth: hairline)
-            }
         }
         .buttonStyle(.plain)
     }
@@ -589,7 +596,7 @@ private struct TodoCleanRowCard: View {
         }
         .overlay {
             if scheme == .dark {
-                shape.strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+                shape.strokeBorder(Color.white.opacity(0.05), lineWidth: hairline)
                     .allowsHitTesting(false)
             }
         }
@@ -818,9 +825,9 @@ private struct TodoQuickAddSheet: View {
                         commitQuickAdd()
                     }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .background(HandworkStyle.pillTrack, in: inputShape)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 14)
+            .background(HandworkStyle.surface, in: inputShape)
             .padding(.top, 18)
 
             HStack(spacing: 8) {
@@ -888,7 +895,7 @@ private struct TodoQuickAddSheet: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 18)
-        .background(HandworkStyle.surface.ignoresSafeArea())
+        .background(HandworkStyle.canvas.ignoresSafeArea())
         .presentationDetents([.height(225), .medium])
         .presentationDragIndicator(.visible)
         .onAppear {
@@ -1011,9 +1018,12 @@ private struct TodoDetailEditorSheet: View {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isEditingExisting
     }
 
-    private var availableNotes: [SyncDeskRecord] {
+    /// 候选关联笔记列表（严格过滤掉已关联的笔记 ID，避免与上方已选胶囊重复展示）。
+    private var availableCandidateNotes: [SyncDeskRecord] {
         let selectedSet = Set(linkedNoteIDs)
-        let allNotes = viewModel.activeDeskRecords.filter { $0.kind == SyncDeskRecord.kindNote }
+        let allNotes = viewModel.activeDeskRecords.filter {
+            $0.kind == SyncDeskRecord.kindNote && !selectedSet.contains($0.id)
+        }
         let query = noteSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         let filtered = allNotes.filter { note in
@@ -1024,9 +1034,6 @@ private struct TodoDetailEditorSheet: View {
         }
 
         return filtered.sorted { lhs, rhs in
-            let lhsLinked = selectedSet.contains(lhs.id)
-            let rhsLinked = selectedSet.contains(rhs.id)
-            if lhsLinked != rhsLinked { return lhsLinked }
             if lhs.pinned != rhs.pinned { return lhs.pinned }
             return lhs.updated > rhs.updated
         }
@@ -1047,16 +1054,21 @@ private struct TodoDetailEditorSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    // 卡 1：标题 + 备注（内嵌完成圆环）
                     titleAndNotesCard
 
-                    priorityGridCard
+                    // 卡 2：单行 4 枚无边框优先级胶囊
+                    priorityPillCard
 
+                    // 卡 3：计划时间与快捷胶囊
                     schedulePlannerCard
 
+                    // 卡 4：关联 Markdown 笔记（候选列表严格去重）
                     linkedMarkdownNotesCard
 
-                    if let existing = session.existingTodo {
-                        orderAndDeleteCard(existing)
+                    // 底部极简「删除待办」纯白无框卡片
+                    if isEditingExisting {
+                        deleteTodoCard
                     }
                 }
                 .padding(.horizontal, 16)
@@ -1108,52 +1120,53 @@ private struct TodoDetailEditorSheet: View {
     }
 
     private var titleAndNotesCard: some View {
-        let hairline = HandworkStyle.hairline(scale)
+        let pColors = HandworkTheme.priorityColors(for: selectedPriority)
+        let ringColor: Color = (selectedPriority == .none) ? HandworkStyle.strokeStrong : pColors.dotColor
 
-        return HandworkCard(padding: 15) {
-            VStack(alignment: .leading, spacing: 11) {
-                if isEditingExisting {
-                    HStack {
-                        Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                isCompleted.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: isCompleted ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 13, weight: .semibold))
-                                Text(isCompleted ? "已完成" : "进行中")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                            }
-                            .foregroundStyle(isCompleted ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(
-                                isCompleted ? HandworkStyle.softAccent : HandworkStyle.softFill,
-                                in: Capsule()
-                            )
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(
-                                        isCompleted ? HandworkStyle.accent.opacity(0.30) : HandworkStyle.stroke,
-                                        lineWidth: hairline
-                                    )
+        return HandworkCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 11) {
+                    Button {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                            isCompleted.toggle()
+                        }
+                    } label: {
+                        ZStack {
+                            if isCompleted {
+                                Circle()
+                                    .fill(HandworkStyle.accent)
+                                    .frame(width: 22, height: 22)
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(HandworkStyle.onAccent)
+                            } else {
+                                Circle()
+                                    .fill(selectedPriority == .none ? Color.clear : pColors.dotColor.opacity(0.11))
+                                    .frame(width: 22, height: 22)
+                                    .overlay {
+                                        Circle()
+                                            .strokeBorder(ringColor, lineWidth: selectedPriority == .none ? 1.5 : 1.9)
+                                    }
                             }
                         }
-                        .buttonStyle(.plain)
-
-                        Spacer()
+                        .frame(width: 26, height: 26)
+                        .contentShape(Circle())
                     }
+                    .buttonStyle(.plain)
+                    .padding(.top, 1)
+                    .accessibilityLabel(isCompleted ? "标记为未完成" : "标记为已完成")
+
+                    TextField("准备推进哪件事？", text: $title, axis: .vertical)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(isCompleted ? HandworkStyle.textTertiary : HandworkStyle.textPrimary)
+                        .strikethrough(isCompleted, color: HandworkStyle.textTertiary)
+                        .lineLimit(1...4)
+                        .focused($isTitleFocused)
                 }
 
-                TextField("准备推进哪件事？", text: $title, axis: .vertical)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(HandworkStyle.textPrimary)
-                    .lineLimit(1...4)
-                    .focused($isTitleFocused)
-
                 HandworkDivider()
+                    .opacity(0.65)
 
                 TextField(
                     "添加备注或步骤说明…",
@@ -1163,101 +1176,73 @@ private struct TodoDetailEditorSheet: View {
                 .font(.system(size: 14.5))
                 .foregroundStyle(HandworkStyle.textPrimary)
                 .lineLimit(4...10)
-                .frame(minHeight: 76, alignment: .topLeading)
+                .frame(minHeight: 74, alignment: .topLeading)
             }
         }
     }
 
-    private var priorityGridCard: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 9),
-            GridItem(.flexible(), spacing: 9)
+    /// 卡 2：单行 4 枚无边框优先级胶囊（彻底移除 2×2 灰框大方格）。
+    private var priorityPillCard: some View {
+        let levels: [(level: TodoPriority, title: String)] = [
+            (.high, "高优"),
+            (.medium, "中优"),
+            (.low, "低优"),
+            (.none, "普通")
         ]
 
-        return HandworkCard(padding: 15) {
+        return HandworkCard(padding: 16) {
             VStack(alignment: .leading, spacing: 11) {
                 Text("优先级")
-                    .font(HandworkStyle.cardTitle)
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(HandworkStyle.textPrimary)
 
-                LazyVGrid(columns: columns, spacing: 9) {
-                    priorityTile(level: .high, title: "1档 · 高优")
-                    priorityTile(level: .medium, title: "2档 · 中优")
-                    priorityTile(level: .low, title: "3档 · 低优")
-                    priorityTile(level: .none, title: "普通待办")
+                HStack(spacing: 8) {
+                    ForEach(levels, id: \.level) { item in
+                        let isSelected = (selectedPriority == item.level)
+                        let pColors = HandworkTheme.priorityColors(for: item.level)
+                        let activeFill: Color = (item.level == .none) ? HandworkStyle.softAccent : pColors.badgeFill
+                        let activeInk: Color = (item.level == .none) ? HandworkStyle.inkAccent : pColors.badgeInk
+
+                        Button {
+                            guard selectedPriority != item.level else { return }
+                            UISelectionFeedbackGenerator().selectionChanged()
+                            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                                selectedPriority = item.level
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(item.level == .none && isSelected ? HandworkStyle.accent : pColors.dotColor)
+                                    .frame(width: 7, height: 7)
+                                Text(item.title)
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(isSelected ? activeInk : HandworkStyle.textSecondary)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(
+                                isSelected ? activeFill : HandworkStyle.pillTrack,
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
-    }
-
-    private func priorityTile(level: TodoPriority, title: String) -> some View {
-        let isSelected = (selectedPriority == level)
-        let pColors = HandworkTheme.priorityColors(for: level)
-        let hairline = HandworkStyle.hairline(scale)
-        let shape = HandworkStyle.shape(11)
-
-        return Button {
-            guard selectedPriority != level else { return }
-            UISelectionFeedbackGenerator().selectionChanged()
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                selectedPriority = level
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(level == .none && isSelected ? HandworkStyle.accent : pColors.dotColor)
-                    .frame(width: 9, height: 9)
-
-                Text(title)
-                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(
-                        isSelected
-                            ? (level == .none ? HandworkStyle.inkAccent : pColors.badgeInk)
-                            : HandworkStyle.textPrimary
-                    )
-                    .lineLimit(1)
-
-                Spacer(minLength: 2)
-
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(level == .none ? HandworkStyle.accent : pColors.dotColor)
-                }
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected
-                    ? (level == .none ? HandworkStyle.softAccent : pColors.badgeFill)
-                    : HandworkStyle.canvas,
-                in: shape
-            )
-            .overlay {
-                shape.strokeBorder(
-                    isSelected
-                        ? (level == .none ? HandworkStyle.accent : pColors.dotColor)
-                        : HandworkStyle.stroke,
-                    lineWidth: isSelected ? 1.4 : hairline
-                )
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     private var schedulePlannerCard: some View {
-        let hairline = HandworkStyle.hairline(scale)
         let currentMillis = Int64(Date().timeIntervalSince1970 * 1000)
         let selectedMillis = Int64(scheduledDate.timeIntervalSince1970 * 1000)
         let isPast = hasSchedule && !isCompleted && selectedMillis < currentMillis
 
-        return HandworkCard(padding: 15) {
-            VStack(alignment: .leading, spacing: 11) {
+        return HandworkCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("计划时间")
-                            .font(HandworkStyle.cardTitle)
+                        Text("提醒时间")
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(HandworkStyle.textPrimary)
 
                         Text(
@@ -1303,18 +1288,16 @@ private struct TodoDetailEditorSheet: View {
                                     hasSchedule = false
                                 }
                             }
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(HandworkStyle.dangerInk)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
                             .background(HandworkStyle.dangerSoft, in: Capsule())
                         }
                     }
                 }
 
                 if hasSchedule {
-                    HandworkDivider()
-
                     DatePicker(
                         "计划日期与时间",
                         selection: $scheduledDate,
@@ -1323,12 +1306,8 @@ private struct TodoDetailEditorSheet: View {
                     .datePickerStyle(.graphical)
                     .tint(HandworkStyle.accent)
                     .environment(\.locale, Locale(identifier: "zh_CN"))
-                    .padding(8)
-                    .background(HandworkStyle.canvas, in: HandworkStyle.shape(11))
-                    .overlay {
-                        HandworkStyle.shape(11)
-                            .strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                    }
+                    .padding(10)
+                    .background(HandworkStyle.canvas, in: HandworkStyle.shape(14))
                 }
             }
         }
@@ -1340,15 +1319,11 @@ private struct TodoDetailEditorSheet: View {
             action()
         } label: {
             Text(title)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(HandworkStyle.textPrimary)
-                .padding(.horizontal, 10.5)
-                .padding(.vertical, 6)
-                .background(HandworkStyle.canvas, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(HandworkStyle.stroke, lineWidth: HandworkStyle.hairline(scale))
-                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(HandworkStyle.pillTrack, in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -1361,36 +1336,35 @@ private struct TodoDetailEditorSheet: View {
     }
 
     private var linkedMarkdownNotesCard: some View {
-        let hairline = HandworkStyle.hairline(scale)
-        let notesList = availableNotes
+        let candidates = availableCandidateNotes
         let trimmedNewNote = inlineNewNoteTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        return HandworkCard(padding: 15) {
-            VStack(alignment: .leading, spacing: 11) {
+        return HandworkCard(padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("关联 Markdown 笔记")
-                        .font(HandworkStyle.cardTitle)
+                    Text("关联笔记")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(HandworkStyle.textPrimary)
 
                     Spacer()
 
                     if !selectedNoteRecords.isEmpty {
-                        HandworkBadge(text: "已选 \(selectedNoteRecords.count)", tone: .accent)
+                        HandworkBadge(text: "已关联 \(selectedNoteRecords.count)", tone: .accent)
                     }
                 }
 
                 if !selectedNoteRecords.isEmpty {
-                    TodoBadgeFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    TodoBadgeFlowLayout(horizontalSpacing: 7, verticalSpacing: 7) {
                         ForEach(selectedNoteRecords) { note in
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Button {
                                     dismiss()
                                     viewModel.jumpToNoteId = note.id
                                     viewModel.selectedMainTab = 2
                                 } label: {
-                                    HStack(spacing: 3.5) {
+                                    HStack(spacing: 4) {
                                         Image(systemName: "doc.text")
-                                            .font(.system(size: 10, weight: .semibold))
+                                            .font(.system(size: 10.5, weight: .semibold))
                                         Text(verbatim: note.title)
                                             .lineLimit(1)
                                     }
@@ -1401,31 +1375,26 @@ private struct TodoDetailEditorSheet: View {
                                     toggleNoteLink(note.id)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 11))
+                                        .font(.system(size: 12))
                                         .opacity(0.75)
                                 }
                                 .buttonStyle(.plain)
                             }
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(HandworkStyle.inkAccent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
                             .background(HandworkStyle.softAccent, in: Capsule())
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(HandworkStyle.accent.opacity(0.28), lineWidth: hairline)
-                            }
                         }
                     }
                 }
 
                 HStack(spacing: 8) {
                     HandworkSoftField(
-                        placeholder: "输入标题一键新建关联笔记…",
+                        placeholder: "输入标题新建关联笔记…",
                         text: $inlineNewNoteTitle,
                         icon: "doc.badge.plus",
-                        submitLabel: .done,
-                        surfaceFill: HandworkStyle.canvas
+                        submitLabel: .done
                     ) {
                         createAndSelectInlineNote()
                     }
@@ -1437,16 +1406,17 @@ private struct TodoDetailEditorSheet: View {
                     .disabled(trimmedNewNote.isEmpty)
                 }
 
-                HandworkSearchField(
-                    placeholder: "搜索已有笔记…",
-                    text: $noteSearchQuery,
-                    surfaceFill: HandworkStyle.canvas
-                )
+                if !candidates.isEmpty || !noteSearchQuery.isEmpty {
+                    HandworkSearchField(
+                        placeholder: "搜索可关联笔记…",
+                        text: $noteSearchQuery
+                    )
+                }
 
-                if !notesList.isEmpty {
+                if !candidates.isEmpty {
                     VStack(spacing: 7) {
-                        ForEach(notesList.prefix(12)) { note in
-                            noteSelectionRow(note)
+                        ForEach(candidates.prefix(10)) { note in
+                            noteCandidateRow(note)
                         }
                     }
                 }
@@ -1454,71 +1424,46 @@ private struct TodoDetailEditorSheet: View {
         }
     }
 
-    private func noteSelectionRow(_ note: SyncDeskRecord) -> some View {
-        let isLinked = linkedNoteIDs.contains(note.id)
-        let hairline = HandworkStyle.hairline(scale)
-        let shape = HandworkStyle.shape(10)
+    private func noteCandidateRow(_ note: SyncDeskRecord) -> some View {
+        let shape = HandworkStyle.shape(12)
 
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()
             toggleNoteLink(note.id)
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: isLinked ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 17))
-                    .foregroundStyle(isLinked ? HandworkStyle.accent : HandworkStyle.strokeStrong)
+                Image(systemName: "plus.circle")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(HandworkStyle.inkAccent)
 
                 Text(verbatim: note.title)
-                    .font(.system(size: 13.5, weight: isLinked ? .semibold : .medium))
-                    .foregroundStyle(isLinked ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(HandworkStyle.textPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
             }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-            .background(isLinked ? HandworkStyle.softAccent : HandworkStyle.canvas, in: shape)
-            .overlay {
-                shape.strokeBorder(
-                    isLinked ? HandworkStyle.accent.opacity(0.35) : HandworkStyle.stroke,
-                    lineWidth: isLinked ? 1.15 : hairline
-                )
-            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(HandworkStyle.pillTrack, in: shape)
         }
         .buttonStyle(.plain)
     }
 
-    private func orderAndDeleteCard(_ existing: SyncDeskRecord) -> some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Button {
-                    viewModel.adjustTodoOrder(existing, delta: -1.0)
-                    viewModel.showToast("已上移排序")
-                } label: {
-                    Label("上移排序", systemImage: "arrow.up")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(HandworkSecondaryButtonStyle())
-
-                Button {
-                    viewModel.adjustTodoOrder(existing, delta: 1.0)
-                    viewModel.showToast("已下移排序")
-                } label: {
-                    Label("下移排序", systemImage: "arrow.down")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(HandworkSecondaryButtonStyle())
+    /// 底部极简「删除待办」纯白无框卡片。
+    private var deleteTodoCard: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showDeleteConfirm = true
+        } label: {
+            HandworkCard(padding: 15) {
+                Text("删除待办")
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(HandworkStyle.danger)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                showDeleteConfirm = true
-            } label: {
-                Label("删除此待办事项", systemImage: "trash")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(HandworkDestructiveButtonStyle())
         }
+        .buttonStyle(.plain)
     }
 
     private func toggleNoteLink(_ noteId: String) {

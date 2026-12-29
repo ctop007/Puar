@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -110,14 +111,14 @@ fun HandworkCard(
     val hw = LocalHandworkColors.current
     val resolvedBg = containerColor ?: if (elevated) hw.surfaceElevated else hw.surface
     val shape = RoundedCornerShape(cornerRadius)
-    val shadowElevation = if (hw.isDark) 0.dp else if (elevated) 4.dp else 2.dp
+    val shadowElevation = if (hw.isDark) 0.dp else if (elevated) 3.dp else 1.5.dp
 
     val baseModifier = modifier
         .shadow(
             elevation = shadowElevation,
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = 0.05f),
-            spotColor = Color.Black.copy(alpha = 0.05f),
+            ambientColor = Color.Black.copy(alpha = 0.04f),
+            spotColor = Color.Black.copy(alpha = 0.04f),
         )
         .clip(shape)
         .background(resolvedBg)
@@ -126,7 +127,7 @@ fun HandworkCard(
                 borderColor != null -> mod.border(width = 0.8.dp, color = borderColor, shape = shape)
                 hw.isDark -> mod.border(
                     width = 0.8.dp,
-                    color = Color.White.copy(alpha = 0.055f),
+                    color = Color.White.copy(alpha = 0.05f),
                     shape = shape,
                 )
                 else -> mod
@@ -167,8 +168,8 @@ fun <T> HandworkSegmentedControl(
     modifier: Modifier = Modifier,
 ) {
     val hw = LocalHandworkColors.current
-    val trackColor = if (hw.isDark) Color(0xFF1E1F1E) else Color(0xFFEAEAE6)
-    val thumbSelectedColor = if (hw.isDark) Color(0xFF2F3130) else Color(0xFFFFFFFF)
+    val trackColor = if (hw.isDark) Color(0xFF262729) else Color(0xFFEAEAEA)
+    val thumbSelectedColor = if (hw.isDark) Color(0xFF34363A) else Color(0xFFFFFFFF)
 
     Row(
         modifier = modifier
@@ -258,8 +259,7 @@ fun <T> HandworkSegmentedControl(
 }
 
 /**
- * 3. Handwork 柔和无浮动缺口搜索框（彻底告别生硬默认黑框输入框）：
- * - 圆角 12dp，聚焦时平滑过渡为 `1.2.dp` 主题色描边，自带放大镜与一键清空 `✕` 按钮。
+ * 3. 全局无边框柔和胶囊搜索框（彻底移除生硬灰边框）。
  */
 @Composable
 fun HandworkSearchField(
@@ -272,23 +272,15 @@ fun HandworkSearchField(
     val hw = LocalHandworkColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(12.dp)
-
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) hw.accent else hw.stroke,
-        animationSpec = tween(160),
-        label = "search_border",
-    )
-    val borderWidth = if (isFocused) 1.2.dp else 0.8.dp
-    val bg = containerColor ?: hw.surface
+    val bg = containerColor ?: hw.subtleSurface
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
+            .height(42.dp)
+            .clip(CircleShape)
             .background(bg)
-            .border(borderWidth, borderColor, shape)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -330,7 +322,7 @@ fun HandworkSearchField(
                 modifier = Modifier
                     .size(20.dp)
                     .clip(CircleShape)
-                    .background(hw.subtleSurface)
+                    .background(hw.strokeStrong.copy(alpha = 0.55f))
                     .clickable(role = Role.Button) { onValueChange("") },
                 contentAlignment = Alignment.Center,
             ) {
@@ -346,7 +338,7 @@ fun HandworkSearchField(
 }
 
 /**
- * 3.1 澎湃全圆角无边框胶囊搜索栏（高度 44dp，完全零边框，浅色 #E9E9E6 / 深色 #232423）。
+ * 3.1 澎湃全圆角无边框胶囊搜索栏（高度 44dp，完全零边框，浅色 #EAEAEA / 深色 #262729）。
  */
 @Composable
 fun HandworkCompactSearchField(
@@ -360,7 +352,7 @@ fun HandworkCompactSearchField(
     val hw = LocalHandworkColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val bg = containerColor ?: if (hw.isDark) Color(0xFF232423) else Color(0xFFE9E9E6)
+    val bg = containerColor ?: hw.subtleSurface
 
     Row(
         modifier = modifier
@@ -428,7 +420,7 @@ fun HandworkCompactSearchField(
 }
 
 /**
- * 3. Handwork 柔和无浮动缺口通用输入框（替代全站所有生硬默认带框输入框）。
+ * 3. 全局无边框柔和填充通用输入框（彻底移除灰线外框，采用浅色 #EAEAEA / 深色 #262729 柔和圆角填充）。
  */
 @Composable
 fun HandworkSoftInput(
@@ -437,8 +429,8 @@ fun HandworkSoftInput(
     placeholder: String,
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
-    minHeight: Dp = 42.dp,
-    fontSize: TextUnit = 14.sp,
+    minHeight: Dp = 44.dp,
+    fontSize: TextUnit = 14.5.sp,
     fontWeight: FontWeight = FontWeight.Normal,
     fontFamily: FontFamily? = null,
     containerColor: Color? = null,
@@ -452,16 +444,8 @@ fun HandworkSoftInput(
 ) {
     val hw = LocalHandworkColors.current
     val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(12.dp)
-
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) hw.accent else hw.stroke,
-        animationSpec = tween(160),
-        label = "soft_input_border",
-    )
-    val borderWidth = if (isFocused) 1.2.dp else 0.8.dp
-    val bg = containerColor ?: if (borderless) Color.Transparent else hw.surface
+    val shape = RoundedCornerShape(14.dp)
+    val bg = containerColor ?: if (borderless) Color.Transparent else hw.subtleSurface
 
     Row(
         modifier = modifier
@@ -472,8 +456,7 @@ fun HandworkSoftInput(
                 } else {
                     mod.clip(shape)
                         .background(bg)
-                        .border(borderWidth, borderColor, shape)
-                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .padding(horizontal = 14.dp, vertical = 11.dp)
                 }
             },
         verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
@@ -635,8 +618,7 @@ fun HandworkIconBadge(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(fill)
-            .border(0.8.dp, ink.copy(alpha = 0.16f), shape),
+            .background(fill),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -845,10 +827,9 @@ fun HandworkStatusBanner(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(RoundedCornerShape(14.dp))
             .background(fill)
-            .border(0.8.dp, ink.copy(alpha = 0.22f), shape)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 13.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -878,7 +859,7 @@ fun HandworkStatusBanner(
 }
 
 /**
- * Handwork 主行动按钮（对齐桌面端 `HandworkPrimaryButtonStyle`）。
+ * 全局无边框实心主题主行动按钮。
  */
 @Composable
 fun HandworkPrimaryButton(
@@ -891,7 +872,7 @@ fun HandworkPrimaryButton(
     compact: Boolean = false,
 ) {
     val hw = LocalHandworkColors.current
-    val shape = RoundedCornerShape(if (compact) 9.dp else 11.dp)
+    val shape = CircleShape
     val bg = if (enabled) hw.accent else hw.subtleSurface
     val ink = if (enabled) hw.onAccent else hw.textTertiary
 
@@ -899,13 +880,10 @@ fun HandworkPrimaryButton(
         modifier = modifier
             .clip(shape)
             .background(bg)
-            .let { mod ->
-                if (!enabled) mod.border(0.8.dp, hw.stroke, shape) else mod
-            }
             .clickable(enabled = enabled && !loading, role = Role.Button, onClick = onClick)
             .padding(
-                horizontal = if (compact) 11.dp else 16.dp,
-                vertical = if (compact) 6.5.dp else 10.5.dp,
+                horizontal = if (compact) 13.dp else 18.dp,
+                vertical = if (compact) 7.dp else 11.dp,
             ),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -929,7 +907,7 @@ fun HandworkPrimaryButton(
         Text(
             text = text,
             color = ink,
-            fontSize = if (compact) 12.sp else 13.5.sp,
+            fontSize = if (compact) 12.5.sp else 14.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
@@ -937,7 +915,7 @@ fun HandworkPrimaryButton(
 }
 
 /**
- * Handwork 次要线框温润按钮（对齐桌面端 `HandworkSecondaryButtonStyle`）。
+ * 全局无边框柔和次要按钮（浅色采用 #EAEAEA 或柔和主题淡底，绝无灰色外框）。
  */
 @Composable
 fun HandworkSecondaryButton(
@@ -951,24 +929,22 @@ fun HandworkSecondaryButton(
     tintAccent: Boolean = false,
 ) {
     val hw = LocalHandworkColors.current
-    val shape = RoundedCornerShape(if (compact) 9.dp else 11.dp)
-    val bg = if (tintAccent) hw.softAccent else hw.surfaceElevated
+    val shape = CircleShape
+    val bg = if (tintAccent) hw.softAccent else hw.subtleSurface
     val ink = when {
         !enabled -> hw.textTertiary
         tintAccent -> hw.inkAccent
         else -> hw.textPrimary
     }
-    val border = if (tintAccent) hw.accent.copy(alpha = 0.35f) else hw.stroke
 
     Row(
         modifier = modifier
             .clip(shape)
             .background(bg)
-            .border(0.8.dp, border, shape)
             .clickable(enabled = enabled && !loading, role = Role.Button, onClick = onClick)
             .padding(
-                horizontal = if (compact) 10.dp else 14.dp,
-                vertical = if (compact) 6.dp else 9.5.dp,
+                horizontal = if (compact) 12.dp else 16.dp,
+                vertical = if (compact) 6.5.dp else 10.dp,
             ),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -984,7 +960,7 @@ fun HandworkSecondaryButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) hw.inkAccent else hw.textTertiary,
+                tint = if (enabled) (if (tintAccent) hw.inkAccent else hw.textSecondary) else hw.textTertiary,
                 modifier = Modifier.size(if (compact) 14.dp else 16.dp),
             )
             Spacer(Modifier.width(5.dp))
@@ -992,7 +968,7 @@ fun HandworkSecondaryButton(
         Text(
             text = text,
             color = ink,
-            fontSize = if (compact) 12.sp else 13.sp,
+            fontSize = if (compact) 12.5.sp else 13.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -1000,7 +976,7 @@ fun HandworkSecondaryButton(
 }
 
 /**
- * Handwork 危险操作按钮（对齐桌面端 `HandworkDestructiveButtonStyle`）。
+ * 全局无边框柔红危险操作按钮（零灰边框）。
  */
 @Composable
 fun HandworkDestructiveButton(
@@ -1011,17 +987,16 @@ fun HandworkDestructiveButton(
     compact: Boolean = false,
 ) {
     val hw = LocalHandworkColors.current
-    val shape = RoundedCornerShape(if (compact) 9.dp else 11.dp)
+    val shape = CircleShape
 
     Row(
         modifier = modifier
             .clip(shape)
             .background(hw.dangerSoft)
-            .border(0.8.dp, hw.danger.copy(alpha = 0.28f), shape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(
-                horizontal = if (compact) 10.dp else 14.dp,
-                vertical = if (compact) 6.dp else 9.5.dp,
+                horizontal = if (compact) 12.dp else 16.dp,
+                vertical = if (compact) 6.5.dp else 10.dp,
             ),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -1038,7 +1013,7 @@ fun HandworkDestructiveButton(
         Text(
             text = text,
             color = hw.dangerInk,
-            fontSize = if (compact) 12.sp else 13.sp,
+            fontSize = if (compact) 12.5.sp else 13.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -1046,7 +1021,7 @@ fun HandworkDestructiveButton(
 }
 
 /**
- * Handwork 幽灵圆角图标按钮（对齐桌面端 `HandworkGhostIconButtonStyle`）。
+ * 全局极简无边框圆形图标按钮（激活态仅高亮主题色或柔淡圆底，彻底消灭方框描边）。
  */
 @Composable
 fun HandworkGhostIconButton(
@@ -1056,19 +1031,17 @@ fun HandworkGhostIconButton(
     modifier: Modifier = Modifier,
     tint: Color? = null,
     active: Boolean = false,
-    size: Dp = 34.dp,
+    size: Dp = 36.dp,
 ) {
     val hw = LocalHandworkColors.current
-    val shape = RoundedCornerShape(9.dp)
-    val bg = if (active) hw.softAccent else Color.Transparent
-    val resolvedTint = tint ?: if (active) hw.inkAccent else hw.textSecondary
+    val bg = if (active) hw.softAccent.copy(alpha = 0.72f) else Color.Transparent
+    val resolvedTint = tint ?: if (active) hw.accent else hw.textSecondary
 
     Box(
         modifier = modifier
             .size(size)
-            .clip(shape)
+            .clip(CircleShape)
             .background(bg)
-            .let { if (active) it.border(0.8.dp, hw.accent.copy(alpha = 0.3f), shape) else it }
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1076,7 +1049,7 @@ fun HandworkGhostIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = resolvedTint,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(19.dp),
         )
     }
 }
@@ -1203,7 +1176,7 @@ fun HandworkAccentChooser(
 }
 
 /**
- * 7. Handwork 顶栏轻量圆形无框图标按钮（40dp 舒适触控区，支持激活高亮小圆点或加载态）。
+ * 7. 顶栏轻量圆形无框图标按钮（38dp 紧凑舒适触控区，保证 360dp 窄屏绝不挤压标题）。
  */
 @Composable
 fun HandworkHeaderIconButton(
@@ -1218,13 +1191,13 @@ fun HandworkHeaderIconButton(
     loading: Boolean = false,
 ) {
     val hw = LocalHandworkColors.current
-    val resolvedTint = tint ?: if (active) hw.inkAccent else hw.textPrimary
+    val resolvedTint = tint ?: if (active) hw.accent else hw.textPrimary
 
     Box(
         modifier = modifier
-            .size(40.dp)
+            .size(38.dp)
             .clip(CircleShape)
-            .background(if (active) hw.softAccent.copy(alpha = 0.72f) else Color.Transparent)
+            .background(if (active) hw.softAccent.copy(alpha = 0.65f) else Color.Transparent)
             .clickable(enabled = !loading, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1247,7 +1220,7 @@ fun HandworkHeaderIconButton(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = (-7).dp, y = 7.dp)
+                    .offset(x = (-6).dp, y = 6.dp)
                     .size(9.dp)
                     .clip(CircleShape)
                     .background(hw.canvas),
@@ -1265,10 +1238,10 @@ fun HandworkHeaderIconButton(
 }
 
 /**
- * 7. 澎湃纸感各 Tab 原生大标题顶栏：
- * - 高度 60dp + 状态栏安全区，与暖纸/炭黑画布完全融为一体；
- * - 左侧大气舒展 30sp Bold 紧致字距大标题；
- * - 右侧柔和无硬框图标按钮 + 固定最右侧带 7dp 克制在线状态小点的「设置」入口。
+ * 7. 极简全局各 Tab 原生大标题顶栏：
+ * - 高度 58dp + 状态栏安全区，与画布自然融合；
+ * - 左侧 30sp Bold 大气大标题；
+ * - 右侧：当前 Tab 专属轻量动作 + 极克制无感「快传」图标（有待收/传输时自动亮主题色并叠精致角标）+ 最右侧「设置」图标（带 7dp 在线状态小圆点）。
  */
 @Composable
 fun HandworkTabHeader(
@@ -1276,6 +1249,9 @@ fun HandworkTabHeader(
     connectionState: PuarConnectionState,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    pendingTransferCount: Int = 0,
+    hasActiveTransfer: Boolean = false,
+    onOpenTransfer: (() -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val hw = LocalHandworkColors.current
@@ -1288,14 +1264,15 @@ fun HandworkTabHeader(
         is PuarConnectionState.Paused -> hw.textTertiary.copy(alpha = 0.65f)
         PuarConnectionState.Unpaired -> null
     }
+    val transferHighlighted = pendingTransferCount > 0 || hasActiveTransfer
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .background(hw.canvas)
             .statusBarsPadding()
-            .height(60.dp)
-            .padding(start = 20.dp, end = 12.dp),
+            .height(58.dp)
+            .padding(start = 20.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -1312,16 +1289,72 @@ fun HandworkTabHeader(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(1.dp),
         ) {
             if (actions != null) {
                 actions()
             }
 
+            // 无感「快传」全局入口：平时安静灰，有待收或传输时亮起主题色并叠精致小角标
+            if (onOpenTransfer != null) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onOpenTransfer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SwapHoriz,
+                        contentDescription = "打开跨端快传",
+                        tint = if (transferHighlighted) hw.accent else hw.textSecondary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    if (pendingTransferCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = (-2).dp, y = 4.dp)
+                                .clip(CircleShape)
+                                .background(hw.accent)
+                                .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (pendingTransferCount > 99) "99+" else pendingTransferCount.toString(),
+                                color = hw.onAccent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 10.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else if (hasActiveTransfer) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = (-6).dp, y = 6.dp)
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(hw.canvas),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.5.dp)
+                                    .clip(CircleShape)
+                                    .background(hw.accent),
+                            )
+                        }
+                    }
+                }
+            }
+
             // 最右侧固定「设置」图标按钮，右上角叠一颗 7dp 极克制连接状态圆点
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onOpenSettings),
                 contentAlignment = Alignment.Center,
@@ -1330,7 +1363,7 @@ fun HandworkTabHeader(
                     imageVector = Icons.Outlined.Settings,
                     contentDescription = "打开设置中心",
                     tint = hw.textPrimary,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(21.dp),
                 )
                 if (statusDotColor != null) {
                     val animatedDot by animateColorAsState(
@@ -1341,7 +1374,7 @@ fun HandworkTabHeader(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .offset(x = (-7).dp, y = 7.dp)
+                            .offset(x = (-5).dp, y = 6.dp)
                             .size(9.5.dp)
                             .clip(CircleShape)
                             .background(hw.canvas),
@@ -1357,6 +1390,60 @@ fun HandworkTabHeader(
                 }
             }
         }
+    }
+}
+
+/**
+ * 7.1 主页内容区顶部条件性无感快传微提示条：
+ * - 仅在电脑发来待接收文件或存在活跃传输任务时轻柔浮现；平时完全隐藏 0dp！
+ */
+@Composable
+fun TransferIncomingFloatStrip(
+    pendingOutboxCount: Int,
+    activeJobCount: Int,
+    onOpenTransfer: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (pendingOutboxCount <= 0 && activeJobCount <= 0) return
+    val hw = LocalHandworkColors.current
+    val message = if (pendingOutboxCount > 0) {
+        "收到电脑发来的 $pendingOutboxCount 个文件 · 点击接收"
+    } else {
+        "正在传输 $activeJobCount 个文件 · 点击查看"
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(CircleShape)
+            .background(hw.softAccent)
+            .clickable(role = Role.Button, onClick = onOpenTransfer)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.SwapHoriz,
+            contentDescription = null,
+            tint = hw.inkAccent,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = message,
+            color = hw.inkAccent,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "→",
+            color = hw.inkAccent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+        )
     }
 }
 

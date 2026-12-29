@@ -1,11 +1,259 @@
 import AVKit
+import ImageIO
 import PuarShared
 import SwiftUI
 import UIKit
 
-// ─── 一、跨端剪贴板与常用片段工作台（对标 Paste / Maccy / Raycast，单击即用）
+// ─── 一、剪贴板高清原图后台限流拉取与内存缓存中心（彻底根治 24KB 缩略图模糊马赛克）
 
-/// Puar iOS 剪贴板主工作台：极简顶栏 + 单行分段与搜索 + 单击即复制的高辨识度语义卡片流。
+/// 主线程隔离的剪贴板高清原图降采样缓存与 3 并发局域网静默拉取调度中心。
+@MainActor
+private final class ClipMediaImageCenter {
+    static let shared = ClipMediaImageCenter()
+
+    private let memoryCache = NSCache<NSString, UIImage>()
+    private var inFlightDownloads: [String: Task<URL?, Never>] = [:]
+    private var activeDownloads: Int = 0
+    private let maxConcurrentDownloads: Int = 3
+    private var pendingWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private init() {
+        memoryCache.countLimit = 120
+        memoryCache.totalCostLimit = 64 * 1024 * 1024
+    }
+
+    /// 同步读取已缓存的高清降采样原图（保障列表滚动零闪烁）。
+    func cachedImage(for mediaId: String) -> UIImage? {
+        memoryCache.object(forKey: mediaId as NSString)
+    }
+
+    /// 将本地高清原图在后台降采样至最高 1280px 并写入内存缓存。
+    func loadDownsampledLocalImage(mediaId: String, fileURL: URL, maxPixelSize: Int = 1280) async -> UIImage? {
+        if let hit = cachedImage(for: mediaId) {
+            return hit
+        }
+        guard let cgImage = await Self.downsampleImage(at: fileURL, maxPixelSize: maxPixelSize) else {
+            return nil
+        }
+        let uiImg = UIImage(cgImage: cgImage)
+        let cost = max(1, cgImage.bytesPerRow * cgImage.height)
+        memoryCache.setObject(uiImg, forKey: mediaId as NSString, cost: cost)
+        return uiImg
+    }
+
+    /// 若本地尚无原图且已连接电脑，按最多 3 并发限流自动从局域网静默拉取原图并缓存解码。
+    func fetchAndDecodeOriginalImage(
+        entry: SyncClipEntry,
+        viewModel: PuarMobileViewModel,
+        maxPixelSize: Int = 1280
+    ) async -> UIImage? {
+        guard let mediaId = entry.mediaId, PuarFormatters.isSafeMediaFileName(mediaId) else {
+            return nil
+        }
+        if let hit = cachedImage(for: mediaId) {
+            return hit
+        }
+
+        let localURL = viewModel.sharedStorage.clipboardMediaDirURL
+            .appendingPathComponent(mediaId, isDirectory: false)
+        if FileManager.default.fileExists(atPath: localURL.path) {
+            return await loadDownsampledLocalImage(mediaId: mediaId, fileURL: localURL, maxPixelSize: maxPixelSize)
+        }
+
+        // 仅当电脑已在线连接时发起静默局域网原图拉取
+        guard case .connected = viewModel.connectionState else {
+            return nil
+        }
+
+        let downloadedURL = await downloadWithConcurrencyLimit(mediaId: mediaId) {
+            await viewModel.resolveOrDownloadClipMediaURL(for: entry)
+        }
+        guard let validURL = downloadedURL,
+              FileManager.default.fileExists(atPath: validURL.path) else {
+            return nil
+        }
+        return await loadDownsampledLocalImage(mediaId: mediaId, fileURL: validURL, maxPixelSize: maxPixelSize)
+    }
+
+    private func downloadWithConcurrencyLimit(
+        mediaId: String,
+        operation: @escaping @MainActor () async -> URL?
+    ) async -> URL? {
+        if let existing = inFlightDownloads[mediaId] {
+            return await existing.value
+        }
+
+        let task = Task<URL?, Never> { @MainActor [weak self] in
+            guard let self else { return nil }
+            await self.acquireSlot()
+            defer { self.releaseSlot() }
+            return await operation()
+        }
+        inFlightDownloads[mediaId] = task
+        let result = await task.value
+        inFlightDownloads[mediaId] = nil
+        return result
+    }
+
+    private func acquireSlot() async {
+        if activeDownloads < maxConcurrentDownloads {
+            activeDownloads += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            pendingWaiters.append(continuation)
+        }
+    }
+
+    private func releaseSlot() {
+        if !pendingWaiters.isEmpty {
+            let next = pendingWaiters.removeFirst()
+            next.resume()
+        } else {
+            activeDownloads = max(0, activeDownloads - 1)
+        }
+    }
+
+    nonisolated private static func downsampleImage(at fileURL: URL, maxPixelSize: Int) async -> CGImage? {
+        await Task.detached(priority: .userInitiated) {
+            let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, sourceOptions as CFDictionary) else {
+                return nil
+            }
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+        }.value
+    }
+}
+
+/// 剪贴板图片/视频超清原图预览容器（可见时自动限流拉取高清原图并无缝替换模糊缩略图）。
+private struct ClipMediaAsyncPreviewView: View {
+    let entry: SyncClipEntry
+    let isVideo: Bool
+    let isDownloadingVideo: Bool
+    @Bindable var viewModel: PuarMobileViewModel
+    let onTap: (UIImage?) -> Void
+
+    @State private var highResImage: UIImage?
+    @State private var isFetchingOriginal: Bool = false
+
+    private var fallbackThumbImage: UIImage? {
+        guard let base64 = entry.thumbnailBase64,
+              let data = Data(base64Encoded: base64) else {
+            return nil
+        }
+        return UIImage(data: data)
+    }
+
+    private var cachedHighRes: UIImage? {
+        guard !isVideo, let mediaId = entry.mediaId else { return nil }
+        return ClipMediaImageCenter.shared.cachedImage(for: mediaId)
+    }
+
+    private var displayImage: UIImage? {
+        highResImage ?? cachedHighRes ?? fallbackThumbImage
+    }
+
+    var body: some View {
+        Button {
+            onTap(displayImage)
+        } label: {
+            ZStack {
+                if let uiImg = displayImage {
+                    Image(uiImage: uiImg)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 184)
+                        .clipped()
+                } else {
+                    VStack(spacing: 6) {
+                        Image(systemName: isVideo ? "film" : "photo")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(HandworkStyle.textTertiary)
+                        Text(verbatim: isVideo ? "轻点播放视频" : "轻点查看高清原图")
+                            .font(HandworkStyle.caption)
+                            .foregroundStyle(HandworkStyle.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 124)
+                    .background(HandworkStyle.pillTrack)
+                }
+
+                if isDownloadingVideo {
+                    Circle()
+                        .fill(.black.opacity(0.50))
+                        .frame(width: 44, height: 44)
+                        .overlay { ProgressView().tint(.white) }
+                } else if isVideo {
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 44, height: 44)
+                        .overlay {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                                .offset(x: 1.5)
+                        }
+                        .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                }
+
+                if isFetchingOriginal && !isVideo {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.white)
+                                .padding(6)
+                                .background(.black.opacity(0.38), in: Circle())
+                                .padding(8)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+            .clipShape(HandworkStyle.shape(14))
+        }
+        .buttonStyle(.plain)
+        .task(id: "\(entry.id)_\(entry.mediaId ?? "")_\(viewModel.connectionState.isConnectedFlag)") {
+            guard !isVideo else { return }
+            if let cached = cachedHighRes {
+                highResImage = cached
+                return
+            }
+            isFetchingOriginal = true
+            let loaded = await ClipMediaImageCenter.shared.fetchAndDecodeOriginalImage(
+                entry: entry,
+                viewModel: viewModel,
+                maxPixelSize: 1280
+            )
+            isFetchingOriginal = false
+            if let loaded {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    highResImage = loaded
+                }
+            }
+        }
+    }
+}
+
+private extension PuarConnectionState {
+    var isConnectedFlag: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+}
+
+// ─── 二、跨端剪贴板与常用片段工作台（20pt 无框纯白大圆角浮卡 + 单击即用）
+
+/// Puar iOS 剪贴板主工作台：极简顶栏 + 无框浮选分段与胶囊搜索 + 单击即复制的高清语义卡片流。
 struct ClipboardTabView: View {
     private enum ClipboardSection: Int, CaseIterable, Hashable {
         case mac = 0
@@ -29,6 +277,7 @@ struct ClipboardTabView: View {
 
     @Bindable var viewModel: PuarMobileViewModel
     var onOpenSettings: () -> Void = {}
+    var onOpenTransfer: () -> Void = {}
     var onOpenPairing: () -> Void = {}
     var onOpenKeyboardGuide: () -> Void = {}
 
@@ -85,10 +334,12 @@ struct ClipboardTabView: View {
 
         NavigationStack {
             VStack(spacing: 0) {
-                // ① 极简顶栏：「剪贴板」 + 一键投送当前剪贴板 + 设置
                 PuarTabTopBar(
                     title: "剪贴板",
                     connectionState: viewModel.connectionState,
+                    transferPendingCount: viewModel.outboxItems.count,
+                    hasActiveTransfer: viewModel.transferJobs.contains { $0.status == .running || $0.status == .queued },
+                    onOpenTransfer: onOpenTransfer,
                     onOpenSettings: onOpenSettings
                 ) {
                     PuarToolbarIconButton(
@@ -99,8 +350,7 @@ struct ClipboardTabView: View {
                     }
                 }
 
-                // ② 紧凑头部：单行来源分段 + 搜索框
-                VStack(spacing: 9) {
+                VStack(spacing: 10) {
                     HandworkSegmentedPicker(
                         options: [
                             .init(
@@ -136,11 +386,16 @@ struct ClipboardTabView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 2)
-                .padding(.bottom, 10)
+                .padding(.bottom, 12)
 
-                // ③ 主内容卡片流（85%+ 屏效）
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 9) {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        PuarIncomingTransferStrip(
+                            pendingCount: viewModel.outboxItems.count,
+                            activeJobCount: viewModel.transferJobs.filter { $0.status == .running || $0.status == .queued }.count,
+                            onTap: onOpenTransfer
+                        )
+
                         conditionalTopNotice
 
                         sectionContentStream
@@ -184,7 +439,7 @@ struct ClipboardTabView: View {
         }
     }
 
-    // ─── 二、条件性单行轻提示（仅未绑定、凭证失效或电脑未开启同步时展示）
+    // ─── 条件性轻提示与底部键盘提示
 
     @ViewBuilder
     private var conditionalTopNotice: some View {
@@ -220,7 +475,6 @@ struct ClipboardTabView: View {
         }
     }
 
-    /// 列表最底部的极克制可关闭速贴键盘无框轻引导浮卡。
     private var keyboardFooterTipBanner: some View {
         let shape = HandworkStyle.shape(16)
         let hairline = HandworkStyle.hairline(displayScale)
@@ -263,21 +517,17 @@ struct ClipboardTabView: View {
         .padding(.vertical, 11)
         .background {
             shape.fill(HandworkStyle.surface)
-                .shadow(
-                    color: HandworkStyle.shadowColor(for: scheme),
-                    radius: 7,
-                    y: 2
-                )
+                .shadow(color: HandworkStyle.shadowColor(for: scheme), radius: 7, y: 2)
         }
         .overlay {
             if scheme == .dark {
-                shape.strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+                shape.strokeBorder(Color.white.opacity(0.05), lineWidth: hairline)
                     .allowsHitTesting(false)
             }
         }
     }
 
-    // ─── 三、主内容流分发
+    // ─── 主内容流分发
 
     @ViewBuilder
     private var sectionContentStream: some View {
@@ -323,7 +573,7 @@ struct ClipboardTabView: View {
                     )
                 }
             }
-            .padding(.top, 28)
+            .padding(.top, 36)
         } else {
             ForEach(items) { entry in
                 semanticClipCard(for: entry)
@@ -331,7 +581,7 @@ struct ClipboardTabView: View {
         }
     }
 
-    // ─── 四、高辨识度清爽卡片流（单击即复制/预览，右上角轻巧更多菜单）
+    // ─── 5 类高辨识度 20pt 无框浮卡
 
     @ViewBuilder
     private func semanticClipCard(for entry: SyncClipEntry) -> some View {
@@ -388,14 +638,14 @@ struct ClipboardTabView: View {
         }
     }
 
-    /// 2. 链接：靛蓝微标 + 清晰域名 + URL + 单击即复制。
+    /// 2. 链接：无框淡靛蓝域名胶囊 + URL + 单击即复制。
     private func linkClipCardContent(
         entry: SyncClipEntry,
         url: URL,
         domain: String,
         semanticKind: ClipSemanticKind
     ) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
                     Image(systemName: "link")
@@ -405,7 +655,7 @@ struct ClipboardTabView: View {
                         .lineLimit(1)
                 }
                 .foregroundStyle(HandworkStyle.Clip.linkInk)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 8.5)
                 .padding(.vertical, 3)
                 .background(HandworkStyle.Clip.linkTint, in: Capsule())
 
@@ -420,7 +670,7 @@ struct ClipboardTabView: View {
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(HandworkStyle.textPrimary)
                 .lineLimit(3)
-                .lineSpacing(2)
+                .lineSpacing(2.5)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .contentShape(Rectangle())
@@ -430,36 +680,32 @@ struct ClipboardTabView: View {
         }
     }
 
-    /// 3. 图片与视频：清爽圆角预览图，点击进灯箱/播放器，右侧提供轻巧一键复制原图图标按钮。
+    /// 3. 图片与视频：彻底去掉多余暖黄「图片」药丸，直接清爽展示超清原图 + 底部极简元信息与一键复制图标。
     private func mediaClipCardContent(
         entry: SyncClipEntry,
         isVideo: Bool,
         semanticKind: ClipSemanticKind
     ) -> some View {
-        let previewImage = loadClipPreviewImage(for: entry)
         let sizeText = (entry.mediaSize ?? 0) > 0 ? PuarFormatters.formatBytes(entry.mediaSize ?? 0) : nil
-        let isDownloadingThis = (downloadingMediaEntryId == entry.id)
 
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 10) {
+            ClipMediaAsyncPreviewView(
+                entry: entry,
+                isVideo: isVideo,
+                isDownloadingVideo: downloadingMediaEntryId == entry.id,
+                viewModel: viewModel
+            ) { currentPreview in
+                handleTapMediaPreview(entry: entry, isVideo: isVideo, fallbackImage: currentPreview)
+            }
+
             HStack(spacing: 6) {
-                HStack(spacing: 3.5) {
-                    Image(systemName: isVideo ? "video.fill" : "photo")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(isVideo ? "视频" : "图片")
-                        .font(.system(size: 11.5, weight: .semibold))
-                }
-                .foregroundStyle(HandworkStyle.Clip.imageInk)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(HandworkStyle.Clip.imageTint, in: Capsule())
+                entryMetaCaption(entry: entry)
 
                 if let sizeText {
-                    Text(sizeText)
+                    Text("· \(sizeText)")
                         .font(.system(size: 11.5).monospacedDigit())
                         .foregroundStyle(HandworkStyle.textTertiary)
                 }
-
-                entryMetaCaption(entry: entry)
 
                 Spacer(minLength: 4)
 
@@ -471,7 +717,7 @@ struct ClipboardTabView: View {
                         Image(systemName: "doc.on.doc")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(HandworkStyle.inkAccent)
-                            .frame(width: 28, height: 28)
+                            .frame(width: 30, height: 30)
                             .background(HandworkStyle.softAccent, in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -480,57 +726,10 @@ struct ClipboardTabView: View {
 
                 cardMoreMenuButton(entry: entry, semanticKind: semanticKind)
             }
-
-            Button {
-                handleTapMediaPreview(entry: entry, isVideo: isVideo, fallbackImage: previewImage)
-            } label: {
-                ZStack {
-                    if let uiImg = previewImage {
-                        Image(uiImage: uiImg)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 152)
-                            .clipped()
-                    } else {
-                        VStack(spacing: 6) {
-                            Image(systemName: isVideo ? "film" : "photo")
-                                .font(.system(size: 22, weight: .medium))
-                                .foregroundStyle(HandworkStyle.Clip.imageInk)
-                            Text(verbatim: entry.mediaFileName ?? (isVideo ? "轻点播放视频" : "轻点查看高清原图"))
-                                .font(HandworkStyle.caption)
-                                .foregroundStyle(HandworkStyle.textSecondary)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 110)
-                        .background(HandworkStyle.Clip.imageTint.opacity(0.4))
-                    }
-
-                    if isDownloadingThis {
-                        Circle()
-                            .fill(.black.opacity(0.5))
-                            .frame(width: 42, height: 42)
-                            .overlay { ProgressView().tint(.white) }
-                    } else if isVideo {
-                        Circle()
-                            .fill(.black.opacity(0.52))
-                            .frame(width: 42, height: 42)
-                            .overlay {
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .offset(x: 1.5)
-                            }
-                    }
-                }
-                .clipShape(HandworkStyle.shape(14))
-            }
-            .buttonStyle(.plain)
         }
     }
 
-    /// 4. 文本与代码：智能识别代码片段呈现无框微灰等宽圆角视窗，单击整张卡片即复制。
+    /// 4. 文本与代码：智能识别代码呈现无框微灰等宽圆角视窗，单击即复制。
     private func textOrCodeClipCardContent(
         entry: SyncClipEntry,
         semanticKind: ClipSemanticKind
@@ -551,7 +750,7 @@ struct ClipboardTabView: View {
                     .foregroundStyle(HandworkStyle.textSecondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(HandworkStyle.softFill, in: Capsule())
+                    .background(HandworkStyle.pillTrack, in: Capsule())
                 }
 
                 entryMetaCaption(entry: entry)
@@ -637,13 +836,14 @@ struct ClipboardTabView: View {
                 Label("复制原图", systemImage: "doc.on.doc")
             }
             Button {
-                handleTapMediaPreview(entry: entry, isVideo: false, fallbackImage: loadClipPreviewImage(for: entry))
+                let fallback = entry.mediaId.flatMap { ClipMediaImageCenter.shared.cachedImage(for: $0) }
+                handleTapMediaPreview(entry: entry, isVideo: false, fallbackImage: fallback)
             } label: {
                 Label("全屏查看原图", systemImage: "arrow.up.left.and.arrow.down.right")
             }
         case .video:
             Button {
-                handleTapMediaPreview(entry: entry, isVideo: true, fallbackImage: loadClipPreviewImage(for: entry))
+                handleTapMediaPreview(entry: entry, isVideo: true, fallbackImage: nil)
             } label: {
                 Label("播放视频", systemImage: "play.fill")
             }
@@ -680,7 +880,7 @@ struct ClipboardTabView: View {
         }
     }
 
-    // ─── 五、常用片段专区（轻分组胶囊筛选 + 单击即复制）
+    // ─── 常用片段专区
 
     @ViewBuilder
     private var snippetsSectionView: some View {
@@ -692,11 +892,11 @@ struct ClipboardTabView: View {
                 actionTitle: "刷新同步状态",
                 action: { Task { await viewModel.syncClipboardNow(silent: false) } }
             )
-            .padding(.top, 28)
+            .padding(.top, 36)
         } else {
             if !viewModel.clipboardSnapshot.snippetGroups.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6.5) {
+                    HStack(spacing: 7) {
                         HandworkFilterPill(
                             title: "全部",
                             isSelected: selectedGroupId == nil,
@@ -719,7 +919,7 @@ struct ClipboardTabView: View {
                             }
                         }
                     }
-                    .padding(.vertical, 1)
+                    .padding(.vertical, 2)
                 }
             }
 
@@ -747,7 +947,7 @@ struct ClipboardTabView: View {
                         )
                     }
                 }
-                .padding(.top, 28)
+                .padding(.top, 36)
             } else {
                 ForEach(filteredSnippets) { snip in
                     snippetCard(for: snip)
@@ -836,7 +1036,7 @@ struct ClipboardTabView: View {
         }
     }
 
-    // ─── 六、共用辅助工具
+    // ─── 共用辅助工具
 
     private func entryMetaCaption(entry: SyncClipEntry) -> some View {
         HStack(spacing: 4) {
@@ -865,24 +1065,9 @@ struct ClipboardTabView: View {
         return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 
-    private func loadClipPreviewImage(for entry: SyncClipEntry) -> UIImage? {
-        if entry.kind.lowercased() == SyncClipEntry.kindImage,
-           let cachedURL = localCachedMediaURL(for: entry),
-           let data = try? Data(contentsOf: cachedURL),
-           let fullImage = UIImage(data: data) {
-            return fullImage
-        }
-        if let base64 = entry.thumbnailBase64,
-           let data = Data(base64Encoded: base64),
-           let thumb = UIImage(data: data) {
-            return thumb
-        }
-        return nil
-    }
-
     private func handleTapMediaPreview(entry: SyncClipEntry, isVideo: Bool, fallbackImage: UIImage?) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        let title = entry.mediaFileName ?? "\(entry.deviceName) · \(isVideo ? "剪贴板视频" : "剪贴板原图")"
+        let title = "\(entry.deviceName) · \(isVideo ? "剪贴板视频" : "剪贴板原图")"
 
         if !isVideo {
             activeLightbox = ClipImageLightboxItem(
@@ -948,7 +1133,6 @@ struct ClipboardTabView: View {
         }
     }
 
-    /// 启发式识别常见代码片段、结构化数据或终端命令，用于呈现清晰等宽视窗。
     private static func looksLikeCodeSnippet(_ text: String) -> Bool {
         guard text.count >= 12 else { return false }
         if text.hasPrefix("{") && text.hasSuffix("}") && text.contains(":") { return true }
@@ -981,7 +1165,7 @@ struct ClipboardTabView: View {
     }
 }
 
-// ─── 七、剪贴板视频内联播放器抽屉
+// ─── 三、剪贴板视频内联播放器抽屉
 
 private struct ClipInlineVideoPlayerSheet: View {
     let title: String

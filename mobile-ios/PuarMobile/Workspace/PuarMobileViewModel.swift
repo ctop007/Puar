@@ -26,7 +26,10 @@ final class PuarMobileViewModel {
     var isSyncingClipboard: Bool = false
     var toastMessage: String?
 
-    var selectedMainTab: Int = 0
+    /// 当前选中的主标签页（2 = 笔记默认首屏、1 = 待办、3 = 剪贴板）。
+    var selectedMainTab: Int = 2
+    /// 是否弹出按需唤起的无感局域网快传工作台。
+    var showTransferSheet: Bool = false
     var jumpToNoteId: String?
 
     private var storedDeskRecords: [StoredDeskRecord] = []
@@ -275,7 +278,7 @@ final class PuarMobileViewModel {
     /// 处理外部 URL（扫码配对 `puardrop://pair?...` 或从其他应用「分享到 Puar」传入的本地文件）。
     func handleIncomingURL(_ url: URL) {
         if url.isFileURL {
-            selectedMainTab = 0
+            showTransferSheet = true
             let accessed = url.startAccessingSecurityScopedResource()
             let stagedDir = FileManager.default.temporaryDirectory.appendingPathComponent("PuarIncomingShare", isDirectory: true)
             try? FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)

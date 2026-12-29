@@ -274,10 +274,6 @@ private struct NoteMediaSquareThumbnailView: View {
         }
         .frame(width: side, height: side)
         .clipShape(shape)
-        .overlay {
-            shape.strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                .allowsHitTesting(false)
-        }
         .task(id: "\(fileName)_\(localFileURL != nil)") {
             loadFinished = false
             guard let fileURL = localFileURL else {
@@ -302,6 +298,7 @@ private struct NoteMediaSquareThumbnailView: View {
 struct NotesTabView: View {
     @Bindable var viewModel: PuarMobileViewModel
     var onOpenSettings: () -> Void = {}
+    var onOpenTransfer: () -> Void = {}
 
     @Bindable private var themeManager = HandworkThemeManager.shared
     @AppStorage("puar.notes.layoutMode") private var layoutModeRaw: String = NoteLayoutMode.masonry.rawValue
@@ -443,6 +440,9 @@ struct NotesTabView: View {
                 PuarTabTopBar(
                     title: "笔记",
                     connectionState: viewModel.connectionState,
+                    transferPendingCount: viewModel.outboxItems.count,
+                    hasActiveTransfer: viewModel.transferJobs.contains { $0.status == .running || $0.status == .queued },
+                    onOpenTransfer: onOpenTransfer,
                     onOpenSettings: onOpenSettings
                 ) {
                     PuarToolbarIconButton(
@@ -488,9 +488,9 @@ struct NotesTabView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 17, weight: .medium))
+                            .font(.system(size: 16.5, weight: .medium))
                             .foregroundStyle(HandworkStyle.textSecondary)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
                             .contentShape(Circle())
                     }
                     .accessibilityLabel("排序与同步笔记")
@@ -511,7 +511,13 @@ struct NotesTabView: View {
                 .padding(.bottom, 12)
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        PuarIncomingTransferStrip(
+                            pendingCount: viewModel.outboxItems.count,
+                            activeJobCount: viewModel.transferJobs.filter { $0.status == .running || $0.status == .queued }.count,
+                            onTap: onOpenTransfer
+                        )
+
                         if filteredNotes.isEmpty {
                             emptyNotesView
                                 .padding(.top, 44)
@@ -678,7 +684,7 @@ struct NotesTabView: View {
             .clipShape(shape)
             .overlay {
                 if scheme == .dark {
-                    shape.strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+                    shape.strokeBorder(Color.white.opacity(0.05), lineWidth: hairline)
                         .allowsHitTesting(false)
                 }
             }
@@ -1051,7 +1057,9 @@ private struct NoteImmersionWorkspaceView: View {
     @State private var isAddingTag: Bool = false
     @State private var newTagText: String = ""
 
-    // 相册与相机媒体采集状态
+    // 相册与相机媒体采集状态（通过单个极简媒体菜单统一唤起）
+    @State private var showPhotoPicker: Bool = false
+    @State private var showVideoPicker: Bool = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var selectedVideoItem: PhotosPickerItem? = nil
     @State private var isImportingMedia: Bool = false
@@ -1111,13 +1119,18 @@ private struct NoteImmersionWorkspaceView: View {
         MarkdownMediaParser.extractInlineTags(from: bodyText, existingTags: tags)
     }
 
-    /// 预计算好每个任务清单项精确序号的结构化渲染块数组。
+    /// 预计算好每个任务清单项精确序号的结构化渲染块数组（自动过滤已在顶部标签栏展示的纯 `#tag` 重复行）。
     private var indexedBlocks: [IndexedMarkdownBlock] {
         let parsed = MarkdownMediaParser.parseBlocks(bodyText)
+        let knownTagSet = Set(combinedDisplayTags.map { $0.lowercased() })
         var cursor = 0
         var result: [IndexedMarkdownBlock] = []
         result.reserveCapacity(parsed.count)
         for (idx, block) in parsed.enumerated() {
+            if case let .paragraph(text) = block,
+               Self.isPureTagsOnlyLine(text, knownTags: knownTagSet) {
+                continue
+            }
             if case .taskItem = block {
                 result.append(IndexedMarkdownBlock(id: idx, block: block, taskIndex: cursor))
                 cursor += 1
@@ -1126,6 +1139,20 @@ private struct NoteImmersionWorkspaceView: View {
             }
         }
         return result
+    }
+
+    /// 判断某段文本是否仅为顶部已展示的纯 `#标签` 组合行，避免阅读态底部重复出现。
+    private static func isPureTagsOnlyLine(_ raw: String, knownTags: Set<String>) -> Bool {
+        guard !knownTags.isEmpty else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.contains("#") else { return false }
+        let tokens = trimmed.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return false }
+        return tokens.allSatisfy { token in
+            guard token.hasPrefix("#"), token.count > 1 else { return false }
+            let clean = String(token.dropFirst()).lowercased()
+            return knownTags.contains(clean)
+        }
     }
 
     var body: some View {
@@ -1169,6 +1196,17 @@ private struct NoteImmersionWorkspaceView: View {
                 await importPickedVideo(item)
             }
         }
+        .photosPicker(
+            isPresented: $showPhotoPicker,
+            selection: $selectedPhotoItems,
+            maxSelectionCount: 6,
+            matching: .images
+        )
+        .photosPicker(
+            isPresented: $showVideoPicker,
+            selection: $selectedVideoItem,
+            matching: .videos
+        )
         .sheet(isPresented: $showCameraCapture) {
             CameraMediaPickerRepresentable(captureVideo: cameraCaptureVideo) { result in
                 showCameraCapture = false
@@ -1385,12 +1423,9 @@ private struct NoteImmersionWorkspaceView: View {
         }
     }
 
-    /// 编辑态交互式标签胶囊流与更新时间微字（支持点击叉号移除与内联新增标签胶囊）。
+    /// 编辑态交互式标签胶囊流与更新时间微字（全无边框柔和风格）。
     private var interactiveTagFlowSection: some View {
-        let hairline = HandworkStyle.hairline(scale)
-
-        return NoteTagFlowLayout(horizontalSpacing: 6.5, verticalSpacing: 6.5) {
-            // 更新时间微字
+        NoteTagFlowLayout(horizontalSpacing: 6.5, verticalSpacing: 6.5) {
             HStack(spacing: 4) {
                 Image(systemName: "clock")
                     .font(.system(size: 10.5))
@@ -1401,7 +1436,6 @@ private struct NoteImmersionWorkspaceView: View {
             .padding(.trailing, 4)
             .padding(.vertical, 4)
 
-            // 已添加的圆润松绿标签胶囊（带 × 移除小按钮）
             ForEach(tags, id: \.self) { tag in
                 HStack(spacing: 4) {
                     Text("#\(tag)")
@@ -1412,7 +1446,7 @@ private struct NoteImmersionWorkspaceView: View {
                         removeTag(tag)
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(HandworkStyle.inkAccent.opacity(0.75))
                             .frame(width: 15, height: 15)
                             .background(HandworkStyle.surface.opacity(0.65), in: Circle())
@@ -1420,17 +1454,12 @@ private struct NoteImmersionWorkspaceView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("移除标签 \(tag)")
                 }
-                .padding(.leading, 9)
+                .padding(.leading, 9.5)
                 .padding(.trailing, 5)
-                .padding(.vertical, 4)
+                .padding(.vertical, 4.5)
                 .background(HandworkStyle.softAccent, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(HandworkStyle.accent.opacity(0.30), lineWidth: hairline)
-                }
             }
 
-            // 灵动「+ 添加标签」小胶囊与紧凑内联输入框
             if isAddingTag {
                 HStack(spacing: 4) {
                     Text("#")
@@ -1451,7 +1480,7 @@ private struct NoteImmersionWorkspaceView: View {
                         commitPendingTagInputIfAny()
                     } label: {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 14))
+                            .font(.system(size: 14.5))
                             .foregroundStyle(HandworkStyle.accent)
                     }
                     .buttonStyle(.plain)
@@ -1463,19 +1492,15 @@ private struct NoteImmersionWorkspaceView: View {
                         isNewTagFocused = false
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13.5))
+                            .font(.system(size: 14))
                             .foregroundStyle(HandworkStyle.textTertiary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("取消添加标签")
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(HandworkStyle.canvas, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(HandworkStyle.accent.opacity(0.75), lineWidth: 1.1)
-                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4.5)
+                .background(HandworkStyle.pillTrack, in: Capsule())
             } else {
                 Button {
                     UISelectionFeedbackGenerator().selectionChanged()
@@ -1490,30 +1515,26 @@ private struct NoteImmersionWorkspaceView: View {
                             .font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(HandworkStyle.textSecondary)
-                    .padding(.horizontal, 9.5)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 4.5)
-                    .background(HandworkStyle.softFill, in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                    }
+                    .background(HandworkStyle.pillTrack, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
     }
 
-    /// 贴合键盘上方的悬浮毛玻璃圆角单行创作工具条（大幅释放写作视野；已插媒体按需折叠展开）。
+    /// 极简悬浮毛玻璃圆角工具条：1 个统一媒体插入菜单图标 + 纯图标 Markdown 快捷排版工具。
     private var floatingBottomCreationDock: some View {
         let refs = currentMediaRefs
-        let barShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let barShape = Capsule()
 
         return VStack(spacing: 8) {
             if !refs.isEmpty && isFilmstripExpanded {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(refs, id: \.path) { ref in
-                            insertedMediaFilmstripCell(for: ref)
+                        ForEach(Array(refs.enumerated()), id: \.element.path) { index, ref in
+                            insertedMediaFilmstripCell(for: ref, index: index + 1)
                         }
                     }
                     .padding(.horizontal, 10)
@@ -1524,79 +1545,68 @@ private struct NoteImmersionWorkspaceView: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            HStack(spacing: 6) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        syntaxKeycapButton("H1") { insertLinePrefix("# ") }
-                        syntaxKeycapButton("H2") { insertLinePrefix("## ") }
-                        syntaxKeycapButton("B", boldFont: true) { insertInlineSnippet("**重点**") }
-                        syntaxKeycapButton("清单", symbol: "checklist") { insertLinePrefix("- [ ] ") }
-                        syntaxKeycapButton("引用", symbol: "text.quote") { insertLinePrefix("> ") }
-                        syntaxKeycapButton("代码", symbol: "chevron.left.forwardslash.chevron.right") {
-                            insertBlockSnippet("```swift\n\n```")
-                        }
-                        syntaxKeycapButton("分割线") { insertBlockSnippet("---") }
+            HStack(spacing: 4) {
+                // 统一媒体插入入口：单图标弹出相册图片 / 拍照 / 相册视频 / 录像
+                Menu {
+                    Button {
+                        showPhotoPicker = true
+                    } label: {
+                        Label("从相册选图", systemImage: "photo.on.rectangle")
+                    }
 
-                        PhotosPicker(
-                            selection: $selectedPhotoItems,
-                            maxSelectionCount: 6,
-                            matching: .images
-                        ) {
-                            MediaToolbarCapsuleView(
-                                title: "插图",
-                                symbol: "photo",
-                                tone: .media
-                            )
-                        }
-                        .disabled(isImportingMedia)
+                    Button {
+                        showVideoPicker = true
+                    } label: {
+                        Label("从相册选视频", systemImage: "film")
+                    }
 
-                        PhotosPicker(
-                            selection: $selectedVideoItem,
-                            matching: .videos
-                        ) {
-                            MediaToolbarCapsuleView(
-                                title: "视频",
-                                symbol: "film",
-                                tone: .accent
-                            )
-                        }
-                        .disabled(isImportingMedia)
-
-                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                            Button {
-                                cameraCaptureVideo = false
-                                showCameraCapture = true
-                            } label: {
-                                MediaToolbarCapsuleView(
-                                    title: "拍照",
-                                    symbol: "camera",
-                                    tone: .media
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isImportingMedia)
-
-                            Button {
-                                cameraCaptureVideo = true
-                                showCameraCapture = true
-                            } label: {
-                                MediaToolbarCapsuleView(
-                                    title: "录像",
-                                    symbol: "video",
-                                    tone: .accent
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isImportingMedia)
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        Divider()
+                        Button {
+                            cameraCaptureVideo = false
+                            showCameraCapture = true
+                        } label: {
+                            Label("拍摄照片", systemImage: "camera")
                         }
 
+                        Button {
+                            cameraCaptureVideo = true
+                            showCameraCapture = true
+                        } label: {
+                            Label("录制视频", systemImage: "video")
+                        }
+                    }
+                } label: {
+                    ZStack {
                         if isImportingMedia {
                             ProgressView()
                                 .controlSize(.mini)
-                                .padding(.horizontal, 6)
+                                .tint(HandworkStyle.inkAccent)
+                        } else {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(HandworkStyle.accent)
                         }
                     }
-                    .padding(.vertical, 1)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Circle())
+                }
+                .disabled(isImportingMedia)
+                .accessibilityLabel("插入照片或视频")
+
+                // 极简纯图标 Markdown 工具条
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        toolbarTextIconButton("H1", accessibility: "一级标题") { insertLinePrefix("# ") }
+                        toolbarTextIconButton("H2", accessibility: "二级标题") { insertLinePrefix("## ") }
+                        toolbarSymbolButton("bold", accessibility: "加粗") { insertInlineSnippet("**重点**") }
+                        toolbarSymbolButton("checklist", accessibility: "任务清单") { insertLinePrefix("- [ ] ") }
+                        toolbarSymbolButton("text.quote", accessibility: "引用块") { insertLinePrefix("> ") }
+                        toolbarSymbolButton("chevron.left.forwardslash.chevron.right", accessibility: "代码块") {
+                            insertBlockSnippet("```swift\n\n```")
+                        }
+                        toolbarSymbolButton("minus", accessibility: "分割线") { insertBlockSnippet("---") }
+                    }
                 }
 
                 if !refs.isEmpty {
@@ -1608,7 +1618,7 @@ private struct NoteImmersionWorkspaceView: View {
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: isFilmstripExpanded ? "photo.stack.fill" : "photo.stack")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                             Text(String(refs.count))
                                 .font(.system(size: 11, weight: .bold).monospacedDigit())
                         }
@@ -1616,7 +1626,7 @@ private struct NoteImmersionWorkspaceView: View {
                         .padding(.horizontal, 9)
                         .frame(height: 30)
                         .background(
-                            isFilmstripExpanded ? HandworkStyle.softAccent : HandworkStyle.softFill,
+                            isFilmstripExpanded ? HandworkStyle.softAccent : HandworkStyle.pillTrack,
                             in: Capsule()
                         )
                     }
@@ -1631,42 +1641,80 @@ private struct NoteImmersionWorkspaceView: View {
                         isNewTagFocused = false
                     } label: {
                         Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(HandworkStyle.textSecondary)
-                            .frame(width: 30, height: 30)
-                            .background(HandworkStyle.softFill, in: Circle())
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("收起软键盘")
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 8)
             .frame(height: 44)
             .background(.ultraThinMaterial, in: barShape)
             .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.top, 4)
         .padding(.bottom, 8)
     }
 
-    /// 胶片条单枚五十四点圆角媒体缩略图（点击全屏预览，右上角小删除角标，长按支持复制引用语法）。
-    private func insertedMediaFilmstripCell(for ref: SyncMediaRef) -> some View {
+    private func toolbarSymbolButton(
+        _ symbol: String,
+        accessibility: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 14.5, weight: .medium))
+                .foregroundStyle(HandworkStyle.textPrimary)
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibility)
+    }
+
+    private func toolbarTextIconButton(
+        _ label: String,
+        accessibility: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Text(label)
+                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                .foregroundStyle(HandworkStyle.textPrimary)
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibility)
+    }
+
+    /// 胶片条单枚五十四点圆角媒体缩略图（严禁暴露底层 UUID 文件名，全程使用可读中文标题）。
+    private func insertedMediaFilmstripCell(for ref: SyncMediaRef, index: Int) -> some View {
         let isVideo = ref.mimeType.lowercased().hasPrefix("video/")
             || MarkdownMediaParser.isVideoReference(altText: "", fileName: ref.fileName)
-        let markdownSyntax = "![\(isVideo ? "video" : "图片")](\(ref.path))"
+        let friendlyTitle = isVideo ? "图床视频 \(index)" : "图床图片 \(index)"
 
         return ZStack(alignment: .topTrailing) {
             Button {
                 guard let url = viewModel.notesVault.resolveMediaFileURL(ref.fileName),
                       viewModel.notesVault.hasMediaFile(ref.fileName) else {
-                    viewModel.showToast("此图床媒体尚未下载到本地")
+                    viewModel.showToast("此媒体正在同步到本地")
                     return
                 }
                 if isVideo {
-                    videoPreviewItem = NoteVideoSheetItem(fileName: ref.fileName, fileURL: url)
+                    videoPreviewItem = NoteVideoSheetItem(fileName: friendlyTitle, fileURL: url)
                 } else {
-                    lightboxItem = NoteLightboxItem(title: ref.fileName, fileURL: url)
+                    lightboxItem = NoteLightboxItem(title: friendlyTitle, fileURL: url)
                 }
             } label: {
                 NoteMediaSquareThumbnailView(
@@ -1674,7 +1722,7 @@ private struct NoteImmersionWorkspaceView: View {
                     isVideo: isVideo,
                     notesVault: viewModel.notesVault,
                     side: 54,
-                    cornerRadius: 10
+                    cornerRadius: 12
                 )
             }
             .buttonStyle(.plain)
@@ -1683,20 +1731,13 @@ private struct NoteImmersionWorkspaceView: View {
                    viewModel.notesVault.hasMediaFile(ref.fileName) {
                     Button {
                         if isVideo {
-                            videoPreviewItem = NoteVideoSheetItem(fileName: ref.fileName, fileURL: url)
+                            videoPreviewItem = NoteVideoSheetItem(fileName: friendlyTitle, fileURL: url)
                         } else {
-                            lightboxItem = NoteLightboxItem(title: ref.fileName, fileURL: url)
+                            lightboxItem = NoteLightboxItem(title: friendlyTitle, fileURL: url)
                         }
                     } label: {
-                        Label(isVideo ? "播放视频预览" : "全屏查看原图", systemImage: isVideo ? "play.circle" : "arrow.up.left.and.arrow.down.right")
+                        Label(isVideo ? "播放视频" : "查看原图", systemImage: isVideo ? "play.circle" : "arrow.up.left.and.arrow.down.right")
                     }
-                }
-
-                Button {
-                    UIPasteboard.general.string = markdownSyntax
-                    viewModel.showToast("已复制图床引用语法")
-                } label: {
-                    Label("复制引用语法", systemImage: "doc.on.doc")
                 }
 
                 Divider()
@@ -1727,40 +1768,6 @@ private struct NoteImmersionWorkspaceView: View {
         }
         .padding(.top, 3)
         .padding(.trailing, 3)
-    }
-
-    /// 快捷语法键帽按钮。
-    private func syntaxKeycapButton(
-        _ label: String,
-        symbol: String? = nil,
-        boldFont: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        let hairline = HandworkStyle.hairline(scale)
-
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            action()
-        } label: {
-            HStack(spacing: 3.5) {
-                if let symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(HandworkStyle.textSecondary)
-                }
-                Text(label)
-                    .font(.system(size: 12.5, weight: boldFont ? .heavy : .semibold))
-                    .foregroundStyle(HandworkStyle.textPrimary)
-            }
-            .padding(.horizontal, 9.5)
-            .frame(height: 31)
-            .background(HandworkStyle.surface.opacity(0.88), in: HandworkStyle.shape(8.5))
-            .overlay {
-                HandworkStyle.shape(8.5)
-                    .strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-            }
-        }
-        .buttonStyle(.plain)
     }
 
     // ─── 阅读态：杂志级无框富文本排版与交互式任务复选框
@@ -2019,10 +2026,7 @@ private struct NoteImmersionWorkspaceView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(HandworkStyle.canvas, in: shape)
-        .overlay {
-            shape.strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                .allowsHitTesting(false)
-        }
+        .overlay { let _ = hairline }
     }
 
     // ─── 行内富文本着色引擎（粗体、斜体、柔和底纹等宽代码、超链接与主题色标签高亮）
@@ -2379,8 +2383,7 @@ private struct NoteReaderImageCardView: View {
     }
 
     var body: some View {
-        let shape = HandworkStyle.shape(14)
-        let hairline = HandworkStyle.hairline(scale)
+        let shape = HandworkStyle.shape(16)
 
         if let fileURL = resolvedFileURL {
             VStack(alignment: .leading, spacing: 0) {
@@ -2447,10 +2450,6 @@ private struct NoteReaderImageCardView: View {
                 .background(HandworkStyle.surfaceElevated)
             }
             .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                    .allowsHitTesting(false)
-            }
             .task(id: fileURL.path) {
                 previewImage = await NoteMediaThumbnailCenter.shared.loadThumbnail(
                     fileURL: fileURL,
@@ -2461,7 +2460,6 @@ private struct NoteReaderImageCardView: View {
         } else {
             pendingMediaPlaceholderCard(
                 isVideo: false,
-                fileName: fileName,
                 isSyncing: isSyncing,
                 onRequestSync: onRequestSync
             )
@@ -2469,7 +2467,7 @@ private struct NoteReaderImageCardView: View {
     }
 }
 
-/// 阅读态本地图床视频内联播放卡片（独立保活播放器实例，底部附带文件名、容量与原生分享导出入口）。
+/// 阅读态本地图床视频内联播放卡片（独立保活播放器实例，绝不展示底层 UUID 文件名）。
 private struct NoteReaderVideoCardView: View {
     let altText: String
     let fileName: String
@@ -2490,10 +2488,7 @@ private struct NoteReaderVideoCardView: View {
         if !trimmed.isEmpty && trimmed.lowercased() != "video" {
             return trimmed
         }
-        let shortName = fileName.count > 20
-            ? "\(fileName.prefix(10))…\((fileName as NSString).pathExtension)"
-            : fileName
-        return "图床视频 · \(shortName)"
+        return "图床视频"
     }
 
     private var formattedFileSize: String? {
@@ -2507,8 +2502,7 @@ private struct NoteReaderVideoCardView: View {
     }
 
     var body: some View {
-        let shape = HandworkStyle.shape(14)
-        let hairline = HandworkStyle.hairline(scale)
+        let shape = HandworkStyle.shape(16)
 
         if let fileURL = resolvedFileURL {
             VStack(alignment: .leading, spacing: 0) {
@@ -2516,8 +2510,6 @@ private struct NoteReaderVideoCardView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 224)
                     .background(Color.black)
-
-                HandworkDivider()
 
                 HStack(spacing: 8) {
                     Image(systemName: "film")
@@ -2552,13 +2544,9 @@ private struct NoteReaderVideoCardView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8.5)
-                .background(HandworkStyle.surfaceElevated)
+                .background(HandworkStyle.canvas)
             }
             .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                    .allowsHitTesting(false)
-            }
             .onAppear {
                 if player == nil {
                     player = AVPlayer(url: fileURL)
@@ -2574,7 +2562,6 @@ private struct NoteReaderVideoCardView: View {
         } else {
             pendingMediaPlaceholderCard(
                 isVideo: true,
-                fileName: fileName,
                 isSyncing: isSyncing,
                 onRequestSync: onRequestSync
             )
@@ -2582,15 +2569,14 @@ private struct NoteReaderVideoCardView: View {
     }
 }
 
-/// 远端尚未下载到本地时的精致待同步图床媒体占位卡。
+/// 远端尚未下载到本地时的精致待同步图床媒体占位卡（严禁展示 UUID 哈希路径）。
 @MainActor
 private func pendingMediaPlaceholderCard(
     isVideo: Bool,
-    fileName: String,
     isSyncing: Bool,
     onRequestSync: @escaping () -> Void
 ) -> some View {
-    HandworkCard(padding: 13, fill: HandworkStyle.canvas) {
+    HandworkCard(padding: 14, fill: HandworkStyle.canvas) {
         HStack(spacing: 11) {
             HandworkIconTile(
                 symbol: isVideo ? "video.badge.checkmark" : "icloud.and.arrow.down",
@@ -2601,12 +2587,12 @@ private func pendingMediaPlaceholderCard(
             )
 
             VStack(alignment: .leading, spacing: 2.5) {
-                Text(isVideo ? "图床视频待同步至本机" : "图床原图待同步至本机")
+                Text(isVideo ? "图床视频等待同步" : "图床原图等待同步")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(HandworkStyle.textPrimary)
-                Text(verbatim: fileName)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(HandworkStyle.textTertiary)
+                Text("与 Mac 同网时将自动流式拉取至本机")
+                    .font(.system(size: 12))
+                    .foregroundStyle(HandworkStyle.textSecondary)
                     .lineLimit(1)
             }
 
@@ -2637,14 +2623,8 @@ private struct NoteQuickVideoPreviewSheet: View {
                 VideoPlayer(player: player)
                     .frame(maxWidth: .infinity)
                     .frame(height: 280)
-                    .clipShape(HandworkStyle.shape(14))
+                    .clipShape(HandworkStyle.shape(18))
                     .padding(.horizontal, 16)
-
-                Text(verbatim: fileName)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(HandworkStyle.textTertiary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 20)
 
                 HStack(spacing: 12) {
                     ShareLink(item: fileURL) {
@@ -2656,8 +2636,8 @@ private struct NoteQuickVideoPreviewSheet: View {
                 Spacer()
             }
             .padding(.top, 16)
-            .background(HandworkStyle.canvas)
-            .navigationTitle("图床视频预览")
+            .background(HandworkStyle.canvas.ignoresSafeArea())
+            .navigationTitle(fileName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -2838,34 +2818,6 @@ private struct CameraMediaPickerRepresentable: UIViewControllerRepresentable {
                 return
             }
             emitResult(.cancelled)
-        }
-    }
-}
-
-/// 工具栏媒体插入柔和色彩底座胶囊标签视图（独立值类型结构体，确保在相册选择器非隔离构建闭包中严格并发安全）。
-private struct MediaToolbarCapsuleView: View {
-    let title: String
-    let symbol: String
-    let tone: HandworkTone
-
-    @Environment(\.displayScale) private var scale
-
-    var body: some View {
-        let hairline = HandworkStyle.hairline(scale)
-
-        HStack(spacing: 4) {
-            Image(systemName: symbol)
-                .font(.system(size: 11.5, weight: .semibold))
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-        }
-        .foregroundStyle(tone.ink)
-        .padding(.horizontal, 10)
-        .frame(height: 31)
-        .background(tone.fill, in: HandworkStyle.shape(8.5))
-        .overlay {
-            HandworkStyle.shape(8.5)
-                .strokeBorder(tone.ink.opacity(0.24), lineWidth: hairline)
         }
     }
 }

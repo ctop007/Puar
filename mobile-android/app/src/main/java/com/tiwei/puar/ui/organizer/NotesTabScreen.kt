@@ -82,8 +82,11 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FormatBold
+import androidx.compose.material.icons.outlined.FormatQuote
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.HorizontalRule
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -126,7 +129,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -163,6 +168,7 @@ import com.tiwei.puar.ui.components.HandworkGhostIconButton
 import com.tiwei.puar.ui.components.HandworkHeaderIconButton
 import com.tiwei.puar.ui.components.HandworkSecondaryButton
 import com.tiwei.puar.ui.components.HandworkTabHeader
+import com.tiwei.puar.ui.components.TransferIncomingFloatStrip
 import com.tiwei.puar.ui.theme.HandworkExtendedColors
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
@@ -254,6 +260,9 @@ fun NotesTabScreen(
     externalSelectedNoteId: String?,
     onClearExternalSelection: () -> Unit,
     onDetailModeChanged: (Boolean) -> Unit = {},
+    pendingTransferCount: Int = 0,
+    activeTransferJobCount: Int = 0,
+    onOpenTransfer: () -> Unit = {},
     onOpenSettings: () -> Unit,
 ) {
     val connectionState by workspace.connectionState.collectAsState()
@@ -378,6 +387,9 @@ fun NotesTabScreen(
                 sortMode = sortMode,
                 onSelectSortMode = { sortMode = it },
                 isSyncingNotes = isSyncingNotes,
+                pendingTransferCount = pendingTransferCount,
+                activeTransferJobCount = activeTransferJobCount,
+                onOpenTransfer = onOpenTransfer,
                 onOpenSettings = onOpenSettings,
                 onOpenNote = { note ->
                     openedNoteSeed = note
@@ -453,6 +465,9 @@ private fun NotesCardStreamView(
     sortMode: NoteSortMode,
     onSelectSortMode: (NoteSortMode) -> Unit,
     isSyncingNotes: Boolean,
+    pendingTransferCount: Int,
+    activeTransferJobCount: Int,
+    onOpenTransfer: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenNote: (SyncDeskRecord) -> Unit,
     onCreateNewNote: () -> Unit,
@@ -461,7 +476,7 @@ private fun NotesCardStreamView(
     val hw = LocalHandworkColors.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    var showSortSyncMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var layoutMode by rememberSaveable { mutableStateOf(NoteLayoutMode.STAGGERED_GRID) }
 
     val pinnedNotes = remember(filteredNotes) { filteredNotes.filter { it.pinned } }
@@ -473,43 +488,61 @@ private fun NotesCardStreamView(
             .background(hw.canvas),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. 澎湃大气 30sp 顶栏：「笔记」 + 视图切换 + 排序/同步菜单 + 设置
+            // 1. 极简大气 30sp 顶栏：「笔记」 + 更多（视图/排序/同步）+ 无感快传 + 设置
             HandworkTabHeader(
                 title = "笔记",
                 connectionState = connectionState,
                 onOpenSettings = onOpenSettings,
+                pendingTransferCount = pendingTransferCount,
+                hasActiveTransfer = activeTransferJobCount > 0,
+                onOpenTransfer = onOpenTransfer,
                 actions = {
-                    HandworkHeaderIconButton(
-                        icon = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
-                            Icons.Outlined.ViewAgenda
-                        } else {
-                            Icons.Outlined.GridView
-                        },
-                        contentDescription = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
-                            "切换清爽单列视图"
-                        } else {
-                            "切换双列瀑布流视图"
-                        },
-                        onClick = {
-                            layoutMode = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
-                                NoteLayoutMode.SINGLE_COLUMN
-                            } else {
-                                NoteLayoutMode.STAGGERED_GRID
-                            }
-                        },
-                    )
                     Box {
                         HandworkHeaderIconButton(
-                            icon = Icons.Outlined.SwapVert,
-                            contentDescription = "排序与同步",
+                            icon = Icons.Outlined.MoreHoriz,
+                            contentDescription = "视图、排序与同步",
                             loading = isSyncingNotes,
-                            onClick = { showSortSyncMenu = true },
+                            onClick = { showMoreMenu = true },
                         )
                         DropdownMenu(
-                            expanded = showSortSyncMenu,
-                            onDismissRequest = { showSortSyncMenu = false },
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
                             modifier = Modifier.background(hw.surfaceElevated),
                         ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
+                                            "切换为清爽列表"
+                                        } else {
+                                            "切换为双列瀑布流"
+                                        },
+                                        color = hw.textPrimary,
+                                        fontSize = 13.5.sp,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
+                                            Icons.Outlined.ViewAgenda
+                                        } else {
+                                            Icons.Outlined.GridView
+                                        },
+                                        contentDescription = null,
+                                        tint = hw.textSecondary,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                },
+                                onClick = {
+                                    layoutMode = if (layoutMode == NoteLayoutMode.STAGGERED_GRID) {
+                                        NoteLayoutMode.SINGLE_COLUMN
+                                    } else {
+                                        NoteLayoutMode.STAGGERED_GRID
+                                    }
+                                    showMoreMenu = false
+                                },
+                            )
+                            HorizontalDivider(thickness = 0.5.dp, color = hw.stroke)
                             NoteSortMode.entries.forEach { mode ->
                                 val active = sortMode == mode
                                 DropdownMenuItem(
@@ -535,7 +568,7 @@ private fun NotesCardStreamView(
                                     },
                                     onClick = {
                                         onSelectSortMode(mode)
-                                        showSortSyncMenu = false
+                                        showMoreMenu = false
                                     },
                                 )
                             }
@@ -558,13 +591,20 @@ private fun NotesCardStreamView(
                                     )
                                 },
                                 onClick = {
-                                    showSortSyncMenu = false
+                                    showMoreMenu = false
                                     coroutineScope.launch { workspace.syncNotesNow(silent = false) }
                                 },
                             )
                         }
                     }
                 },
+            )
+
+            // 条件性无感快传微提示条（平时完全 0dp 隐藏）
+            TransferIncomingFloatStrip(
+                pendingOutboxCount = pendingTransferCount,
+                activeJobCount = activeTransferJobCount,
+                onOpenTransfer = onOpenTransfer,
             )
 
             // 2. 全圆角无边框 44dp 胶囊搜索栏
@@ -1673,7 +1713,7 @@ private fun ImmersiveNoteDetailScreen(
         handleSaveAndBack()
     }
 
-    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
+    val paperBg = if (hw.isDark) Color(0xFF121315) else Color(0xFFFFFFFF)
 
     Column(
         modifier = Modifier
@@ -1928,7 +1968,7 @@ private fun NoteDetailTopToolbar(
     onRequestDelete: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
-    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
+    val paperBg = if (hw.isDark) Color(0xFF121315) else Color(0xFFFFFFFF)
 
     Box(
         modifier = Modifier
@@ -1967,25 +2007,32 @@ private fun NoteDetailTopToolbar(
             )
         }
 
-        // 右侧置顶图钉 + 更多菜单
+        // 右侧无框极简置顶图标（置顶时仅变主题色，绝无方框描边）+ 更多菜单
         Row(
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            HandworkGhostIconButton(
-                icon = Icons.Outlined.PushPin,
-                contentDescription = if (isPinned) "取消置顶" else "置顶笔记",
-                active = isPinned,
-                size = 36.dp,
-                onClick = onTogglePin,
-            )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onTogglePin),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PushPin,
+                    contentDescription = if (isPinned) "取消置顶" else "置顶笔记",
+                    tint = if (isPinned) hw.accent else hw.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
 
             Box {
                 HandworkGhostIconButton(
                     icon = Icons.Outlined.MoreHoriz,
                     contentDescription = "更多笔记操作",
-                    size = 36.dp,
+                    size = 38.dp,
                     onClick = onOpenMoreMenu,
                 )
 
@@ -2057,7 +2104,7 @@ private fun NoteDetailTopToolbar(
 }
 
 /**
- * 丝滑「阅读 / 编辑」双态胶囊切换器。
+ * 与首页完全一致的无边框柔和浮选胶囊轨（「阅读 | 编辑」，彻底消灭双层灰边框）。
  */
 @Composable
 private fun NoteReadEditModeCapsule(
@@ -2065,26 +2112,23 @@ private fun NoteReadEditModeCapsule(
     onSelectEditMode: (Boolean) -> Unit,
 ) {
     val hw = LocalHandworkColors.current
-    val trackShape = CircleShape
+    val trackColor = if (hw.isDark) Color(0xFF262729) else Color(0xFFEAEAEA)
 
     Row(
         modifier = Modifier
-            .clip(trackShape)
-            .background(hw.canvas)
-            .border(0.8.dp, hw.stroke, trackShape)
-            .padding(2.5.dp),
+            .clip(CircleShape)
+            .background(trackColor)
+            .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         ModeCapsuleSegment(
             label = "阅读",
-            icon = Icons.Outlined.Visibility,
             selected = !isEditMode,
             onClick = { onSelectEditMode(false) },
         )
         ModeCapsuleSegment(
             label = "编辑",
-            icon = Icons.Outlined.Edit,
             selected = isEditMode,
             onClick = { onSelectEditMode(true) },
         )
@@ -2094,44 +2138,51 @@ private fun NoteReadEditModeCapsule(
 @Composable
 private fun ModeCapsuleSegment(
     label: String,
-    icon: ImageVector,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
+    val thumbBg = if (hw.isDark) Color(0xFF34363A) else Color(0xFFFFFFFF)
     val pillBg by animateColorAsState(
-        targetValue = if (selected) hw.softAccent else Color.Transparent,
+        targetValue = if (selected) thumbBg else Color.Transparent,
         animationSpec = tween(170),
-        label = "双态切换底色过渡",
+        label = "双态切换浮块底色过渡",
     )
     val pillInk by animateColorAsState(
         targetValue = if (selected) hw.inkAccent else hw.textSecondary,
         animationSpec = tween(170),
-        label = "双态切换墨色过渡",
+        label = "双态切换文字色过渡",
     )
 
-    Row(
+    Box(
         modifier = Modifier
+            .let { mod ->
+                if (selected && !hw.isDark) {
+                    mod.shadow(
+                        elevation = 1.5.dp,
+                        shape = CircleShape,
+                        ambientColor = Color.Black.copy(alpha = 0.05f),
+                        spotColor = Color.Black.copy(alpha = 0.06f),
+                    )
+                } else {
+                    mod
+                }
+            }
             .clip(CircleShape)
             .background(pillBg)
-            .let { mod ->
-                if (selected) mod.border(0.8.dp, hw.accent.copy(alpha = 0.38f), CircleShape) else mod
-            }
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 9.5.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .padding(horizontal = 14.dp, vertical = 5.5.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = pillInk,
-            modifier = Modifier.size(13.dp),
-        )
         Text(
             text = label,
             color = pillInk,
-            fontSize = 12.sp,
+            fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
         )
@@ -2166,7 +2217,7 @@ private fun ImmersivePaperEditorCanvas(
     bodyFocusRequester: FocusRequester,
 ) {
     val hw = LocalHandworkColors.current
-    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
+    val paperBg = if (hw.isDark) Color(0xFF121315) else Color(0xFFFFFFFF)
     val scrollState = rememberScrollState()
     val paperTapInteraction = remember { MutableInteractionSource() }
 
@@ -2183,7 +2234,8 @@ private fun ImmersivePaperEditorCanvas(
             onValueChange = { next ->
                 onTitleChange(next.replace("\n", " "))
             },
-            singleLine = true,
+            singleLine = false,
+            maxLines = 3,
             cursorBrush = SolidColor(hw.accent),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Sentences,
@@ -2222,7 +2274,7 @@ private fun ImmersivePaperEditorCanvas(
 
         Spacer(Modifier.height(12.dp))
 
-        // 2. 交互式 #标签 胶囊流
+        // 2. 交互式无边框 #标签 胶囊流
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -2233,8 +2285,7 @@ private fun ImmersivePaperEditorCanvas(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(hw.softAccent)
-                        .border(0.7.dp, hw.accent.copy(alpha = 0.28f), CircleShape)
-                        .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = 10.dp, end = 6.dp, top = 4.5.dp, bottom = 4.5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -2249,7 +2300,7 @@ private fun ImmersivePaperEditorCanvas(
                         modifier = Modifier
                             .size(16.dp)
                             .clip(CircleShape)
-                            .background(hw.surface.copy(alpha = 0.68f))
+                            .background(hw.surface.copy(alpha = 0.72f))
                             .clickable(role = Role.Button) { onRemoveTag(tag) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2263,14 +2314,13 @@ private fun ImmersivePaperEditorCanvas(
                 }
             }
 
-            // 末尾跟随「+ 标签」内联输入或柔色小胶囊
+            // 末尾跟随「+ 标签」无边框柔灰胶囊或内联输入框
             if (isAddingTag) {
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(hw.subtleSurface)
-                        .border(1.dp, hw.accent, CircleShape)
-                        .padding(start = 10.dp, end = 6.dp, top = 3.5.dp, bottom = 3.5.dp),
+                        .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -2351,10 +2401,9 @@ private fun ImmersivePaperEditorCanvas(
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(hw.subtleSurface.copy(alpha = 0.72f))
-                        .border(0.8.dp, hw.strokeStrong, CircleShape)
+                        .background(hw.subtleSurface)
                         .clickable(role = Role.Button, onClick = onStartAddTag)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
@@ -2374,20 +2423,8 @@ private fun ImmersivePaperEditorCanvas(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-
-        // 次行微字显示本地存储路径 NotesVault/notes/<id>.md
-        Text(
-            text = "NotesVault/notes/$noteId.md",
-            color = hw.textTertiary,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-
         Spacer(Modifier.height(14.dp))
-        HorizontalDivider(thickness = 0.6.dp, color = hw.stroke)
+        HorizontalDivider(thickness = 0.5.dp, color = hw.stroke.copy(alpha = 0.65f))
         Spacer(Modifier.height(16.dp))
 
         // 3. 全屏无边框沉浸式正文书写区（舒适行距与主题色光标）
@@ -2503,9 +2540,8 @@ private fun NoteMediaFilmstripBar(
                         modifier = Modifier
                             .size(52.dp)
                             .align(Alignment.BottomStart)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(hw.subtleSurface)
-                            .border(0.8.dp, hw.stroke, RoundedCornerShape(10.dp))
                             .clickable(enabled = validLocalFile != null, role = Role.Image) {
                                 if (validLocalFile != null) {
                                     onPreviewMedia(ref, validLocalFile, isVideo)
@@ -2571,7 +2607,10 @@ private enum class MarkdownFormatShortcut {
 }
 
 /**
- * 紧贴键盘上方的悬浮无边框圆角胶囊创作工具栏（最大化写作视窗，支持按需折叠展开图床胶片条）。
+ * 对标小米笔记的极简纯图标单行 48dp 创作工具栏：
+ * - 最左侧 1 枚「插入媒体」图片图标（点击弹出四路采集菜单：相册图片 / 拍摄照片 / 相册视频 / 拍摄视频 + 图床胶片条展开）；
+ * - 中间一排干净等距的极简图标/短符：待办清单、标题 H、加粗 B、引用、代码、分割线；
+ * - 最右侧固定「收起键盘」图标，一屏全览、零拥挤换行！
  */
 @Composable
 private fun FrostedMarkdownCreationToolbar(
@@ -2586,201 +2625,251 @@ private fun FrostedMarkdownCreationToolbar(
     onPickAlbumVideo: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
-    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
+    val paperBg = if (hw.isDark) Color(0xFF121315) else Color(0xFFFFFFFF)
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    var showMediaMenu by remember { mutableStateOf(false) }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(
+                elevation = if (hw.isDark) 0.dp else 6.dp,
+                ambientColor = Color.Black.copy(alpha = 0.05f),
+                spotColor = Color.Black.copy(alpha = 0.05f),
+            )
             .background(paperBg)
-            .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .navigationBarsPadding(),
     ) {
+        if (hw.isDark) {
+            HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.06f))
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .shadow(
-                    elevation = if (hw.isDark) 0.dp else 4.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.06f),
-                    spotColor = Color.Black.copy(alpha = 0.07f),
-                )
-                .clip(CircleShape)
-                .background(hw.surface)
-                .let { mod ->
-                    if (hw.isDark) mod.border(0.8.dp, Color.White.copy(alpha = 0.06f), CircleShape) else mod
-                }
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            if (mediaCount > 0) {
-                MediaImportTonePill(
-                    label = if (filmstripExpanded) "收起图床" else "图床 $mediaCount",
-                    icon = Icons.Outlined.Image,
-                    tone = if (filmstripExpanded) HandworkTone.ACCENT else HandworkTone.IMAGE,
-                    enabled = true,
-                    onClick = onToggleFilmstrip,
+            // 1. 最左侧 1 枚「插入媒体」图标（原地弹出四路图床采集菜单）
+            Box {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (showMediaMenu || filmstripExpanded) hw.softAccent else Color.Transparent)
+                        .clickable(enabled = !isImportingMedia, role = Role.Button) {
+                            showMediaMenu = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isImportingMedia) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(17.dp),
+                            strokeWidth = 2.dp,
+                            color = hw.accent,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Image,
+                            contentDescription = "插入图片或视频",
+                            tint = if (showMediaMenu || filmstripExpanded) hw.accent else hw.textPrimary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    if (mediaCount > 0 && !isImportingMedia) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 3.dp, end = 3.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(hw.accent),
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = showMediaMenu,
+                    onDismissRequest = { showMediaMenu = false },
+                    modifier = Modifier.background(hw.surfaceElevated),
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("相册图片", color = hw.textPrimary, fontSize = 13.5.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                tint = hw.inkAccent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            showMediaMenu = false
+                            onPickAlbumPhoto()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("拍摄照片", color = hw.textPrimary, fontSize = 13.5.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = null,
+                                tint = hw.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            showMediaMenu = false
+                            onCapturePhoto()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("相册视频", color = hw.textPrimary, fontSize = 13.5.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Movie,
+                                contentDescription = null,
+                                tint = hw.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            showMediaMenu = false
+                            onPickAlbumVideo()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("拍摄视频", color = hw.textPrimary, fontSize = 13.5.sp) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Videocam,
+                                contentDescription = null,
+                                tint = hw.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            showMediaMenu = false
+                            onCaptureVideo()
+                        },
+                    )
+                    if (mediaCount > 0) {
+                        HorizontalDivider(thickness = 0.5.dp, color = hw.stroke)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (filmstripExpanded) "收起本文图床（$mediaCount）" else "管理本文图床（$mediaCount）",
+                                    color = hw.inkAccent,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            },
+                            onClick = {
+                                showMediaMenu = false
+                                onToggleFilmstrip()
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 2. 中间极简纯图标/短符格式组（无边框、一屏全览）
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ToolbarIconKey(
+                    icon = Icons.Outlined.CheckBox,
+                    contentDescription = "待办清单",
+                    onClick = { onApplyFormat(MarkdownFormatShortcut.TASK_LIST) },
+                )
+                ToolbarSymbolKey(
+                    symbol = "H",
+                    contentDescription = "标题",
+                    onClick = { onApplyFormat(MarkdownFormatShortcut.HEADING_2) },
+                )
+                ToolbarIconKey(
+                    icon = Icons.Outlined.FormatBold,
+                    contentDescription = "加粗",
+                    onClick = { onApplyFormat(MarkdownFormatShortcut.BOLD) },
+                )
+                ToolbarIconKey(
+                    icon = Icons.Outlined.FormatQuote,
+                    contentDescription = "引用",
+                    onClick = { onApplyFormat(MarkdownFormatShortcut.QUOTE) },
+                )
+                ToolbarIconKey(
+                    icon = Icons.Outlined.Code,
+                    contentDescription = "代码",
+                    onClick = { onApplyFormat(MarkdownFormatShortcut.CODE) },
+                )
+                ToolbarIconKey(
+                    icon = Icons.Outlined.HorizontalRule,
+                    contentDescription = "分割线",
+                    onClick = { onApplyFormat(MarkdownFormatShortcut.DIVIDER) },
                 )
             }
 
-            // 多媒体图床四路采集按钮（精简紧凑）
-            MediaImportTonePill(
-                label = "相册图",
-                icon = Icons.Outlined.Image,
-                tone = HandworkTone.ACCENT,
-                enabled = !isImportingMedia,
-                onClick = onPickAlbumPhoto,
-            )
-            MediaImportTonePill(
-                label = "拍照",
-                icon = Icons.Outlined.PhotoCamera,
-                tone = HandworkTone.NEUTRAL,
-                enabled = !isImportingMedia,
-                onClick = onCapturePhoto,
-            )
-            MediaImportTonePill(
-                label = "视频",
-                icon = Icons.Outlined.Movie,
-                tone = HandworkTone.NEUTRAL,
-                enabled = !isImportingMedia,
-                onClick = onPickAlbumVideo,
-            )
-            MediaImportTonePill(
-                label = "录像",
-                icon = Icons.Outlined.Videocam,
-                tone = HandworkTone.NEUTRAL,
-                enabled = !isImportingMedia,
-                onClick = onCaptureVideo,
-            )
-
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(18.dp)
-                    .background(hw.stroke),
-            )
-
-            // Markdown 快捷格式按钮
-            FormatShortcutChip(
-                label = "H1",
-                emphasizeLabel = true,
-                onClick = { onApplyFormat(MarkdownFormatShortcut.HEADING_1) },
-            )
-            FormatShortcutChip(
-                label = "H2",
-                emphasizeLabel = true,
-                onClick = { onApplyFormat(MarkdownFormatShortcut.HEADING_2) },
-            )
-            FormatShortcutChip(
-                label = "粗体",
-                icon = Icons.Outlined.FormatBold,
-                onClick = { onApplyFormat(MarkdownFormatShortcut.BOLD) },
-            )
-            FormatShortcutChip(
-                label = "清单",
-                icon = Icons.Outlined.CheckBox,
-                onClick = { onApplyFormat(MarkdownFormatShortcut.TASK_LIST) },
-            )
-            FormatShortcutChip(
-                label = "引用",
-                prefixSymbol = "❝",
-                onClick = { onApplyFormat(MarkdownFormatShortcut.QUOTE) },
-            )
-            FormatShortcutChip(
-                label = "代码",
-                icon = Icons.Outlined.Code,
-                onClick = { onApplyFormat(MarkdownFormatShortcut.CODE) },
-            )
-            FormatShortcutChip(
-                label = "分割线",
-                prefixSymbol = "—",
-                onClick = { onApplyFormat(MarkdownFormatShortcut.DIVIDER) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun FormatShortcutChip(
-    label: String,
-    onClick: () -> Unit,
-    icon: ImageVector? = null,
-    prefixSymbol: String? = null,
-    emphasizeLabel: Boolean = false,
-) {
-    val hw = LocalHandworkColors.current
-    val shape = CircleShape
-
-    Row(
-        modifier = Modifier
-            .clip(shape)
-            .background(hw.subtleSurface.copy(alpha = 0.72f))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
+            // 3. 最右侧固定「收起键盘」图标
+            ToolbarIconKey(
+                icon = Icons.Outlined.KeyboardHide,
+                contentDescription = "收起键盘",
                 tint = hw.textSecondary,
-                modifier = Modifier.size(14.dp),
-            )
-        } else if (prefixSymbol != null) {
-            Text(
-                text = prefixSymbol,
-                color = hw.inkAccent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
+                onClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                },
             )
         }
-        Text(
-            text = label,
-            color = if (emphasizeLabel) hw.inkAccent else hw.textPrimary,
-            fontSize = 12.sp,
-            fontWeight = if (emphasizeLabel) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-        )
     }
 }
 
 @Composable
-private fun MediaImportTonePill(
-    label: String,
+private fun ToolbarIconKey(
     icon: ImageVector,
-    tone: HandworkTone,
-    enabled: Boolean,
+    contentDescription: String,
     onClick: () -> Unit,
+    tint: Color? = null,
 ) {
     val hw = LocalHandworkColors.current
-    val fill = if (enabled) tone.fillColor(hw) else hw.subtleSurface
-    val ink = if (enabled) tone.inkColor(hw) else hw.textTertiary
-    val shape = CircleShape
-
-    Row(
+    Box(
         modifier = Modifier
-            .clip(shape)
-            .background(fill)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.5.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+            .size(38.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = null,
-            tint = ink,
-            modifier = Modifier.size(14.dp),
+            contentDescription = contentDescription,
+            tint = tint ?: hw.textPrimary,
+            modifier = Modifier.size(20.dp),
         )
+    }
+}
+
+@Composable
+private fun ToolbarSymbolKey(
+    symbol: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val hw = LocalHandworkColors.current
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Text(
-            text = label,
-            color = ink,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            text = symbol,
+            color = hw.textPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
         )
     }
 }
@@ -2811,9 +2900,14 @@ private fun ImmersivePaperReaderCanvas(
     onSwitchToEdit: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
-    val paperBg = if (hw.isDark) Color(0xFF111211) else Color(0xFFFAF9F6)
+    val paperBg = if (hw.isDark) Color(0xFF121315) else Color(0xFFFFFFFF)
     val coroutineScope = rememberCoroutineScope()
-    val blocks = remember(body) { MarkdownMediaParser.parseBlocks(body) }
+    // 过滤正文末尾或独立出现的纯 #tag 标签段落，避免与顶部标签行重复展示
+    val blocks = remember(body) {
+        MarkdownMediaParser.parseBlocks(body).filterNot { block ->
+            block is MarkdownBlock.Paragraph && isPureHashtagOnlyText(block.text)
+        }
+    }
     val formattedUpdateTime = remember(updatedMillis) { formatDetailedNoteTime(updatedMillis) }
 
     LazyColumn(
@@ -2872,8 +2966,7 @@ private fun ImmersivePaperReaderCanvas(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(hw.softAccent)
-                                    .border(0.6.dp, hw.accent.copy(alpha = 0.25f), CircleShape)
-                                    .padding(horizontal = 10.dp, vertical = 3.5.dp),
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Text(
                                     text = "#$tag",
@@ -2887,7 +2980,7 @@ private fun ImmersivePaperReaderCanvas(
                 }
 
                 Spacer(Modifier.height(2.dp))
-                HorizontalDivider(thickness = 0.6.dp, color = hw.stroke)
+                HorizontalDivider(thickness = 0.5.dp, color = hw.stroke.copy(alpha = 0.65f))
                 Spacer(Modifier.height(2.dp))
             }
         }
@@ -2897,9 +2990,8 @@ private fun ImmersivePaperReaderCanvas(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(hw.canvas)
-                        .border(0.8.dp, hw.stroke, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(hw.subtleSurface.copy(alpha = 0.6f))
                         .clickable(role = Role.Button, onClick = onSwitchToEdit)
                         .padding(horizontal = 18.dp, vertical = 28.dp),
                     contentAlignment = Alignment.Center,
@@ -3195,14 +3287,13 @@ private fun ReaderCodeBlockCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(hw.subtleSurface)
-            .border(0.8.dp, hw.stroke, shape),
+            .background(if (hw.isDark) Color(0xFF1A1C1E) else Color(0xFFF3F3F3)),
     ) {
         // 代码块顶栏：语言角标 + 复制代码按钮
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(hw.surfaceElevated.copy(alpha = 0.75f))
+                .background(if (hw.isDark) Color(0xFF222427) else Color(0xFFEBEBEB))
                 .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -3215,11 +3306,10 @@ private fun ReaderCodeBlockCard(
 
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(CircleShape)
                     .background(hw.surface)
-                    .border(0.7.dp, hw.stroke, RoundedCornerShape(7.dp))
                     .clickable(role = Role.Button, onClick = onCopyCode)
-                    .padding(horizontal = 8.5.dp, vertical = 4.dp),
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -3295,8 +3385,7 @@ private fun ReaderVaultImageCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(hw.surfaceElevated)
-            .border(0.8.dp, hw.stroke, shape)
+            .background(if (hw.isDark) Color(0xFF1A1C1E) else Color(0xFFF5F5F5))
             .clickable(role = Role.Image) {
                 onOpenFullscreen(imageFile, captionText)
             },
@@ -3389,8 +3478,7 @@ private fun ReaderVaultInlineVideoCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(hw.surfaceElevated)
-            .border(0.8.dp, hw.stroke, shape),
+            .background(if (hw.isDark) Color(0xFF1A1C1E) else Color(0xFFF5F5F5)),
     ) {
         Box(
             modifier = Modifier
@@ -3567,7 +3655,6 @@ private fun MissingVaultMediaCard(
             .fillMaxWidth()
             .clip(shape)
             .background(hw.subtleSurface)
-            .border(0.8.dp, hw.stroke, shape)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -4317,6 +4404,18 @@ private fun formatCodeLanguageBadge(rawLang: String): String {
         "md", "markdown" -> "Markdown"
         "c", "cpp", "c++" -> "C/C++"
         else -> rawLang.trim().replaceFirstChar { it.titlecase(Locale.ROOT) }
+    }
+}
+
+/**
+ * 判断段落文本是否仅由 `#标签` 标记组成（用于阅读态自动隐藏，避免与页眉标签重复展示）。
+ */
+private fun isPureHashtagOnlyText(text: String): Boolean {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return false
+    val tokens = trimmed.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+    return tokens.isNotEmpty() && tokens.all { token ->
+        token.startsWith("#") && token.length > 1 && !token.startsWith("##")
     }
 }
 

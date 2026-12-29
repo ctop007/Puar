@@ -15,7 +15,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,11 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -56,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
+import com.tiwei.puar.protocol.TransferJobStatus
 import com.tiwei.puar.repository.PuarWorkspaceContainer
 import com.tiwei.puar.ui.clipboard.ClipboardTabScreen
 import com.tiwei.puar.ui.components.HandworkBottomDock
@@ -71,14 +69,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Puar Android 原生消费级客户端主界面 Activity：
- * - 承载「快传」「待办」「笔记」「剪贴板」四大 Tab，各 Tab 拥有干净克制的原生顶栏；
- * - 实时响应 6 套官方主题色与系统深浅色切换；
- * - 完整接收外部应用的「分享到 Puar」（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）、`puardrop://pair?...` 配对深链与快捷磁贴跳转；
- * - 前台恢复时自动静默探测并无感重连已绑定的 Mac。
+ * 外部 Intent 触发的路由动作模型。
+ */
+private sealed interface ExternalRouteAction {
+    data class OpenTab(val tabIndex: Int) : ExternalRouteAction
+    data object OpenTransferScreen : ExternalRouteAction
+}
+
+/**
+ * Puar Android 原生旗舰客户端主界面 Activity：
+ * - 极简 3-Tab 架构：默认首屏「笔记 (0)」、高频「待办 (1)」、「剪贴板 (2)」；
+ * - 「快传」收归为全站顶栏无感入口，平时收起，收到文件或按需点击进入全屏二级快传页；
+ * - 实时响应 6 套官方动态主题色与系统深浅色切换；
+ * - 完整接收外部应用的「分享到 Puar」（`ACTION_SEND` / `ACTION_SEND_MULTIPLE`）、`puardrop://pair?...` 配对深链与控制中心磁贴跳转。
  */
 class MainActivity : ComponentActivity() {
-    private val requestedTabFlow = MutableStateFlow<Int?>(null)
+    private val externalRouteFlow = MutableStateFlow<ExternalRouteAction?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -89,12 +95,12 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val accentRgb by workspace.themeAccentRgb.collectAsState()
-            val externalTab by requestedTabFlow.collectAsState()
+            val externalRoute by externalRouteFlow.collectAsState()
             PuarHandworkTheme(accentRgb = accentRgb) {
                 PuarMainRootScreen(
                     workspace = workspace,
-                    requestedTab = externalTab,
-                    onConsumeRequestedTab = { requestedTabFlow.value = null },
+                    externalRoute = externalRoute,
+                    onConsumeExternalRoute = { externalRouteFlow.value = null },
                 )
             }
         }
@@ -125,7 +131,7 @@ class MainActivity : ComponentActivity() {
             }
 
             Intent.ACTION_SEND -> {
-                requestedTabFlow.value = 0
+                externalRouteFlow.value = ExternalRouteAction.OpenTransferScreen
                 val streamUri = extractSingleStreamUri(incoming)
                 if (streamUri != null) {
                     workspace.enqueueUploadUris(listOf(streamUri))
@@ -138,7 +144,7 @@ class MainActivity : ComponentActivity() {
             }
 
             Intent.ACTION_SEND_MULTIPLE -> {
-                requestedTabFlow.value = 0
+                externalRouteFlow.value = ExternalRouteAction.OpenTransferScreen
                 val uris = extractMultipleStreamUris(incoming)
                 if (uris.isNotEmpty()) {
                     workspace.enqueueUploadUris(uris)
@@ -147,7 +153,7 @@ class MainActivity : ComponentActivity() {
 
             else -> {
                 if (incoming.getStringExtra(EXTRA_OPEN_TAB) == "clipboard") {
-                    requestedTabFlow.value = 3
+                    externalRouteFlow.value = ExternalRouteAction.OpenTab(2)
                 }
             }
         }
@@ -179,24 +185,36 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PuarMainRootScreen(
     workspace: PuarWorkspaceContainer,
-    requestedTab: Int?,
-    onConsumeRequestedTab: () -> Unit,
+    externalRoute: ExternalRouteAction?,
+    onConsumeExternalRoute: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
     val outboxItems by workspace.outboxItems.collectAsState()
+    val transferJobs by workspace.transferJobs.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // 默认首屏：Tab 0（笔记），Tab 1（待办），Tab 2（剪贴板）
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
+    var showTransferScreen by rememberSaveable { mutableStateOf(false) }
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
     var showPairingSheet by remember { mutableStateOf(false) }
     var jumpToNoteId by remember { mutableStateOf<String?>(null) }
     var isNoteDetailOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(requestedTab) {
-        if (requestedTab != null) {
-            currentTab = requestedTab
-            showSettingsScreen = false
-            onConsumeRequestedTab()
+    LaunchedEffect(externalRoute) {
+        when (externalRoute) {
+            is ExternalRouteAction.OpenTab -> {
+                currentTab = externalRoute.tabIndex.coerceIn(0, 2)
+                showSettingsScreen = false
+                showTransferScreen = false
+                onConsumeExternalRoute()
+            }
+            ExternalRouteAction.OpenTransferScreen -> {
+                showSettingsScreen = false
+                showTransferScreen = true
+                onConsumeExternalRoute()
+            }
+            null -> Unit
         }
     }
 
@@ -206,25 +224,25 @@ private fun PuarMainRootScreen(
         }
     }
 
-    // 仅在电脑存在待接收文件时给「快传」展示数字角标，其他 Tab 保持清爽干净
     val pendingOutboxCount = outboxItems.size
-    val dockTabs = remember(pendingOutboxCount) {
+    val activeTransferJobCount = remember(transferJobs) {
+        transferJobs.count {
+            it.status == TransferJobStatus.RUNNING || it.status == TransferJobStatus.QUEUED
+        }
+    }
+
+    // 底部精简 3 大日常内容 Tab
+    val dockTabs = remember {
         listOf(
             HandworkDockTabSpec(
-                title = "快传",
-                icon = Icons.Outlined.SwapHoriz,
-                selectedIcon = Icons.Filled.SwapHoriz,
-                badgeCount = pendingOutboxCount,
+                title = "笔记",
+                icon = Icons.Outlined.Description,
+                selectedIcon = Icons.Filled.Description,
             ),
             HandworkDockTabSpec(
                 title = "待办",
                 icon = Icons.Outlined.CheckCircle,
                 selectedIcon = Icons.Filled.CheckCircle,
-            ),
-            HandworkDockTabSpec(
-                title = "笔记",
-                icon = Icons.Outlined.Description,
-                selectedIcon = Icons.Filled.Description,
             ),
             HandworkDockTabSpec(
                 title = "剪贴板",
@@ -247,11 +265,10 @@ private fun PuarMainRootScreen(
                     Row(
                         modifier = Modifier
                             .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .shadow(if (hw.isDark) 2.dp else 4.dp, RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp))
+                            .shadow(if (hw.isDark) 2.dp else 5.dp, RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(hw.surfaceElevated)
-                            .border(0.8.dp, hw.accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(horizontal = 15.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
@@ -271,12 +288,12 @@ private fun PuarMainRootScreen(
                 }
             },
             bottomBar = {
-                if (!(currentTab == 2 && isNoteDetailOpen)) {
+                if (!(currentTab == 0 && isNoteDetailOpen)) {
                     HandworkBottomDock(
                         tabs = dockTabs,
                         selectedIndex = currentTab,
                         onSelectTab = { index ->
-                            if (index != 2) isNoteDetailOpen = false
+                            if (index != 0) isNoteDetailOpen = false
                             currentTab = index
                         },
                     )
@@ -291,37 +308,54 @@ private fun PuarMainRootScreen(
                 Crossfade(
                     targetState = currentTab,
                     animationSpec = tween(durationMillis = 160),
-                    label = "主模块切换过渡",
+                    label = "主模块三栏切换过渡",
                 ) { tabIdx ->
                     when (tabIdx) {
-                        0 -> TransferTabScreen(
+                        0 -> NotesTabScreen(
                             workspace = workspace,
-                            onRequestPairSheet = { showPairingSheet = true },
+                            externalSelectedNoteId = jumpToNoteId,
+                            onClearExternalSelection = { jumpToNoteId = null },
+                            onDetailModeChanged = { opened -> isNoteDetailOpen = opened },
+                            pendingTransferCount = pendingOutboxCount,
+                            activeTransferJobCount = activeTransferJobCount,
+                            onOpenTransfer = { showTransferScreen = true },
                             onOpenSettings = { showSettingsScreen = true },
                         )
                         1 -> TodoTabScreen(
                             workspace = workspace,
                             onJumpToNote = { noteId ->
                                 jumpToNoteId = noteId
-                                currentTab = 2
+                                currentTab = 0
                             },
-                            onOpenSettings = { showSettingsScreen = true },
-                        )
-                        2 -> NotesTabScreen(
-                            workspace = workspace,
-                            externalSelectedNoteId = jumpToNoteId,
-                            onClearExternalSelection = { jumpToNoteId = null },
-                            onDetailModeChanged = { opened -> isNoteDetailOpen = opened },
+                            pendingTransferCount = pendingOutboxCount,
+                            activeTransferJobCount = activeTransferJobCount,
+                            onOpenTransfer = { showTransferScreen = true },
                             onOpenSettings = { showSettingsScreen = true },
                         )
                         else -> ClipboardTabScreen(
                             workspace = workspace,
+                            pendingTransferCount = pendingOutboxCount,
+                            activeTransferJobCount = activeTransferJobCount,
+                            onOpenTransfer = { showTransferScreen = true },
                             onOpenSettings = { showSettingsScreen = true },
                             onRequestPairSheet = { showPairingSheet = true },
                         )
                     }
                 }
             }
+        }
+
+        // 按需唤起的全屏二级「快传」页面（无底栏干扰，拦截返回键）
+        AnimatedVisibility(
+            visible = showTransferScreen,
+            enter = fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 5 },
+            exit = fadeOut(tween(160)) + slideOutHorizontally(tween(200)) { it / 5 },
+        ) {
+            TransferTabScreen(
+                workspace = workspace,
+                onBack = { showTransferScreen = false },
+                onRequestPairSheet = { showPairingSheet = true },
+            )
         }
 
         // 统一二级「设置中心」全屏页面

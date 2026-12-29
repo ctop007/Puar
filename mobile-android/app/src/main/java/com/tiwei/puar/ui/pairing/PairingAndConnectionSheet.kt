@@ -465,11 +465,10 @@ private fun ConnectionWorkspaceStatusSection(
 
     when (state) {
         is PuarConnectionState.Connected -> {
-            // 高颜值 Mac 工作舱卡片（柔和主题色衬底 + 细描边）
+            // 高颜值 Mac 工作舱卡片（柔和无边框主题色衬底）
             HandworkCard(
                 elevated = true,
                 containerColor = hw.softAccent.copy(alpha = if (hw.isDark) 0.56f else 0.78f),
-                borderColor = hw.accent.copy(alpha = 0.42f),
                 contentPadding = PaddingValues(16.dp),
             ) {
                 Row(
@@ -503,13 +502,12 @@ private fun ConnectionWorkspaceStatusSection(
                                     .padding(end = 8.dp),
                             )
 
-                            // 呼吸在线绿点状态胶囊
+                            // 呼吸在线绿点无边框状态胶囊
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(hw.surface.copy(alpha = 0.90f))
-                                    .border(0.8.dp, hw.onlineGreen.copy(alpha = 0.35f), CircleShape)
-                                    .padding(horizontal = 8.5.dp, vertical = 3.5.dp),
+                                    .background(hw.surface.copy(alpha = 0.92f))
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
@@ -625,7 +623,6 @@ private fun ConnectionWorkspaceStatusSection(
         is PuarConnectionState.Searching -> {
             HandworkCard(
                 containerColor = hw.warningSoft.copy(alpha = if (hw.isDark) 0.52f else 0.72f),
-                borderColor = hw.warning.copy(alpha = 0.35f),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -695,7 +692,6 @@ private fun ConnectionWorkspaceStatusSection(
         is PuarConnectionState.Verifying -> {
             HandworkCard(
                 containerColor = hw.softAccent.copy(alpha = 0.45f),
-                borderColor = hw.accent.copy(alpha = 0.32f),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -804,7 +800,6 @@ private fun ConnectionWorkspaceStatusSection(
         is PuarConnectionState.AuthRevoked -> {
             HandworkCard(
                 containerColor = hw.dangerSoft.copy(alpha = if (hw.isDark) 0.52f else 0.78f),
-                borderColor = hw.danger.copy(alpha = 0.36f),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -877,7 +872,6 @@ private fun RadarAndQrScannerSection(
     if (showScanner) {
         HandworkCard(
             elevated = true,
-            borderColor = hw.accent.copy(alpha = 0.38f),
             contentPadding = PaddingValues(15.dp),
         ) {
             Row(
@@ -1161,12 +1155,13 @@ private fun NearbyDiscoveredMacSection(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(if (isPasscodeOpen) hw.softAccent.copy(alpha = 0.36f) else hw.surfaceElevated)
-                            .border(
-                                width = 0.8.dp,
-                                color = if (isPasscodeOpen || isCurrentConnected) hw.accent.copy(alpha = 0.42f) else hw.stroke,
-                                shape = RoundedCornerShape(13.dp),
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (isPasscodeOpen) {
+                                    hw.softAccent.copy(alpha = 0.42f)
+                                } else {
+                                    hw.subtleSurface.copy(alpha = 0.72f)
+                                },
                             )
                             .padding(12.dp),
                     ) {
@@ -1350,7 +1345,7 @@ private fun SixDigitPasscodeGrid(
                     targetValue = when {
                         isFilled -> hw.surface
                         isCurrentSlot -> hw.surface
-                        else -> hw.canvas
+                        else -> hw.subtleSurface
                     },
                     animationSpec = tween(140),
                     label = "slot_bg",
@@ -1358,13 +1353,13 @@ private fun SixDigitPasscodeGrid(
                 val boxBorder by animateColorAsState(
                     targetValue = when {
                         isCurrentSlot -> hw.accent
-                        isFilled -> hw.accent.copy(alpha = 0.55f)
-                        else -> hw.stroke
+                        isFilled -> hw.accent.copy(alpha = 0.35f)
+                        else -> Color.Transparent
                     },
                     animationSpec = tween(140),
                     label = "slot_border",
                 )
-                val boxShape = RoundedCornerShape(11.dp)
+                val boxShape = RoundedCornerShape(12.dp)
 
                 Box(
                     modifier = Modifier
@@ -1372,11 +1367,17 @@ private fun SixDigitPasscodeGrid(
                         .height(48.dp)
                         .clip(boxShape)
                         .background(boxBg)
-                        .border(
-                            width = if (isCurrentSlot) 1.5.dp else 0.9.dp,
-                            color = boxBorder,
-                            shape = boxShape,
-                        ),
+                        .let { mod ->
+                            if (boxBorder != Color.Transparent) {
+                                mod.border(
+                                    width = if (isCurrentSlot) 1.5.dp else 1.dp,
+                                    color = boxBorder,
+                                    shape = boxShape,
+                                )
+                            } else {
+                                mod
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (digitChar != null) {
@@ -1691,9 +1692,8 @@ private fun InlineQrCameraPreview(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(15.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(hw.subtleSurface)
-                .border(0.8.dp, hw.stroke, RoundedCornerShape(15.dp))
                 .padding(horizontal = 20.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),

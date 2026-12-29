@@ -88,21 +88,21 @@ private struct KeyboardThemeColors {
         )
     }
 
-    // 键盘托盘底色与顶部控制轨（同步主应用澎湃暖纸 #F4F4F2 与深炭黑 #0E0F0F）
-    var trayBackground: Color { pick(light: 0xF4F4F2, dark: 0x0E0F0F) }
-    var barTrackFill: Color { pick(light: 0xE9E9E6, dark: 0x1E1F1E) }
-    var barTrackStroke: Color { pick(light: 0xDDDCD8, dark: 0x2A2C2B) }
+    // 键盘托盘底色与顶部控制轨（100% 对齐主应用全局唯一色阶）
+    var trayBackground: Color { pick(light: 0xF5F5F5, dark: 0x0E0F10) }
+    var barTrackFill: Color { pick(light: 0xEAEAEA, dark: 0x262729) }
+    var barTrackStroke: Color { pick(light: 0xE0E0E0, dark: 0x2F3034) }
 
     // 立体键帽与无框大圆角卡片表面色
-    var regularKeycapFill: Color { pick(light: 0xFFFFFF, dark: 0x262827) }
-    var regularKeycapPressed: Color { pick(light: 0xEFEFEC, dark: 0x313432) }
-    var functionKeycapFill: Color { pick(light: 0xE2E2DE, dark: 0x2E3130) }
-    var functionKeycapPressed: Color { pick(light: 0xD4D4CF, dark: 0x3B3E3D) }
+    var regularKeycapFill: Color { pick(light: 0xFFFFFF, dark: 0x262729) }
+    var regularKeycapPressed: Color { pick(light: 0xEFEFEF, dark: 0x313236) }
+    var functionKeycapFill: Color { pick(light: 0xE3E3E3, dark: 0x2E2F33) }
+    var functionKeycapPressed: Color { pick(light: 0xD6D6D6, dark: 0x3B3C40) }
     var keycapBottomShadow: Color {
-        scheme == .dark ? Color.black.opacity(0.55) : Color.black.opacity(0.11)
+        scheme == .dark ? Color.black.opacity(0.55) : Color.black.opacity(0.10)
     }
-    var cardSurface: Color { pick(light: 0xFFFFFF, dark: 0x1B1C1B) }
-    var cardStroke: Color { pick(light: 0xE6E6E2, dark: 0x2B2D2C) }
+    var cardSurface: Color { pick(light: 0xFFFFFF, dark: 0x1B1C1E) }
+    var cardStroke: Color { pick(light: 0xE6E6E6, dark: 0x2A2B2E) }
 
     // 文本层级
     var textPrimary: Color { pick(light: 0x181C1A, dark: 0xEEF2F0) }
@@ -445,10 +445,6 @@ struct PuarQuickKeyboardPanel: View {
                 ZStack {
                     Circle()
                         .fill(colors.barTrackFill)
-                        .overlay {
-                            Circle()
-                                .strokeBorder(colors.barTrackStroke, lineWidth: hairline)
-                        }
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(colors.accentInk)
@@ -465,6 +461,7 @@ struct PuarQuickKeyboardPanel: View {
             .buttonStyle(.plain)
             .disabled(isRefreshingRemote)
             .accessibilityLabel("同步最新跨端剪贴板")
+            .overlay { let _ = hairline }
         }
         .padding(.horizontal, 8)
     }
@@ -763,7 +760,7 @@ struct PuarQuickKeyboardPanel: View {
             .overlay {
                 if colors.scheme == .dark {
                     shape
-                        .strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+                        .strokeBorder(Color.white.opacity(0.05), lineWidth: hairline)
                         .allowsHitTesting(false)
                 }
             }

@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,12 +30,14 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Close
@@ -117,7 +120,6 @@ import com.tiwei.puar.ui.components.HandworkIconBadge
 import com.tiwei.puar.ui.components.HandworkPrimaryButton
 import com.tiwei.puar.ui.components.HandworkSecondaryButton
 import com.tiwei.puar.ui.components.HandworkSoftInput
-import com.tiwei.puar.ui.components.HandworkTabHeader
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
 import kotlinx.coroutines.Dispatchers
@@ -153,16 +155,16 @@ private data class FileCategoryVisual(
 )
 
 /**
- * Puar 跨端极速双向快传页面（对标 AirDrop 极简高屏效体验）：
- * - 顶部干净原生标题栏 + 条件性单行轻提示（已连接时完全隐形）；
- * - 主体 85%+ 屏效完整让给待接收队列、实时传输进度与收发记录流；
- * - 底部停靠式 3 按钮快传操作栏（照片视频 / 文件 / 发文字），360dp 窄屏绝不换行。
+ * Puar 按需进入的全屏二级「跨端快传」页面：
+ * - 平时收起隐藏在全站顶栏无感入口内，需要传文件或收到电脑文件时一键直达；
+ * - 顶部返回键 + 大气「快传」标题 + 仅在有记录/待收时的更多菜单（无底栏干扰）；
+ * - 主体为待接收队列、实时传输进度与 20dp 无框浮卡收发流，底部停靠整体悬浮 28dp 大胶囊快传坞。
  */
 @Composable
 fun TransferTabScreen(
     workspace: PuarWorkspaceContainer,
+    onBack: () -> Unit,
     onRequestPairSheet: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
     val context = LocalContext.current
@@ -181,6 +183,8 @@ fun TransferTabScreen(
     var previewingOutboxItem by remember { mutableStateOf<OutboxFileItem?>(null) }
     var viewingLocalImage by remember { mutableStateOf<Pair<File, TransferHistoryEntity>?>(null) }
     var playingLocalVideo by remember { mutableStateOf<Pair<File, TransferHistoryEntity>?>(null) }
+
+    BackHandler(onBack = onBack)
 
     // 系统相册原图与原画视频多选器
     val mediaPickerLauncher = rememberLauncherForActivityResult(
@@ -226,64 +230,97 @@ fun TransferTabScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(hw.canvas),
+            .background(hw.canvas)
+            .navigationBarsPadding(),
     ) {
-        // 1. 极简原生顶栏（无记录且无待收时极致克制，不放多余图标）
-        HandworkTabHeader(
-            title = "快传",
-            connectionState = connectionState,
-            onOpenSettings = onOpenSettings,
-            actions = {
-                if (history.isNotEmpty() || outboxItems.isNotEmpty()) {
-                    Box {
-                        HandworkHeaderIconButton(
-                            icon = Icons.Outlined.MoreHoriz,
-                            contentDescription = "快传更多操作",
-                            onClick = { showTopMoreMenu = true },
+        // 1. 全屏二级页极简顶栏（返回键 + 「快传」标题 + 仅在有记录或待收时显示更多操作）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(58.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onBack),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "返回",
+                        tint = hw.textPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(
+                    text = "快传",
+                    color = hw.textPrimary,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.4).sp,
+                    maxLines = 1,
+                )
+            }
+
+            if (history.isNotEmpty() || outboxItems.isNotEmpty()) {
+                Box {
+                    HandworkHeaderIconButton(
+                        icon = Icons.Outlined.MoreHoriz,
+                        contentDescription = "快传更多操作",
+                        onClick = { showTopMoreMenu = true },
+                    )
+                    DropdownMenu(
+                        expanded = showTopMoreMenu,
+                        onDismissRequest = { showTopMoreMenu = false },
+                        modifier = Modifier.background(hw.surfaceElevated),
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("刷新待接收队列", color = hw.textPrimary, fontSize = 13.5.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = null,
+                                    tint = hw.inkAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                showTopMoreMenu = false
+                                scope.launch { workspace.refreshOutbox(silent = false) }
+                            },
                         )
-                        DropdownMenu(
-                            expanded = showTopMoreMenu,
-                            onDismissRequest = { showTopMoreMenu = false },
-                            modifier = Modifier.background(hw.surfaceElevated),
-                        ) {
+                        if (history.isNotEmpty()) {
+                            HorizontalDivider(thickness = 0.5.dp, color = hw.stroke)
                             DropdownMenuItem(
-                                text = { Text("刷新待接收队列", color = hw.textPrimary, fontSize = 13.5.sp) },
+                                text = { Text("清空收发记录", color = hw.dangerInk, fontSize = 13.5.sp) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Outlined.Refresh,
+                                        imageVector = Icons.Outlined.DeleteOutline,
                                         contentDescription = null,
-                                        tint = hw.inkAccent,
+                                        tint = hw.dangerInk,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 },
                                 onClick = {
                                     showTopMoreMenu = false
-                                    scope.launch { workspace.refreshOutbox(silent = false) }
+                                    workspace.clearAllTransferHistory()
                                 },
                             )
-                            if (history.isNotEmpty()) {
-                                HorizontalDivider(thickness = 0.5.dp, color = hw.stroke)
-                                DropdownMenuItem(
-                                    text = { Text("清空收发记录", color = hw.dangerInk, fontSize = 13.5.sp) },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteOutline,
-                                            contentDescription = null,
-                                            tint = hw.dangerInk,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    },
-                                    onClick = {
-                                        showTopMoreMenu = false
-                                        workspace.clearAllTransferHistory()
-                                    },
-                                )
-                            }
                         }
                     }
                 }
-            },
-        )
+            }
+        }
 
         // 2. 主体内容流（占 85%+ 屏幕空间）
         LazyColumn(
@@ -1213,8 +1250,8 @@ private fun QuickTextNoteBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = hw.surface,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+        containerColor = hw.canvas,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         dragHandle = {
             Box(
                 modifier = Modifier
@@ -1237,7 +1274,7 @@ private fun QuickTextNoteBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 18.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -1248,8 +1285,9 @@ private fun QuickTextNoteBottomSheet(
                 Text(
                     text = "发一段文字给电脑",
                     color = hw.textPrimary,
-                    fontSize = 16.5.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(start = 4.dp),
                 )
                 HandworkGhostIconButton(
                     icon = Icons.Outlined.Close,
@@ -1258,21 +1296,26 @@ private fun QuickTextNoteBottomSheet(
                 )
             }
 
-            HandworkSoftInput(
-                value = draft,
-                onValueChange = onDraftChange,
-                placeholder = "输入要发往电脑的文字、网址或验证码…",
-                singleLine = false,
-                minHeight = 112.dp,
-                containerColor = hw.canvas,
-                focusRequester = focusRequester,
-            )
+            HandworkCard(
+                cornerRadius = 20.dp,
+                contentPadding = PaddingValues(14.dp),
+            ) {
+                HandworkSoftInput(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    placeholder = "输入要发往电脑的文字、网址或验证码…",
+                    singleLine = false,
+                    borderless = true,
+                    minHeight = 112.dp,
+                    focusRequester = focusRequester,
+                )
+            }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HandworkSecondaryButton(
@@ -1326,9 +1369,7 @@ private fun LocalImageThumbnailBox(
             bitmap = bmp.asImageBitmap(),
             contentDescription = file.name,
             contentScale = ContentScale.Crop,
-            modifier = modifier
-                .background(hw.subtleSurface)
-                .border(0.7.dp, hw.stroke, RoundedCornerShape(10.dp)),
+            modifier = modifier.background(hw.subtleSurface),
         )
     } else {
         HandworkIconBadge(
@@ -1381,9 +1422,7 @@ private fun RemoteBitmapThumbnail(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = modifier
-                    .background(hw.surface)
-                    .border(0.7.dp, hw.stroke, RoundedCornerShape(9.dp)),
+                modifier = modifier.background(hw.subtleSurface),
             )
         }
         loadFailed -> {

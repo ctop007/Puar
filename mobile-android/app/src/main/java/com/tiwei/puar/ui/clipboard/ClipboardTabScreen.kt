@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -104,10 +107,13 @@ import com.tiwei.puar.ui.components.HandworkSecondaryButton
 import com.tiwei.puar.ui.components.HandworkSegmentOption
 import com.tiwei.puar.ui.components.HandworkSegmentedControl
 import com.tiwei.puar.ui.components.HandworkTabHeader
+import com.tiwei.puar.ui.components.TransferIncomingFloatStrip
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -133,10 +139,29 @@ private data class ClipLightboxTarget(
 )
 
 /**
+ * 剪贴板高清原图内存缓存（上限约 24MB，避免列表滑动重复解码闪烁）。
+ */
+private object ClipImageMemoryCache {
+    private val cache = object : LruCache<String, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
+    }
+}
+
+/** 限制并发从局域网拉取高清原图的协程数，避免瞬间发起过多连接。 */
+private val clipImageDownloadSemaphore = Semaphore(3)
+
+/**
  * Puar 消费级极简剪贴板页面（对标 Paste / Maccy / Raycast，85%+ 屏效给内容卡片）：
- * - 极简顶栏（大标题 + 一键投送当前剪贴板 + 设置入口）；
- * - 单行来源分段（电脑 / 手机 / 常用片段）+ 38dp 紧凑搜索栏；
+ * - 极简顶栏（大标题 + 一键投送当前剪贴板 + 无感快传入口 + 设置入口）；
+ * - 单行来源分段（电脑 / 手机 / 常用片段）+ 44dp 全圆角无边框搜索栏；
  * - 单击文本/代码/链接/色卡/常用片段直接复制并轻触感提示，点击图片/视频全屏预览；
+ * - 电脑同步图片自动在局域网后台静默拉取高清原图并高分辨率解码展示，清晰锐利可读；
  * - 每张卡片右上角极轻 `···` 更多菜单（同时支持长按呼出）：复制、复制 RGB、浏览器打开、存为笔记、发送到电脑、删除。
  */
 @Composable
@@ -144,6 +169,9 @@ fun ClipboardTabScreen(
     workspace: PuarWorkspaceContainer,
     onOpenSettings: () -> Unit,
     onRequestPairSheet: () -> Unit,
+    pendingTransferCount: Int = 0,
+    activeTransferJobCount: Int = 0,
+    onOpenTransfer: () -> Unit = {},
 ) {
     val hw = LocalHandworkColors.current
     val context = LocalContext.current
@@ -222,11 +250,14 @@ fun ClipboardTabScreen(
             .fillMaxSize()
             .background(hw.canvas),
     ) {
-        // 1. 极简原生顶栏：「剪贴板」 + 一键投送当前剪贴板 + 设置
+        // 1. 极简原生顶栏：「剪贴板」 + 一键投送当前剪贴板 + 无感快传入口 + 设置
         HandworkTabHeader(
             title = "剪贴板",
             connectionState = connectionState,
             onOpenSettings = onOpenSettings,
+            pendingTransferCount = pendingTransferCount,
+            hasActiveTransfer = activeTransferJobCount > 0,
+            onOpenTransfer = onOpenTransfer,
             actions = {
                 HandworkHeaderIconButton(
                     icon = Icons.Outlined.ContentPasteGo,
@@ -240,13 +271,19 @@ fun ClipboardTabScreen(
             },
         )
 
-        // 2. 紧凑头部：单行来源分段 + 紧贴下方的 38dp 搜索栏
+        // 2. 紧凑头部：单行来源分段 + 紧贴下方的 44dp 全圆角无边框搜索栏
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            TransferIncomingFloatStrip(
+                pendingOutboxCount = pendingTransferCount,
+                activeJobCount = activeTransferJobCount,
+                onOpenTransfer = onOpenTransfer,
+            )
+
             HandworkSegmentedControl(
                 options = listOf(
                     HandworkSegmentOption(
@@ -737,15 +774,15 @@ private fun DirectUseClipCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = if (hw.isDark) 0.dp else 2.dp,
+                    elevation = if (hw.isDark) 0.dp else 1.5.dp,
                     shape = shape,
-                    ambientColor = Color.Black.copy(alpha = 0.05f),
-                    spotColor = Color.Black.copy(alpha = 0.05f),
+                    ambientColor = Color.Black.copy(alpha = 0.04f),
+                    spotColor = Color.Black.copy(alpha = 0.04f),
                 )
                 .clip(shape)
                 .background(hw.surface)
                 .let { mod ->
-                    if (hw.isDark) mod.border(0.8.dp, Color.White.copy(alpha = 0.055f), shape) else mod
+                    if (hw.isDark) mod.border(0.8.dp, Color.White.copy(alpha = 0.05f), shape) else mod
                 }
                 .combinedClickable(
                     onClick = primaryAction,
@@ -912,7 +949,7 @@ private fun DirectUseClipCard(
                             .fillMaxWidth()
                             .padding(end = 4.dp)
                             .clip(RoundedCornerShape(14.dp))
-                            .background(if (hw.isDark) Color(0xFF131414) else Color(0xFFF3F3F0))
+                            .background(if (hw.isDark) Color(0xFF131416) else Color(0xFFF2F2F2))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         Text(
@@ -932,7 +969,7 @@ private fun DirectUseClipCard(
                     MediaClipCardBody(
                         entry = entry,
                         isVideo = isVideo,
-                        mediaDir = workspace.clipboardMediaDir,
+                        workspace = workspace,
                         timeLabel = timeLabel,
                         isDownloadingMedia = isDownloadingMedia,
                         onCopyMedia = onCopyEntry,
@@ -1003,13 +1040,16 @@ private fun DirectUseClipCard(
 }
 
 /**
- * 剪贴板图片/视频卡片内容区（高清圆角预览图 + 右上角极轻一键复制图标与更多菜单）。
+ * 剪贴板图片/视频卡片内容区：
+ * - 图片类型：优先读取内存缓存或本地原图文件，若尚未下载则在后台静默通过局域网拉取高清原图落盘，
+ *   以 maxSide = 1280px 高分辨率解码展示，彻底告别低清缩略图马赛克；
+ * - 极简视觉：去掉图片顶部多余暖黄色 `[图片]` 徽章药丸，直接展示大圆角高清原图 + 底部极简信息与复制/更多操作。
  */
 @Composable
 private fun MediaClipCardBody(
     entry: SyncClipEntry,
     isVideo: Boolean,
-    mediaDir: File,
+    workspace: PuarWorkspaceContainer,
     timeLabel: String,
     isDownloadingMedia: Boolean,
     onCopyMedia: () -> Unit,
@@ -1017,85 +1057,89 @@ private fun MediaClipCardBody(
 ) {
     val hw = LocalHandworkColors.current
     val previewShape = RoundedCornerShape(14.dp)
+    val safeMediaId = remember(entry.mediaId) {
+        entry.mediaId?.takeIf { PuarFormatters.isSafeMediaFileName(it) }
+    }
+    val cacheKey = remember(entry.id, safeMediaId) { "${entry.id}_${safeMediaId.orEmpty()}" }
 
     val inlineThumbBitmap = remember(entry.id, entry.thumbnailBase64) {
         decodeBase64Thumbnail(entry.thumbnailBase64)
     }
-    var localHdThumb by remember(entry.id, entry.mediaId) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(entry.id, entry.mediaId, isDownloadingMedia) {
-        if (!isVideo) {
-            val safeId = entry.mediaId?.takeIf { PuarFormatters.isSafeMediaFileName(it) } ?: return@LaunchedEffect
-            val localFile = File(mediaDir, safeId)
-            if (localFile.exists() && localFile.length() > 0L) {
-                localHdThumb = withContext(Dispatchers.IO) {
-                    decodeSampledFileBitmap(localFile, maxSide = 900)
+    var localHdBitmap by remember(cacheKey) {
+        mutableStateOf(if (!isVideo) ClipImageMemoryCache.get(cacheKey) else null)
+    }
+    var autoLoadingHd by remember(cacheKey) { mutableStateOf(false) }
+
+    // 图片条目自动静默拉取局域网高清原图并按 1280px 清晰解码
+    LaunchedEffect(entry.id, safeMediaId, isDownloadingMedia) {
+        if (isVideo || safeMediaId == null) return@LaunchedEffect
+        val cached = ClipImageMemoryCache.get(cacheKey)
+        if (cached != null) {
+            localHdBitmap = cached
+            return@LaunchedEffect
+        }
+
+        val mediaDir = workspace.clipboardMediaDir
+        val existingFile = File(mediaDir, safeMediaId)
+        val readyFile = if (existingFile.exists() && existingFile.length() > 0L) {
+            existingFile
+        } else {
+            autoLoadingHd = true
+            try {
+                clipImageDownloadSemaphore.withPermit {
+                    workspace.ensureClipboardMediaDownloaded(entry)
                 }
+            } finally {
+                autoLoadingHd = false
+            }
+        }
+
+        if (readyFile != null && readyFile.exists() && readyFile.length() > 0L) {
+            val decoded = withContext(Dispatchers.IO) {
+                decodeSampledFileBitmap(readyFile, maxSide = 1280)
+            }
+            if (decoded != null) {
+                ClipImageMemoryCache.put(cacheKey, decoded)
+                localHdBitmap = decoded
             }
         }
     }
-    val displayBitmap = localHdThumb ?: inlineThumbBitmap
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            HandworkBadge(
-                text = if (isVideo) "视频" else "图片",
-                tone = HandworkTone.IMAGE,
-                icon = if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.Image,
-            )
-            val sizePart = entry.mediaSize?.takeIf { it > 0L }?.let { "${PuarFormatters.formatBytes(it)} · " }.orEmpty()
-            Text(
-                text = "$sizePart$timeLabel",
-                color = hw.textTertiary,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(hw.softAccent)
-                    .clickable(role = Role.Button, onClick = onCopyMedia),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ContentCopy,
-                    contentDescription = if (isVideo) "复制视频" else "复制原图",
-                    tint = hw.inkAccent,
-                    modifier = Modifier.size(15.dp),
-                )
-            }
-            moreMenuSlot()
+    val displayBitmap = localHdBitmap ?: inlineThumbBitmap
+
+    // 计算高清图片自适应宽高比（限制 0.9..2.2，配合 max 220dp 与 Fit 完整展示清晰文字）
+    val imageAspectRatio = remember(displayBitmap) {
+        val bmp = displayBitmap
+        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+            (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.95f, 2.2f)
+        } else {
+            1.65f
         }
     }
 
+    // 媒体画布区：直接呈现清晰的大圆角高清原图 / 视频封面
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(end = 4.dp)
-            .height(156.dp)
+            .then(
+                if (isVideo) {
+                    Modifier.height(176.dp)
+                } else {
+                    Modifier
+                        .heightIn(min = 112.dp, max = 220.dp)
+                        .aspectRatio(imageAspectRatio, matchHeightConstraintsFirst = imageAspectRatio < 1.35f)
+                },
+            )
             .clip(previewShape)
-            .background(hw.subtleSurface),
+            .background(if (hw.isDark) Color(0xFF131416) else Color(0xFFF1F1F1)),
         contentAlignment = Alignment.Center,
     ) {
         if (displayBitmap != null) {
             Image(
                 bitmap = displayBitmap.asImageBitmap(),
                 contentDescription = entry.mediaFileName ?: "剪贴板媒体",
-                contentScale = ContentScale.Crop,
+                contentScale = if (isVideo) ContentScale.Crop else ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -1124,7 +1168,7 @@ private fun MediaClipCardBody(
         } else if (isVideo) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .background(Color(0xA6101413)),
                 contentAlignment = Alignment.Center,
@@ -1133,9 +1177,77 @@ private fun MediaClipCardBody(
                     imageVector = Icons.Outlined.PlayArrow,
                     contentDescription = "播放视频",
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(25.dp),
                 )
             }
+        } else if (autoLoadingHd) {
+            // 原图静默加载过渡期：在右下角展示极克制的微加载圆点，不遮挡预览
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x99101413)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.6.dp,
+                    color = Color.White,
+                )
+            }
+        }
+    }
+
+    // 底部极简一行元信息（大小 · 时间）+ 复制图标 + 更多菜单
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            if (isVideo) {
+                Icon(
+                    imageVector = Icons.Outlined.Videocam,
+                    contentDescription = null,
+                    tint = hw.textTertiary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            val sizePart = entry.mediaSize?.takeIf { it > 0L }?.let { "${PuarFormatters.formatBytes(it)} · " }.orEmpty()
+            Text(
+                text = if (isVideo) "视频 · $sizePart$timeLabel" else "$sizePart$timeLabel",
+                color = hw.textTertiary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(hw.subtleSurface)
+                    .clickable(role = Role.Button, onClick = onCopyMedia),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = if (isVideo) "复制视频" else "复制原图",
+                    tint = hw.textSecondary,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+            moreMenuSlot()
         }
     }
 }
@@ -1311,15 +1423,15 @@ private fun CleanSnippetItemCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = if (hw.isDark) 0.dp else 2.dp,
+                    elevation = if (hw.isDark) 0.dp else 1.5.dp,
                     shape = shape,
-                    ambientColor = Color.Black.copy(alpha = 0.05f),
-                    spotColor = Color.Black.copy(alpha = 0.05f),
+                    ambientColor = Color.Black.copy(alpha = 0.04f),
+                    spotColor = Color.Black.copy(alpha = 0.04f),
                 )
                 .clip(shape)
                 .background(hw.surface)
                 .let { mod ->
-                    if (hw.isDark) mod.border(0.8.dp, Color.White.copy(alpha = 0.055f), shape) else mod
+                    if (hw.isDark) mod.border(0.8.dp, Color.White.copy(alpha = 0.05f), shape) else mod
                 }
                 .combinedClickable(
                     onClick = onClickCopy,

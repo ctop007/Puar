@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -49,6 +50,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -120,6 +123,7 @@ import com.tiwei.puar.ui.components.HandworkSegmentOption
 import com.tiwei.puar.ui.components.HandworkSegmentedControl
 import com.tiwei.puar.ui.components.HandworkSoftInput
 import com.tiwei.puar.ui.components.HandworkTabHeader
+import com.tiwei.puar.ui.components.TransferIncomingFloatStrip
 import com.tiwei.puar.ui.theme.HandworkTone
 import com.tiwei.puar.ui.theme.LocalHandworkColors
 import com.tiwei.puar.ui.theme.rememberPriorityStyle
@@ -184,6 +188,9 @@ private sealed interface TodoEditorMode {
 fun TodoTabScreen(
     workspace: PuarWorkspaceContainer,
     onJumpToNote: (String) -> Unit,
+    pendingTransferCount: Int = 0,
+    activeTransferJobCount: Int = 0,
+    onOpenTransfer: () -> Unit = {},
     onOpenSettings: () -> Unit,
 ) {
     val hw = LocalHandworkColors.current
@@ -283,11 +290,14 @@ fun TodoTabScreen(
             .background(hw.canvas),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. 极简原生顶栏：「待办」 + 搜索 + 筛选/同步 + 设置
+            // 1. 极简原生顶栏：「待办」 + 搜索 + 筛选/同步 + 无感快传 + 设置
             HandworkTabHeader(
                 title = "待办",
                 connectionState = connectionState,
                 onOpenSettings = onOpenSettings,
+                pendingTransferCount = pendingTransferCount,
+                hasActiveTransfer = activeTransferJobCount > 0,
+                onOpenTransfer = onOpenTransfer,
                 actions = {
                     HandworkHeaderIconButton(
                         icon = Icons.Outlined.Search,
@@ -392,7 +402,14 @@ fun TodoTabScreen(
                 }
             }
 
-            // 2. 单行极简视图分段：「待办 (N)」「今日 (N)」「已完成 (N)」
+            // 条件性无感快传微提示条（无待收/无传输时 0dp 完全隐藏）
+            TransferIncomingFloatStrip(
+                pendingOutboxCount = pendingTransferCount,
+                activeJobCount = activeTransferJobCount,
+                onOpenTransfer = onOpenTransfer,
+            )
+
+            // 2. 单行极简视图分段：「待办 N」「今日 N」「已完成 N」
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -442,9 +459,8 @@ fun TodoTabScreen(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(hw.softAccent)
-                            .border(0.7.dp, hw.accent.copy(alpha = 0.32f), CircleShape)
                             .clickable(role = Role.Button) { secondaryFilter = TodoSecondaryFilter.ALL }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .padding(horizontal = 11.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -1155,9 +1171,12 @@ private fun TodoQuickAddBottomSheet(
 }
 
 /**
- * 原生级待办完整详情编辑底部抽屉（完整保留状态切换、标题、多行备注、四档优先级、快捷排期 + Material3 DatePicker & TimePicker 联动、关联 Markdown 笔记、上移/下移排序与软删除）。
+ * 全局极简统一版「待办详情」底部弹窗：
+ * - 画布统一使用 `hw.canvas`（#F5F5F5 / #0E0F10），顶部留足状态栏安全区绝不贴顶；
+ * - 极简顶栏（左取消 / 中标题 / 右主题色保存），内部采用 20dp 无边框纯白分组浮卡；
+ * - 含完成勾选圆环+标题备注卡、单行 4 枚无边框优先级胶囊、单行计划提醒+快捷无框胶囊、无重复关联笔记卡及底部独立居中红字删除卡。
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TodoDetailEditorBottomSheet(
     mode: TodoEditorMode,
@@ -1172,6 +1191,7 @@ private fun TodoDetailEditorBottomSheet(
     onJumpToNoteFromSheet: (SyncDeskRecord, String) -> Unit,
 ) {
     val hw = LocalHandworkColors.current
+    val haptics = LocalHapticFeedback.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val existingRecord = (mode as? TodoEditorMode.EditExisting)?.record
@@ -1198,6 +1218,7 @@ private fun TodoDetailEditorBottomSheet(
         )
     }
     var draftNoteIds by remember(mode) { mutableStateOf(existingRecord?.noteIDs.orEmpty()) }
+    var candidateNotesExpanded by remember(mode) { mutableStateOf(false) }
     var noteFilterQuery by remember(mode) { mutableStateOf("") }
     var newlyCreatedNote by remember(mode) { mutableStateOf<SyncDeskRecord?>(null) }
 
@@ -1207,6 +1228,10 @@ private fun TodoDetailEditorBottomSheet(
     val presetTodayEvening = remember(nowMillis) { computePresetTodayEveningMillis(nowMillis) }
     val presetTomorrowMorning = remember(nowMillis) { computePresetTomorrowMorningMillis(nowMillis) }
     val presetNextMondayMorning = remember(nowMillis) { computePresetNextMondayMorningMillis(nowMillis) }
+
+    val draftPriority = remember(draftPriorityCode) { TodoPriority.fromCode(draftPriorityCode) }
+    val pStyle = rememberPriorityStyle(draftPriority)
+    val isCompleted = draftCompletedMillis != null
 
     fun buildCurrentSnapshot(): SyncDeskRecord {
         val now = System.currentTimeMillis()
@@ -1232,13 +1257,22 @@ private fun TodoDetailEditorBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = hw.surface,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-        dragHandle = {
+        containerColor = hw.canvas,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding(),
+        ) {
+            // 顶部极轻拖动手柄
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 4.dp),
+                    .padding(top = 10.dp, bottom = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -1246,429 +1280,468 @@ private fun TodoDetailEditorBottomSheet(
                         .width(36.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(hw.strokeStrong),
+                        .background(hw.strokeStrong.copy(alpha = 0.72f)),
                 )
             }
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            // 顶部状态切换与排序/关闭栏
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+
+            // 极简顶栏：左「取消」、中「待办详情」、右主题色「保存」
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 12.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onDismiss)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                 ) {
                     Text(
-                        text = if (isCreateMode) "新建待办" else "待办详情",
-                        color = hw.textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (!isCreateMode) {
-                        val done = draftCompletedMillis != null
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (done) hw.softAccent else hw.subtleSurface)
-                                .clickable(role = Role.Switch) {
-                                    draftCompletedMillis = if (done) null else System.currentTimeMillis()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = if (done) "已完成" else "进行中",
-                                color = if (done) hw.inkAccent else hw.textSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (existingRecord != null) {
-                        HandworkGhostIconButton(
-                            icon = Icons.Outlined.KeyboardArrowUp,
-                            contentDescription = "上移排序",
-                            size = 32.dp,
-                            onClick = { onMoveOrder(existingRecord, -1.0) },
-                        )
-                        HandworkGhostIconButton(
-                            icon = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = "下移排序",
-                            size = 32.dp,
-                            onClick = { onMoveOrder(existingRecord, 1.0) },
-                        )
-                    }
-                    HandworkGhostIconButton(
-                        icon = Icons.Outlined.Close,
-                        contentDescription = "关闭",
-                        size = 32.dp,
-                        onClick = onDismiss,
+                        text = "取消",
+                        color = hw.textSecondary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
-            }
 
-            // 一、标题与多行备注
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HandworkSoftInput(
-                    value = draftTitle,
-                    onValueChange = { draftTitle = it },
-                    placeholder = "待办标题",
-                    singleLine = true,
-                    fontSize = 15.5.sp,
+                Text(
+                    text = if (isCreateMode) "新建待办" else "待办详情",
+                    color = hw.textPrimary,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
-                    containerColor = hw.canvas,
+                    modifier = Modifier.align(Alignment.Center),
                 )
-                HandworkSoftInput(
-                    value = draftBody,
-                    onValueChange = { draftBody = it },
-                    placeholder = "补充备注、执行步骤或 #标签…",
-                    singleLine = false,
-                    minHeight = 92.dp,
-                    fontSize = 14.sp,
-                    containerColor = hw.canvas,
-                )
-            }
 
-            // 二、四档优先级选择
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DrawerSectionLabel(title = "优先级")
-                TodoPrioritySwatchGrid(
-                    selectedCode = draftPriorityCode,
-                    onSelectCode = { draftPriorityCode = it },
-                )
-            }
-
-            // 三、计划日期与精确时间（快捷排期 + Material3 原生 DatePickerDialog + TimePicker 联动）
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                DrawerSectionLabel(title = "计划提醒时间")
-
-                Row(
+                val canSave = draftTitle.trim().isNotEmpty() || !isCreateMode
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(hw.canvas)
-                        .border(0.7.dp, hw.stroke, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .align(Alignment.CenterEnd)
+                        .clip(CircleShape)
+                        .background(if (canSave) hw.accent else hw.subtleSurface)
+                        .clickable(enabled = canSave, role = Role.Button) {
+                            onSaveTodo(buildCurrentSnapshot())
+                        }
+                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        text = if (isCreateMode) "创建" else "保存",
+                        color = if (canSave) hw.onAccent else hw.textTertiary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // 内容滚动区：全 20dp 无边框纯白分组浮卡
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // 卡 1：标题（含完成态圆环）与无框多行备注
+                HandworkCard(
+                    cornerRadius = 20.dp,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Event,
-                            contentDescription = null,
-                            tint = if (draftScheduledMillis != null) hw.inkAccent else hw.textTertiary,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Text(
-                            text = draftScheduledMillis?.let { formatFullSchedulePreview(it) }
-                                ?: "未设置计划提醒时间",
-                            color = if (draftScheduledMillis != null) hw.textPrimary else hw.textTertiary,
-                            fontSize = 13.sp,
-                            fontWeight = if (draftScheduledMillis != null) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                    }
+                        val ringStroke = when {
+                            isCompleted -> hw.accent
+                            draftPriority == TodoPriority.NONE -> hw.strokeStrong
+                            else -> pStyle.ringColor
+                        }
+                        val ringFill = when {
+                            isCompleted -> hw.accent
+                            draftPriority == TodoPriority.NONE -> Color.Transparent
+                            else -> pStyle.ringColor.copy(alpha = if (hw.isDark) 0.16f else 0.10f)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 3.dp)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(ringFill)
+                                .border(if (isCompleted) 0.dp else 1.8.dp, ringStroke, CircleShape)
+                                .clickable(role = Role.Checkbox) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    draftCompletedMillis = if (isCompleted) null else System.currentTimeMillis()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isCompleted) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "已完成",
+                                    tint = hw.onAccent,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
 
-                    if (draftScheduledMillis != null) {
-                        HandworkGhostIconButton(
-                            icon = Icons.Outlined.Close,
-                            contentDescription = "清除时间",
-                            size = 26.dp,
-                            onClick = { draftScheduledMillis = null },
-                        )
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    HandworkFilterPill(
-                        label = "今天 18:00",
-                        selected = draftScheduledMillis == presetTodayEvening,
-                        onClick = { draftScheduledMillis = presetTodayEvening },
-                    )
-                    HandworkFilterPill(
-                        label = "明天 09:30",
-                        selected = draftScheduledMillis == presetTomorrowMorning,
-                        onClick = { draftScheduledMillis = presetTomorrowMorning },
-                    )
-                    HandworkFilterPill(
-                        label = "下周一 09:30",
-                        selected = draftScheduledMillis == presetNextMondayMorning,
-                        onClick = { draftScheduledMillis = presetNextMondayMorning },
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    HandworkSecondaryButton(
-                        text = "选择日期",
-                        icon = Icons.Outlined.Event,
-                        tintAccent = draftScheduledMillis != null,
-                        onClick = { showDatePickerDialog = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                    HandworkSecondaryButton(
-                        text = "选择时间",
-                        icon = Icons.Outlined.AccessTime,
-                        tintAccent = draftScheduledMillis != null,
-                        onClick = { showTimePickerDialog = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            // 四、关联 Markdown 笔记（一键新建 / 搜索多选 / 直达阅读）
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    DrawerSectionLabel(title = "关联笔记文稿")
-                    if (draftNoteIds.isNotEmpty()) {
-                        HandworkBadge(
-                            text = "已关联 ${draftNoteIds.size} 篇",
-                            tone = HandworkTone.ACCENT,
+                        HandworkSoftInput(
+                            value = draftTitle,
+                            onValueChange = { draftTitle = it },
+                            placeholder = "输入待办事项…",
+                            singleLine = false,
+                            borderless = true,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
                         )
                     }
+
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = hw.stroke.copy(alpha = 0.72f),
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+
+                    HandworkSoftInput(
+                        value = draftBody,
+                        onValueChange = { draftBody = it },
+                        placeholder = "添加备注、步骤或 #标签…",
+                        singleLine = false,
+                        borderless = true,
+                        minHeight = 84.dp,
+                        fontSize = 14.5.sp,
+                    )
                 }
 
-                HandworkSecondaryButton(
-                    text = "+ 一键创建并关联新笔记",
-                    icon = Icons.Outlined.BookmarkBorder,
-                    tintAccent = true,
-                    onClick = {
-                        val currentSnapshot = buildCurrentSnapshot()
-                        val created = onCreateLinkedNote(currentSnapshot)
-                        draftTitle = currentSnapshot.title
-                        draftNoteIds = (draftNoteIds + created.id).distinct()
-                        newlyCreatedNote = created
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                // 卡 2：优先级（单行 4 枚等宽无边框圆润胶囊）
+                HandworkCard(
+                    cornerRadius = 20.dp,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Text(
+                        text = "优先级",
+                        color = hw.textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TodoPrioritySingleRowSelector(
+                        selectedCode = draftPriorityCode,
+                        onSelectCode = { draftPriorityCode = it },
+                    )
+                }
 
-                val createdHighlight = newlyCreatedNote
-                if (createdHighlight != null) {
+                // 卡 3：计划提醒（点击时间行连续选择日期->时间 + 横向无框快捷胶囊）
+                HandworkCard(
+                    cornerRadius = 20.dp,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(hw.softAccent)
-                            .border(0.7.dp, hw.accent.copy(alpha = 0.30f), RoundedCornerShape(11.dp))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) { showDatePickerDialog = true }
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = "已关联「${createdHighlight.title}」",
-                            color = hw.inkAccent,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Event,
+                                contentDescription = null,
+                                tint = if (draftScheduledMillis != null) hw.accent else hw.textSecondary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Text(
+                                text = draftScheduledMillis?.let { formatFullSchedulePreview(it) }
+                                    ?: "添加提醒时间",
+                                color = if (draftScheduledMillis != null) hw.textPrimary else hw.textTertiary,
+                                fontSize = 15.sp,
+                                fontWeight = if (draftScheduledMillis != null) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (draftScheduledMillis != null) {
+                            HandworkGhostIconButton(
+                                icon = Icons.Outlined.Close,
+                                contentDescription = "清除提醒时间",
+                                size = 28.dp,
+                                onClick = { draftScheduledMillis = null },
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(11.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DetailSoftQuickPill(
+                            label = "今天 18:00",
+                            selected = draftScheduledMillis == presetTodayEvening,
+                            onClick = { draftScheduledMillis = presetTodayEvening },
                         )
-                        HandworkPrimaryButton(
-                            text = "打开笔记",
-                            compact = true,
-                            onClick = {
-                                onJumpToNoteFromSheet(buildCurrentSnapshot(), createdHighlight.id)
-                            },
+                        DetailSoftQuickPill(
+                            label = "明天 9:30",
+                            selected = draftScheduledMillis == presetTomorrowMorning,
+                            onClick = { draftScheduledMillis = presetTomorrowMorning },
+                        )
+                        DetailSoftQuickPill(
+                            label = "下周一",
+                            selected = draftScheduledMillis == presetNextMondayMorning,
+                            onClick = { draftScheduledMillis = presetNextMondayMorning },
+                        )
+                        DetailSoftQuickPill(
+                            label = "自定义时间",
+                            selected = false,
+                            onClick = { showTimePickerDialog = true },
                         )
                     }
                 }
 
+                // 卡 4：关联笔记（已关联列表 + 严格去重的可展开已有笔记候选）
                 val selectedNoteRecords = remember(draftNoteIds, notesById, newlyCreatedNote) {
                     draftNoteIds.mapNotNull { id ->
                         notesById[id] ?: newlyCreatedNote?.takeIf { it.id == id }
                     }
                 }
-                if (selectedNoteRecords.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        selectedNoteRecords.forEach { note ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(hw.canvas)
-                                    .border(0.7.dp, hw.stroke, RoundedCornerShape(11.dp))
-                                    .padding(horizontal = 11.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
+                val unlinkedCandidateNotes = remember(allNotes, newlyCreatedNote, draftNoteIds) {
+                    val extra = newlyCreatedNote
+                    val base = if (extra != null && allNotes.none { it.id == extra.id }) {
+                        listOf(extra) + allNotes
+                    } else {
+                        allNotes
+                    }
+                    base.filter { it.id !in draftNoteIds }
+                }
+
+                HandworkCard(
+                    cornerRadius = 20.dp,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "关联笔记",
+                            color = hw.textSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "新建笔记",
+                            color = hw.accent,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    val currentSnapshot = buildCurrentSnapshot()
+                                    val created = onCreateLinkedNote(currentSnapshot)
+                                    draftTitle = currentSnapshot.title
+                                    draftNoteIds = (draftNoteIds + created.id).distinct()
+                                    newlyCreatedNote = created
+                                }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
+                    }
+
+                    if (selectedNoteRecords.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            selectedNoteRecords.forEach { note ->
                                 Row(
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(hw.subtleSurface.copy(alpha = 0.65f))
                                         .clickable(role = Role.Button) {
                                             onJumpToNoteFromSheet(buildCurrentSnapshot(), note.id)
-                                        },
+                                        }
+                                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.BookmarkBorder,
                                         contentDescription = null,
-                                        tint = hw.inkAccent,
-                                        modifier = Modifier.size(15.dp),
+                                        tint = hw.accent,
+                                        modifier = Modifier.size(16.dp),
                                     )
                                     Text(
                                         text = note.title.ifBlank { "未命名笔记" },
                                         color = hw.textPrimary,
-                                        fontSize = 13.sp,
+                                        fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(
+                                    Text(
+                                        text = "阅读",
+                                        color = hw.inkAccent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(hw.softAccent)
-                                            .clickable(role = Role.Button) {
-                                                onJumpToNoteFromSheet(buildCurrentSnapshot(), note.id)
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                                    ) {
-                                        Text(
-                                            text = "阅读",
-                                            color = hw.inkAccent,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
+                                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
                                     HandworkGhostIconButton(
                                         icon = Icons.Outlined.Close,
                                         contentDescription = "取消关联",
-                                        size = 24.dp,
+                                        size = 28.dp,
                                         onClick = { draftNoteIds = draftNoteIds.filterNot { it == note.id } },
                                     )
                                 }
                             }
                         }
                     }
+
+                    if (unlinkedCandidateNotes.isNotEmpty()) {
+                        if (selectedNoteRecords.isNotEmpty()) {
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = hw.stroke.copy(alpha = 0.68f),
+                                modifier = Modifier.padding(top = 11.dp, bottom = 6.dp),
+                            )
+                        } else {
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) {
+                                    candidateNotesExpanded = !candidateNotesExpanded
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "关联已有笔记（${unlinkedCandidateNotes.size}）",
+                                color = hw.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Icon(
+                                imageVector = if (candidateNotesExpanded) {
+                                    Icons.Outlined.ExpandLess
+                                } else {
+                                    Icons.Outlined.ExpandMore
+                                },
+                                contentDescription = if (candidateNotesExpanded) "收起" else "展开",
+                                tint = hw.textTertiary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = candidateNotesExpanded,
+                            enter = fadeIn(tween(140)) + expandVertically(tween(160)),
+                            exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(top = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (unlinkedCandidateNotes.size > 6) {
+                                    HandworkSearchField(
+                                        value = noteFilterQuery,
+                                        onValueChange = { noteFilterQuery = it },
+                                        placeholder = "搜索已有笔记…",
+                                    )
+                                }
+                                val filteredCandidates = remember(unlinkedCandidateNotes, noteFilterQuery) {
+                                    val q = noteFilterQuery.trim()
+                                    if (q.isEmpty()) {
+                                        unlinkedCandidateNotes
+                                    } else {
+                                        unlinkedCandidateNotes.filter {
+                                            it.title.contains(q, ignoreCase = true) ||
+                                                it.tags.any { tag -> tag.contains(q, ignoreCase = true) }
+                                        }
+                                    }
+                                }
+                                filteredCandidates.take(20).forEach { candidate ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(hw.subtleSurface.copy(alpha = 0.52f))
+                                            .clickable(role = Role.Button) {
+                                                draftNoteIds = (draftNoteIds + candidate.id).distinct()
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            tint = hw.accent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = candidate.title.ifBlank { "未命名笔记" },
+                                            color = hw.textPrimary,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (selectedNoteRecords.isEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "点击右上角「新建笔记」即可为该待办创建专属记录",
+                            color = hw.textTertiary,
+                            fontSize = 12.5.sp,
+                        )
+                    }
                 }
 
-                val mergedCandidateNotes = remember(allNotes, newlyCreatedNote) {
-                    val extra = newlyCreatedNote
-                    if (extra != null && allNotes.none { it.id == extra.id }) {
-                        listOf(extra) + allNotes
-                    } else {
-                        allNotes
-                    }
-                }
-                if (mergedCandidateNotes.size > 6) {
-                    HandworkSearchField(
-                        value = noteFilterQuery,
-                        onValueChange = { noteFilterQuery = it },
-                        placeholder = "筛选已有笔记…",
-                        containerColor = hw.canvas,
-                    )
-                }
-                val visibleCandidateNotes = remember(mergedCandidateNotes, noteFilterQuery) {
-                    val q = noteFilterQuery.trim()
-                    if (q.isEmpty()) {
-                        mergedCandidateNotes
-                    } else {
-                        mergedCandidateNotes.filter {
-                            it.title.contains(q, ignoreCase = true) ||
-                                it.tags.any { tag -> tag.contains(q, ignoreCase = true) }
-                        }
-                    }
-                }
-                if (visibleCandidateNotes.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                // 排序微调与底部独立居中红字「删除待办」浮卡（仅编辑已有待办时展示）
+                if (existingRecord != null) {
+                    HandworkCard(
+                        cornerRadius = 20.dp,
+                        contentPadding = PaddingValues(0.dp),
+                        onClick = { onDeleteTodo(existingRecord.id) },
                     ) {
-                        visibleCandidateNotes.take(24).forEach { candidate ->
-                            val isLinked = candidate.id in draftNoteIds
-                            HandworkFilterPill(
-                                label = candidate.title.ifBlank { "未命名笔记" }.take(20),
-                                selected = isLinked,
-                                icon = Icons.Outlined.BookmarkBorder,
-                                onClick = {
-                                    draftNoteIds = if (isLinked) {
-                                        draftNoteIds.filterNot { it == candidate.id }
-                                    } else {
-                                        (draftNoteIds + candidate.id).distinct()
-                                    }
-                                },
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 15.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "删除待办",
+                                color = hw.dangerInk,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(thickness = 0.5.dp, color = hw.stroke)
-
-            // 底部保存 / 删除动作行
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                if (existingRecord != null) {
-                    HandworkDestructiveButton(
-                        text = "删除",
-                        icon = Icons.Outlined.DeleteOutline,
-                        onClick = { onDeleteTodo(existingRecord.id) },
-                    )
-                } else {
-                    HandworkSecondaryButton(
-                        text = "取消",
-                        onClick = onDismiss,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (!isCreateMode) {
-                        HandworkSecondaryButton(
-                            text = "取消",
-                            onClick = onDismiss,
-                        )
-                    }
-                    HandworkPrimaryButton(
-                        text = if (isCreateMode) "创建待办" else "保存",
-                        icon = Icons.Outlined.Check,
-                        enabled = draftTitle.trim().isNotEmpty() || !isCreateMode,
-                        onClick = { onSaveTodo(buildCurrentSnapshot()) },
-                    )
-                }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -1749,7 +1822,7 @@ private fun TodoDetailEditorBottomSheet(
         ) {
             HandworkCard(
                 elevated = true,
-                cornerRadius = 22.dp,
+                cornerRadius = 24.dp,
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1822,149 +1895,107 @@ private fun TodoDetailEditorBottomSheet(
     }
 }
 
-@Composable
-private fun DrawerSectionLabel(title: String) {
-    val hw = LocalHandworkColors.current
-    Text(
-        text = title,
-        color = hw.textSecondary,
-        fontSize = 12.5.sp,
-        fontWeight = FontWeight.SemiBold,
-    )
-}
-
 /**
- * 四档优先级可视化网格选择器。
+ * 详情卡片内单行 4 枚等宽无边框优先级胶囊（高 / 中 / 低 / 无）。
  */
 @Composable
-private fun TodoPrioritySwatchGrid(
+private fun TodoPrioritySingleRowSelector(
     selectedCode: Int,
     onSelectCode: (Int) -> Unit,
 ) {
-    val rows = remember {
+    val hw = LocalHandworkColors.current
+    val options = remember {
         listOf(
-            listOf(
-                TodoPriority.HIGH to "关键聚焦",
-                TodoPriority.MEDIUM to "重要计划",
-            ),
-            listOf(
-                TodoPriority.LOW to "轻量事项",
-                TodoPriority.NONE to "常规不设",
-            ),
+            TodoPriority.HIGH to "高",
+            TodoPriority.MEDIUM to "中",
+            TodoPriority.LOW to "低",
+            TodoPriority.NONE to "无",
         )
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { rowItems ->
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEach { (priority, label) ->
+            val selected = selectedCode == priority.code
+            val style = rememberPriorityStyle(priority)
+            val bg by animateColorAsState(
+                targetValue = when {
+                    selected && priority == TodoPriority.NONE -> hw.softAccent
+                    selected -> style.badgeFill
+                    else -> hw.subtleSurface
+                },
+                animationSpec = tween(150),
+                label = "优先级胶囊底色",
+            )
+            val ink by animateColorAsState(
+                targetValue = when {
+                    selected && priority == TodoPriority.NONE -> hw.inkAccent
+                    selected -> style.badgeInk
+                    else -> hw.textSecondary
+                },
+                animationSpec = tween(150),
+                label = "优先级胶囊字色",
+            )
+            val dotColor = if (priority == TodoPriority.NONE) hw.textTertiary else style.ringColor
+
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(bg)
+                    .clickable(role = Role.RadioButton) { onSelectCode(priority.code) },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                rowItems.forEach { (priority, subtitle) ->
-                    PriorityGridCardItem(
-                        priority = priority,
-                        subtitle = subtitle,
-                        selected = selectedCode == priority.code,
-                        onClick = { onSelectCode(priority.code) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = label,
+                    color = ink,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
             }
         }
     }
 }
 
+/**
+ * 详情卡片内的无边框轻盈快捷时间胶囊。
+ */
 @Composable
-private fun PriorityGridCardItem(
-    priority: TodoPriority,
-    subtitle: String,
+private fun DetailSoftQuickPill(
+    label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val hw = LocalHandworkColors.current
-    val pStyle = rememberPriorityStyle(priority)
-    val shape = RoundedCornerShape(12.dp)
-
-    val containerBg by animateColorAsState(
-        targetValue = if (selected) pStyle.badgeFill else hw.canvas,
-        animationSpec = tween(150),
-        label = "优先级卡片底色",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) {
-            if (priority == TodoPriority.NONE) hw.accent else pStyle.ringColor
-        } else {
-            hw.stroke
-        },
-        animationSpec = tween(150),
-        label = "优先级卡片边框",
-    )
-    val dotColor = if (priority == TodoPriority.NONE) hw.textTertiary else pStyle.ringColor
-    val titleText = when (priority) {
-        TodoPriority.HIGH -> "1档 · 高优"
-        TodoPriority.MEDIUM -> "2档 · 中优"
-        TodoPriority.LOW -> "3档 · 低优"
-        TodoPriority.NONE -> "普通待办"
-    }
-
-    Row(
-        modifier = modifier
-            .clip(shape)
-            .background(containerBg)
-            .border(width = if (selected) 1.2.dp else 0.7.dp, color = borderColor, shape = shape)
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (selected) hw.softAccent else hw.subtleSurface)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Text(
-                    text = titleText,
-                    color = if (selected && priority != TodoPriority.NONE) pStyle.badgeInk else hw.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-            }
-            Text(
-                text = subtitle,
-                color = hw.textTertiary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        if (selected) {
-            Box(
-                modifier = Modifier
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(if (priority == TodoPriority.NONE) hw.accent else pStyle.ringColor),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = "已选中",
-                    tint = Color.White,
-                    modifier = Modifier.size(11.dp),
-                )
-            }
-        }
+        Text(
+            text = label,
+            color = if (selected) hw.inkAccent else hw.textSecondary,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

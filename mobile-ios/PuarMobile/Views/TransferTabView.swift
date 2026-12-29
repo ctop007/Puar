@@ -8,13 +8,15 @@ import UniformTypeIdentifiers
 
 // ─── 一、快传主工作台视图（极简顶栏 + 条件队列 + 收发动态流 + 底部三键操作栏）
 
-/// 局域网双向高速流式快传主工作台（对标 AirDrop 极简高屏效体验）。
+/// 局域网双向高速流式快传工作台（按需由顶栏 `⇄` 图标以大尺寸原生 Sheet 唤起，平时彻底静默收起）。
 struct TransferTabView: View {
     @Bindable var viewModel: PuarMobileViewModel
     var onOpenSettings: () -> Void = {}
     var onOpenPairing: () -> Void = {}
+    var isPresentedAsSheet: Bool = true
 
     @Bindable private var themeManager = HandworkThemeManager.shared
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.displayScale) private var scale
 
@@ -56,45 +58,15 @@ struct TransferTabView: View {
 
         NavigationStack {
             VStack(spacing: 0) {
-                PuarTabTopBar(
-                    title: "快传",
-                    connectionState: viewModel.connectionState,
-                    onOpenSettings: onOpenSettings
-                ) {
-                    if hasAnyHistoryOrJobs {
-                        Menu {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                Task { await viewModel.refreshOutbox(silent: false) }
-                            } label: {
-                                Label("刷新电脑待收文件", systemImage: "arrow.clockwise")
-                            }
-
-                            if viewModel.transferJobs.contains(where: { $0.status == .completed || $0.status == .failed }) {
-                                Button {
-                                    viewModel.clearFinishedTransferJobs()
-                                } label: {
-                                    Label("清除失败与已完成任务", systemImage: "checkmark.circle")
-                                }
-                            }
-
-                            if !viewModel.transferHistory.isEmpty {
-                                Divider()
-                                Button(role: .destructive) {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    viewModel.clearAllTransferHistory()
-                                } label: {
-                                    Label("清空全部收发记录", systemImage: "trash")
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundStyle(HandworkStyle.textSecondary)
-                                .frame(width: 36, height: 36)
-                                .contentShape(Circle())
+                if !isPresentedAsSheet {
+                    PuarTabTopBar(
+                        title: "快传",
+                        connectionState: viewModel.connectionState,
+                        onOpenSettings: onOpenSettings
+                    ) {
+                        if hasAnyHistoryOrJobs {
+                            transferMoreMenu
                         }
-                        .accessibilityLabel("快传更多操作")
                     }
                 }
 
@@ -117,7 +89,7 @@ struct TransferTabView: View {
                         transferHistoryStreamSection
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 4)
+                    .padding(.top, isPresentedAsSheet ? 10 : 4)
                     .padding(.bottom, 16)
                 }
                 .scrollDismissesKeyboard(.interactively)
@@ -129,7 +101,25 @@ struct TransferTabView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 bottomTransferActionDock
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("快传")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(isPresentedAsSheet ? .visible : .hidden, for: .navigationBar)
+            .toolbar {
+                if isPresentedAsSheet {
+                    ToolbarItem(placement: .topBarLeading) {
+                        if hasAnyHistoryOrJobs {
+                            transferMoreMenu
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") {
+                            dismiss()
+                        }
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(HandworkStyle.inkAccent)
+                    }
+                }
+            }
             .onChange(of: selectedPhotoItems) { _, newItems in
                 handlePickedPhotoVideoItems(newItems)
             }
@@ -179,7 +169,43 @@ struct TransferTabView: View {
         }
     }
 
-    // ─── 二、条件性轻提示条
+    // ─── 二、顶栏更多操作菜单与条件性轻提示条
+
+    private var transferMoreMenu: some View {
+        Menu {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                Task { await viewModel.refreshOutbox(silent: false) }
+            } label: {
+                Label("刷新电脑待收文件", systemImage: "arrow.clockwise")
+            }
+
+            if viewModel.transferJobs.contains(where: { $0.status == .completed || $0.status == .failed }) {
+                Button {
+                    viewModel.clearFinishedTransferJobs()
+                } label: {
+                    Label("清除失败与已完成任务", systemImage: "checkmark.circle")
+                }
+            }
+
+            if !viewModel.transferHistory.isEmpty {
+                Divider()
+                Button(role: .destructive) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    viewModel.clearAllTransferHistory()
+                } label: {
+                    Label("清空全部收发记录", systemImage: "trash")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 16.5, weight: .medium))
+                .foregroundStyle(HandworkStyle.textSecondary)
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("快传更多操作")
+    }
 
     @ViewBuilder
     private var conditionalConnectionNotice: some View {
@@ -216,7 +242,7 @@ struct TransferTabView: View {
     // ─── 三、条件性「待接收队列」卡片
 
     private var macOutboxQueueCard: some View {
-        HandworkCard(padding: 13, stroke: HandworkStyle.accent.opacity(0.28)) {
+        HandworkCard(padding: 15) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     Circle()
@@ -261,8 +287,7 @@ struct TransferTabView: View {
 
     private func outboxItemRow(_ item: OutboxFileItem) -> some View {
         let visual = TransferFileVisuals.describe(fileName: item.fileName)
-        let rowShape = HandworkStyle.shape(11)
-        let hairline = HandworkStyle.hairline(scale)
+        let rowShape = HandworkStyle.shape(14)
 
         return HStack(spacing: 10) {
             Group {
@@ -287,12 +312,8 @@ struct TransferTabView: View {
             }
             .buttonStyle(HandworkPrimaryButtonStyle(compact: true))
         }
-        .padding(9)
-        .background(HandworkStyle.canvas, in: rowShape)
-        .overlay {
-            rowShape.strokeBorder(HandworkStyle.stroke, lineWidth: hairline)
-                .allowsHitTesting(false)
-        }
+        .padding(10)
+        .background(HandworkStyle.pillTrack, in: rowShape)
     }
 
     private func outboxItemLeading(item: OutboxFileItem, visual: TransferFileVisualDescriptor) -> some View {
@@ -308,7 +329,7 @@ struct TransferTabView: View {
                         HandworkIconTile(
                             symbol: visual.symbol,
                             size: 40,
-                            cornerRadius: 9,
+                            cornerRadius: 10,
                             symbolSize: 16,
                             customFill: visual.fill,
                             customInk: visual.ink
@@ -316,16 +337,12 @@ struct TransferTabView: View {
                     }
                 }
                 .frame(width: 40, height: 40)
-                .clipShape(HandworkStyle.shape(9))
-                .overlay {
-                    HandworkStyle.shape(9)
-                        .strokeBorder(HandworkStyle.stroke, lineWidth: HandworkStyle.hairline(scale))
-                }
+                .clipShape(HandworkStyle.shape(10))
             } else {
                 HandworkIconTile(
                     symbol: visual.symbol,
                     size: 40,
-                    cornerRadius: 9,
+                    cornerRadius: 10,
                     symbolSize: 16,
                     customFill: visual.fill,
                     customInk: visual.ink
@@ -369,10 +386,7 @@ struct TransferTabView: View {
         let isUpload = (job.direction == .upload)
         let percent = Int((min(1.0, max(0.0, job.progress)) * 100.0).rounded())
 
-        return HandworkCard(
-            padding: 11,
-            stroke: isFailed ? HandworkStyle.danger.opacity(0.32) : nil
-        ) {
+        return HandworkCard(padding: 13) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
                     Image(systemName: isFailed ? "exclamationmark.triangle.fill" : (isUpload ? "arrow.up.circle.fill" : "arrow.down.circle.fill"))
@@ -463,14 +477,11 @@ struct TransferTabView: View {
                     Task { await viewModel.refreshOutbox(silent: false) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(HandworkStyle.textSecondary)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 32, height: 32)
                         .background(HandworkStyle.surface, in: Circle())
-                        .overlay {
-                            Circle()
-                                .strokeBorder(HandworkStyle.stroke, lineWidth: HandworkStyle.hairline(scale))
-                        }
+                        .shadow(color: HandworkStyle.shadowColor(for: scheme), radius: 5, y: 1.5)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("刷新待收文件")
@@ -928,7 +939,7 @@ private struct QuickTextSendSheet: View {
     }
 
     var body: some View {
-        let shape = HandworkStyle.shape(12)
+        let shape = HandworkStyle.shape(20)
 
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
@@ -937,20 +948,13 @@ private struct QuickTextSendSheet: View {
                     text: $draftText,
                     axis: .vertical
                 )
-                .font(.system(size: 15))
+                .font(.system(size: 15.5))
                 .foregroundStyle(HandworkStyle.textPrimary)
                 .lineLimit(5...10)
                 .focused($isFocused)
-                .padding(12)
-                .frame(minHeight: 120, alignment: .topLeading)
+                .padding(16)
+                .frame(minHeight: 128, alignment: .topLeading)
                 .background(HandworkStyle.surface, in: shape)
-                .overlay {
-                    shape.strokeBorder(
-                        isFocused ? HandworkStyle.accent.opacity(0.75) : HandworkStyle.stroke,
-                        lineWidth: isFocused ? 1.2 : HandworkStyle.hairline(scale)
-                    )
-                    .allowsHitTesting(false)
-                }
 
                 HStack(spacing: 10) {
                     Button {
@@ -1170,9 +1174,6 @@ private struct LocalDownsampledThumbnailView: View {
             }
         }
         .frame(width: size, height: size)
-        .overlay {
-            shape.strokeBorder(HandworkStyle.stroke, lineWidth: HandworkStyle.hairline(scale))
-        }
         .task(id: fileURL) {
             let targetURL = fileURL
             let cgImg = await Task.detached(priority: .utility) { () -> CGImage? in

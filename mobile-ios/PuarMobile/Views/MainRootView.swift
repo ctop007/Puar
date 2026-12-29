@@ -1,7 +1,7 @@
 import PuarShared
 import SwiftUI
 
-/// Puar iOS 旗舰根导航容器：原生四标签页骨架 + 统一二级设置中心与毛玻璃轻提示浮层。
+/// Puar iOS 旗舰根导航容器：精简 3-Tab（笔记默认首屏 / 待办 / 剪贴板）+ 按需唤起无感快传大尺寸 Sheet + 统一设置中心。
 struct MainRootView: View {
     @Bindable var viewModel: PuarMobileViewModel
     @Bindable private var themeManager = HandworkThemeManager.shared
@@ -18,38 +18,30 @@ struct MainRootView: View {
 
         ZStack(alignment: .bottom) {
             TabView(selection: $viewModel.selectedMainTab) {
-                TransferTabView(
-                    viewModel: viewModel,
-                    onOpenSettings: { showSettingsSheet = true },
-                    onOpenPairing: { showDirectPairingSheet = true }
-                )
-                .tabItem {
-                    Label("快传", systemImage: "arrow.left.arrow.right")
-                }
-                .badge(viewModel.outboxItems.count)
-                .tag(0)
-
-                TodoTabView(
-                    viewModel: viewModel,
-                    onOpenSettings: { showSettingsSheet = true }
-                )
-                .tabItem {
-                    Label("待办", systemImage: "checklist")
-                }
-                .tag(1)
-
                 NotesTabView(
                     viewModel: viewModel,
-                    onOpenSettings: { showSettingsSheet = true }
+                    onOpenSettings: { showSettingsSheet = true },
+                    onOpenTransfer: { viewModel.showTransferSheet = true }
                 )
                 .tabItem {
                     Label("笔记", systemImage: "doc.richtext")
                 }
                 .tag(2)
 
+                TodoTabView(
+                    viewModel: viewModel,
+                    onOpenSettings: { showSettingsSheet = true },
+                    onOpenTransfer: { viewModel.showTransferSheet = true }
+                )
+                .tabItem {
+                    Label("待办", systemImage: "checklist")
+                }
+                .tag(1)
+
                 ClipboardTabView(
                     viewModel: viewModel,
                     onOpenSettings: { showSettingsSheet = true },
+                    onOpenTransfer: { viewModel.showTransferSheet = true },
                     onOpenPairing: { showDirectPairingSheet = true },
                     onOpenKeyboardGuide: { showKeyboardGuideSheet = true }
                 )
@@ -70,13 +62,9 @@ struct MainRootView: View {
                         .foregroundStyle(HandworkStyle.textPrimary)
                         .lineLimit(2)
                 }
-                .padding(.horizontal, 15)
-                .padding(.vertical, 9.5)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
                 .background(.ultraThinMaterial, in: Capsule())
-                .overlay {
-                    Capsule()
-                        .strokeBorder(HandworkStyle.strokeStrong, lineWidth: HandworkStyle.hairline(scale))
-                }
                 .shadow(color: .black.opacity(0.11), radius: 12, y: 4)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 64)
@@ -86,6 +74,27 @@ struct MainRootView: View {
         }
         .background(HandworkStyle.canvas.ignoresSafeArea())
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: viewModel.toastMessage)
+        .sheet(isPresented: $viewModel.showTransferSheet) {
+            TransferTabView(
+                viewModel: viewModel,
+                onOpenSettings: {
+                    viewModel.showTransferSheet = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(260))
+                        showSettingsSheet = true
+                    }
+                },
+                onOpenPairing: {
+                    viewModel.showTransferSheet = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(260))
+                        showDirectPairingSheet = true
+                    }
+                },
+                isPresentedAsSheet: true
+            )
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showSettingsSheet) {
             SettingsView(viewModel: viewModel)
         }

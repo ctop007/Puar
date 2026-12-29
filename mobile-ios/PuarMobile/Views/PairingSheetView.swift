@@ -215,7 +215,7 @@ struct PairingSheetView: View {
     }
 
     private func searchingDeviceCard(paired: PairedComputer, message: String) -> some View {
-        HandworkCard(padding: 15, stroke: HandworkStyle.warning.opacity(0.35)) {
+        HandworkCard(padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
                     HandworkIconTile(
@@ -274,7 +274,7 @@ struct PairingSheetView: View {
     }
 
     private func verifyingDeviceCard(paired: PairedComputer, candidateHost: String) -> some View {
-        HandworkCard(padding: 15, stroke: HandworkStyle.accent.opacity(0.28)) {
+        HandworkCard(padding: 16) {
             HStack(spacing: 12) {
                 HandworkIconTile(
                     symbol: "lock.shield.fill",
@@ -354,11 +354,7 @@ struct PairingSheetView: View {
     }
 
     private func authRevokedDeviceCard(previous: PairedComputer, reason: String) -> some View {
-        HandworkCard(
-            padding: 15,
-            fill: HandworkStyle.dangerSoft.opacity(0.65),
-            stroke: HandworkStyle.danger.opacity(0.32)
-        ) {
+        HandworkCard(padding: 16, fill: HandworkStyle.dangerSoft) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
                     HandworkIconTile(
@@ -435,11 +431,11 @@ struct PairingSheetView: View {
                         Text(showCameraScanner ? "收起扫码取景器" : "扫码极速绑定")
                             .font(.system(size: 15, weight: .semibold))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: 46)
                     .foregroundStyle(showCameraScanner ? HandworkStyle.textPrimary : HandworkStyle.onAccent)
                     .background(
                         showCameraScanner ? HandworkStyle.softFill : HandworkStyle.accent,
-                        in: HandworkStyle.shape(12)
+                        in: Capsule()
                     )
                 }
                 .buttonStyle(.plain)
@@ -459,7 +455,7 @@ struct PairingSheetView: View {
     // ─── 三、实时二维码扫码卡片与无相机优雅降级卡
 
     private var qrScannerCard: some View {
-        HandworkCard(padding: 15, stroke: HandworkStyle.accent.opacity(0.32)) {
+        HandworkCard(padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     HStack(spacing: 7) {
@@ -503,11 +499,7 @@ struct PairingSheetView: View {
                         scannerViewportOverlay
                     }
                     .frame(height: 232)
-                    .clipShape(HandworkStyle.shape(13))
-                    .overlay {
-                        HandworkStyle.shape(13)
-                            .strokeBorder(HandworkStyle.strokeStrong, lineWidth: HandworkStyle.hairline(scale))
-                    }
+                    .clipShape(HandworkStyle.shape(16))
                     .onAppear {
                         scanBeamDown = false
                         guard !reduceMotion else { return }
@@ -607,10 +599,7 @@ struct PairingSheetView: View {
         .padding(.vertical, 18)
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
-        .background(HandworkStyle.canvas, in: shape)
-        .overlay {
-            shape.strokeBorder(HandworkStyle.stroke, lineWidth: HandworkStyle.hairline(scale))
-        }
+        .background(HandworkStyle.pillTrack, in: shape)
     }
 
     private func evaluateInitialCameraSupport() {
@@ -648,11 +637,7 @@ struct PairingSheetView: View {
     // ─── 四、错误提示横幅
 
     private func errorBannerCard(message: String) -> some View {
-        HandworkCard(
-            padding: 12,
-            fill: HandworkStyle.dangerSoft,
-            stroke: HandworkStyle.danger.opacity(0.32)
-        ) {
+        HandworkCard(padding: 14, fill: HandworkStyle.dangerSoft) {
             HStack(alignment: .top, spacing: 9) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 14, weight: .semibold))
@@ -805,14 +790,14 @@ struct PairingSheetView: View {
             }
         }
         .padding(12)
-        .background(HandworkStyle.canvas, in: rowShape)
+        .background(HandworkStyle.pillTrack, in: rowShape)
         .overlay {
-            rowShape.strokeBorder(
-                isEnteringCode ? HandworkStyle.accent.opacity(0.55) : HandworkStyle.stroke,
-                lineWidth: isEnteringCode ? 1.2 : hairline
-            )
-            .allowsHitTesting(false)
+            if isEnteringCode {
+                rowShape.strokeBorder(HandworkStyle.accent.opacity(0.45), lineWidth: 1.2)
+                    .allowsHitTesting(false)
+            }
         }
+        .overlay { let _ = hairline }
     }
 
     private func handleTapComputerPairButton(comp: DiscoveredComputer, isEnteringCode: Bool) {
@@ -837,7 +822,6 @@ struct PairingSheetView: View {
 
     /// 六位独立圆角数字密码舱（满六位自动提交配对）。
     private func passcodePodSection(for comp: DiscoveredComputer) -> some View {
-        let hairline = HandworkStyle.hairline(scale)
         let characters = Array(passcodeDigits)
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -891,12 +875,9 @@ struct PairingSheetView: View {
 
                         ZStack {
                             cellShape.fill(hasDigit ? HandworkStyle.softAccent : HandworkStyle.surface)
-                            cellShape.strokeBorder(
-                                isActiveCursor
-                                    ? HandworkStyle.accent
-                                    : (hasDigit ? HandworkStyle.accent.opacity(0.45) : HandworkStyle.strokeStrong),
-                                lineWidth: isActiveCursor ? 1.6 : hairline
-                            )
+                            if isActiveCursor {
+                                cellShape.strokeBorder(HandworkStyle.accent, lineWidth: 1.6)
+                            }
 
                             if hasDigit {
                                 Text(String(characters[index]))

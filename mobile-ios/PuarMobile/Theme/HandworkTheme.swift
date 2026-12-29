@@ -113,17 +113,17 @@ enum HandworkStyle {
         return dynamicColor(light: tone.light, dark: tone.dark)
     }
 
-    // ─── 画布、表面、描边与文字层次（澎湃暖纸 × Apple HIG 顶级色板）
+    // ─── 画布、表面、描边与文字层次（全局唯一极简纯净色阶）
 
-    static let canvas = dynamicColor(light: 0xF4F4F2, dark: 0x0E0F0F)
-    static let paperCanvas = dynamicColor(light: 0xFAF9F6, dark: 0x111211)
-    static let surface = dynamicColor(light: 0xFFFFFF, dark: 0x1B1C1B)
-    static let surfaceElevated = dynamicColor(light: 0xFAFBF9, dark: 0x222423)
-    static let softFill = dynamicColor(light: 0xECECE9, dark: 0x232423)
-    static let pillTrack = dynamicColor(light: 0xE9E9E6, dark: 0x1E1F1E)
-    static let pillSelectedSurface = dynamicColor(light: 0xFFFFFF, dark: 0x2F3130)
-    static let stroke = dynamicColor(light: 0xE6E6E2, dark: 0x2A2C2B)
-    static let strokeStrong = dynamicColor(light: 0xD2D3CE, dark: 0x3A3D3B)
+    static let canvas = dynamicColor(light: 0xF5F5F5, dark: 0x0E0F10)
+    static let paperCanvas = dynamicColor(light: 0xFFFFFF, dark: 0x121315)
+    static let surface = dynamicColor(light: 0xFFFFFF, dark: 0x1B1C1E)
+    static let surfaceElevated = dynamicColor(light: 0xFAFAFA, dark: 0x222326)
+    static let softFill = dynamicColor(light: 0xEAEAEA, dark: 0x262729)
+    static let pillTrack = dynamicColor(light: 0xEAEAEA, dark: 0x262729)
+    static let pillSelectedSurface = dynamicColor(light: 0xFFFFFF, dark: 0x313236)
+    static let stroke = dynamicColor(light: 0xE6E6E6, dark: 0x2A2B2E)
+    static let strokeStrong = dynamicColor(light: 0xD0D0D0, dark: 0x3A3B3F)
 
     static let textPrimary = dynamicColor(light: 0x181C1A, dark: 0xEEF2F0)
     static let textSecondary = dynamicColor(light: 0x5E6862, dark: 0x9CA8A2)
@@ -364,7 +364,7 @@ struct HandworkCard<Content: View>: View {
                 shape.strokeBorder(customStroke, lineWidth: hairline)
                     .allowsHitTesting(false)
             } else if scheme == .dark {
-                shape.strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+                shape.strokeBorder(Color.white.opacity(0.05), lineWidth: hairline)
                     .allowsHitTesting(false)
             }
         }
@@ -622,7 +622,6 @@ struct HandworkIconTile: View {
 
         ZStack {
             shape.fill(fill)
-            shape.strokeBorder(ink.opacity(0.14), lineWidth: HandworkStyle.hairline(scale))
             Image(systemName: symbol)
                 .font(.system(size: symbolSize, weight: .semibold))
                 .foregroundStyle(ink)
@@ -850,15 +849,14 @@ private struct HandworkButtonSurface: View {
 
     var body: some View {
         let pressed = enabled && configuration.isPressed
-        let shape = HandworkStyle.shape(HandworkStyle.Radius.button)
-        let hairline = HandworkStyle.hairline(scale)
+        let shape = Capsule()
 
         let fill: Color = {
             if !enabled && kind == .primary { return HandworkStyle.softFill }
             switch kind {
             case .primary: return pressed ? HandworkStyle.accentHover : HandworkStyle.accent
-            case .secondary: return pressed ? HandworkStyle.softFill : HandworkStyle.surfaceElevated
-            case .destructive: return HandworkStyle.dangerSoft
+            case .secondary: return pressed ? HandworkStyle.stroke : HandworkStyle.softFill
+            case .destructive: return pressed ? HandworkStyle.danger.opacity(0.22) : HandworkStyle.dangerSoft
             }
         }()
 
@@ -872,21 +870,12 @@ private struct HandworkButtonSurface: View {
         }()
 
         configuration.label
-            .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
+            .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
             .foregroundStyle(ink)
-            .padding(.horizontal, compact ? 10 : 14)
-            .frame(minHeight: compact ? 29 : 36)
+            .padding(.horizontal, compact ? 12 : 16)
+            .frame(minHeight: compact ? 32 : 40)
             .background(fill, in: shape)
-            .overlay {
-                if kind == .secondary || kind == .destructive || (!enabled && kind == .primary) {
-                    let strokeColor: Color = (kind == .destructive)
-                        ? HandworkStyle.danger.opacity(pressed ? 0.55 : 0.25)
-                        : HandworkStyle.stroke
-                    shape.strokeBorder(strokeColor, lineWidth: hairline)
-                        .allowsHitTesting(false)
-                }
-            }
-            .scaleEffect(pressed ? 0.98 : 1.0)
+            .scaleEffect(pressed ? 0.975 : 1.0)
             .opacity(enabled ? 1.0 : 0.55)
             .animation(.easeOut(duration: 0.14), value: pressed)
     }
@@ -1222,21 +1211,30 @@ struct PickedMediaTempFile: Transferable, Sendable {
 
 // ─── 九、四大 Tab 统一克制顶栏、状态设置键与轻薄引导条
 
-/// 顶部大气舒展极简导航栏（左侧 30pt Bold 紧致字距大标题，右侧无框轻图标 + 固定带在线状态点设置齿轮）。
+/// 顶部大气舒展极简导航栏（左侧 30pt Bold 紧致字距大标题，右侧 Tab 轻图标 + 无感快传图标 + 带在线状态点设置齿轮）。
 struct PuarTabTopBar<Trailing: View>: View {
     let title: String
     let connectionState: PuarConnectionState
+    let transferPendingCount: Int
+    let hasActiveTransfer: Bool
+    let onOpenTransfer: (() -> Void)?
     let onOpenSettings: () -> Void
     let trailing: Trailing
 
     init(
         title: String,
         connectionState: PuarConnectionState,
+        transferPendingCount: Int = 0,
+        hasActiveTransfer: Bool = false,
+        onOpenTransfer: (() -> Void)? = nil,
         onOpenSettings: @escaping () -> Void,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.title = title
         self.connectionState = connectionState
+        self.transferPendingCount = transferPendingCount
+        self.hasActiveTransfer = hasActiveTransfer
+        self.onOpenTransfer = onOpenTransfer
         self.onOpenSettings = onOpenSettings
         self.trailing = trailing()
     }
@@ -1244,9 +1242,19 @@ struct PuarTabTopBar<Trailing: View>: View {
     init(
         title: String,
         connectionState: PuarConnectionState,
+        transferPendingCount: Int = 0,
+        hasActiveTransfer: Bool = false,
+        onOpenTransfer: (() -> Void)? = nil,
         onOpenSettings: @escaping () -> Void
     ) where Trailing == EmptyView {
-        self.init(title: title, connectionState: connectionState, onOpenSettings: onOpenSettings) {
+        self.init(
+            title: title,
+            connectionState: connectionState,
+            transferPendingCount: transferPendingCount,
+            hasActiveTransfer: hasActiveTransfer,
+            onOpenTransfer: onOpenTransfer,
+            onOpenSettings: onOpenSettings
+        ) {
             EmptyView()
         }
     }
@@ -1258,11 +1266,20 @@ struct PuarTabTopBar<Trailing: View>: View {
                 .tracking(-0.5)
                 .foregroundStyle(HandworkStyle.textPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 trailing
+
+                if let onOpenTransfer {
+                    PuarTransferShortcutButton(
+                        pendingCount: transferPendingCount,
+                        hasActiveTransfer: hasActiveTransfer,
+                        action: onOpenTransfer
+                    )
+                }
 
                 PuarSettingsGearButton(
                     connectionState: connectionState,
@@ -1276,7 +1293,63 @@ struct PuarTabTopBar<Trailing: View>: View {
     }
 }
 
-/// 顶栏 36pt 轻巧圆形图标按钮（用于搜索、筛选、一键投送剪贴板等高频动作）。
+/// 顶栏 34pt 无感快传快捷图标按钮（平时静默收起呈淡灰，有待收文件或活跃传输时自动点亮主题色与精致角标）。
+struct PuarTransferShortcutButton: View {
+    let pendingCount: Int
+    let hasActiveTransfer: Bool
+    let action: () -> Void
+
+    private var isHighlighted: Bool {
+        pendingCount > 0 || hasActiveTransfer
+    }
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.system(size: 15.5, weight: isHighlighted ? .semibold : .medium))
+                    .foregroundStyle(isHighlighted ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                    .frame(width: 34, height: 34)
+                    .background(isHighlighted ? HandworkStyle.softAccent : Color.clear, in: Circle())
+
+                if pendingCount > 0 {
+                    Text(pendingCount > 9 ? "9+" : "\(pendingCount)")
+                        .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(HandworkStyle.onAccent)
+                        .padding(.horizontal, pendingCount > 9 ? 4 : 0)
+                        .frame(minWidth: 15, minHeight: 15)
+                        .background(HandworkStyle.accent, in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .stroke(HandworkStyle.canvas, lineWidth: 1.5)
+                        }
+                        .offset(x: 1, y: 1)
+                } else if hasActiveTransfer {
+                    Circle()
+                        .fill(HandworkStyle.accent)
+                        .frame(width: 7.5, height: 7.5)
+                        .overlay {
+                            Circle()
+                                .stroke(HandworkStyle.canvas, lineWidth: 1.5)
+                        }
+                        .offset(x: -4, y: 5)
+                }
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            pendingCount > 0
+                ? "快传，来自电脑的 \(pendingCount) 个待收文件"
+                : (hasActiveTransfer ? "快传，正在传输文件" : "打开快传")
+        )
+    }
+}
+
+/// 顶栏 34pt 轻巧圆形图标按钮（用于视图切换、搜索、筛选、一键投送剪贴板等高频动作，适配 375pt 窄屏）。
 struct PuarToolbarIconButton: View {
     let systemImage: String
     let accessibilityLabel: String
@@ -1290,7 +1363,7 @@ struct PuarToolbarIconButton: View {
             action()
         } label: {
             Image(systemName: systemImage)
-                .font(.system(size: 16.5, weight: .medium))
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(isActive ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                 .rotationEffect(.degrees(isSpinning ? 360 : 0))
                 .animation(
@@ -1299,7 +1372,7 @@ struct PuarToolbarIconButton: View {
                         : .easeOut(duration: 0.2),
                     value: isSpinning
                 )
-                .frame(width: 36, height: 36)
+                .frame(width: 34, height: 34)
                 .background(
                     isActive ? HandworkStyle.softAccent : Color.clear,
                     in: Circle()
@@ -1308,6 +1381,71 @@ struct PuarToolbarIconButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+/// 条件性待收与活跃快传单行浮条（仅当电脑发来待收文件或存在传输中任务时轻柔浮现，平时 0pt 隐藏）。
+struct PuarIncomingTransferStrip: View {
+    let pendingCount: Int
+    let activeJobCount: Int
+    let onTap: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        if pendingCount > 0 || activeJobCount > 0 {
+            let shape = HandworkStyle.shape(16)
+            let titleText: String = {
+                if pendingCount > 0 {
+                    return "来自电脑的 \(pendingCount) 个待收文件"
+                }
+                return "正在高速互传 \(activeJobCount) 个文件"
+            }()
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onTap()
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: pendingCount > 0 ? "tray.and.arrow.down.fill" : "arrow.up.arrow.down.circle.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(HandworkStyle.inkAccent)
+
+                    Text(verbatim: titleText)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(HandworkStyle.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 3) {
+                        Text("查看")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    .foregroundStyle(HandworkStyle.inkAccent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(HandworkStyle.softAccent, in: Capsule())
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .background {
+                    shape.fill(HandworkStyle.surface)
+                        .shadow(color: HandworkStyle.shadowColor(for: scheme), radius: 7, y: 2)
+                }
+                .overlay {
+                    if scheme == .dark {
+                        shape.strokeBorder(Color.white.opacity(0.05), lineWidth: HandworkStyle.hairline(scale))
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .transition(.opacity.combined(with: .move(edge: .top)))
+        }
     }
 }
 
@@ -1355,9 +1493,9 @@ struct PuarSettingsGearButton: View {
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: 16.5, weight: .medium))
                     .foregroundStyle(HandworkStyle.textSecondary)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 34, height: 34)
 
                 if let dotColor = statusDotColor {
                     Circle()
@@ -1367,7 +1505,7 @@ struct PuarSettingsGearButton: View {
                             Circle()
                                 .stroke(HandworkStyle.canvas, lineWidth: 1.5)
                         }
-                        .offset(x: -5.5, y: 6.5)
+                        .offset(x: -4.5, y: 5.5)
                 }
             }
             .contentShape(Circle())
@@ -1431,11 +1569,8 @@ struct PuarSubtleNoticeBanner: View {
                 )
         }
         .overlay {
-            if tone == .danger {
-                shape.strokeBorder(HandworkStyle.danger.opacity(0.28), lineWidth: hairline)
-                    .allowsHitTesting(false)
-            } else if scheme == .dark {
-                shape.strokeBorder(Color.white.opacity(0.055), lineWidth: hairline)
+            if scheme == .dark {
+                shape.strokeBorder(Color.white.opacity(0.05), lineWidth: hairline)
                     .allowsHitTesting(false)
             }
         }
