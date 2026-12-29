@@ -63,19 +63,19 @@ struct StatusBarPreferencesView: View {
             PreferenceRule()
             PreferenceRow(
                 "刷新频率",
-                detail: "均衡档结合 macOS 定时器合并机制，兼顾灵敏感知与极低能耗",
+                detail: "推荐均衡 2 秒档：结合 macOS 定时器合并机制，兼顾灵敏感知与极低能耗",
                 icon: "timer"
             ) {
                 HandworkSegmentedPicker(
                     options: [
                         .init(value: MetricsSampleCadence.agile, title: "敏捷 1秒"),
-                        .init(value: MetricsSampleCadence.balanced, title: "均衡 2秒（推荐）"),
+                        .init(value: MetricsSampleCadence.balanced, title: "均衡 2秒"),
                         .init(value: MetricsSampleCadence.powerSave, title: "省电 5秒")
                     ],
                     selection: selectedCadence,
                     title: "状态栏刷新频率"
                 )
-                .frame(width: 268)
+                .frame(width: 246)
             }
             .disabled(!controller.enabled)
         }

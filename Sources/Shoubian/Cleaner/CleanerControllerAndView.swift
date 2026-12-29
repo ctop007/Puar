@@ -15,7 +15,7 @@ enum CleanerViewTab: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .overview: "总览与全部"
-        case .systemJunk: "系统与工具缓存"
+        case .systemJunk: "系统与工具"
         case .projectCaches: "项目构建缓存"
         }
     }
@@ -1516,10 +1516,10 @@ struct WorkspaceCleanerView: View {
             if wideLayout {
                 HStack(spacing: 10) {
                     HandworkSegmentedPicker(options: pickerOptions, selection: $model.activeTab, title: "清理视图分类")
-                        .frame(maxWidth: 460)
+                        .frame(maxWidth: 480)
                     Spacer(minLength: 4)
                     WorkspaceSearch(placeholder: "搜索项目、路径、语言框架或缓存目录…", query: $model.searchQuery, findShortcut: true)
-                        .frame(minWidth: 220, maxWidth: 320)
+                        .frame(minWidth: 200, maxWidth: 300)
                 }
             } else {
                 VStack(spacing: 8) {
