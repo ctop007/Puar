@@ -376,7 +376,7 @@ final class ClipboardTests: XCTestCase {
                                 screen: screen, atCaret: true)
         controller.show(invocation: ClipInvocation(app: nil, element: nil, range: nil, anchor: anchor, canTargetPaste: false))
         let window = try XCTUnwrap(NSApp.windows.first { $0.title == "快捷剪贴板" && $0.isVisible })
-        let table = try XCTUnwrap(window.contentView?.subviews.first { $0 is NSStackView }
+        let table = try XCTUnwrap(window.contentView
             .flatMap { root -> NSTableView? in
                 @MainActor func find(_ v: NSView) -> NSTableView? {
                     if let t = v as? NSTableView { return t }

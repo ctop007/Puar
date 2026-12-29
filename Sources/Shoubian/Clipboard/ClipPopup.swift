@@ -49,6 +49,8 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     let window: NSPanel = ClipKeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     var isVisible: Bool { window.isVisible }
     private unowned let owner: ClipboardController
+    private let viewport = ClipShelfViewportView()
+    private let surface = ClipPanelSurface()
     private let search = NSSearchField()
     private let tabs = NSSegmentedControl()
     private var groupID: UUID?
@@ -116,9 +118,9 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         window.level = .popUpMenu
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         window.isFloatingPanel = true
-        let surface = ClipPanelSurface()
+        window.contentView = viewport
         surface.wantsLayer = true
-        window.contentView = surface
+        fill(surface, in: viewport)
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -522,20 +524,43 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         return true
     }
 
+    /// 计算屏幕边缘面板滑入动画的起始位移（图层坐标系下从屏幕边缘外滑入目标位置）。
+    static func shelfSlideStartOffset(edge: ClipPanelEdge, size: CGSize, flipped: Bool) -> CGPoint {
+        let yDown: CGFloat = flipped ? 1 : -1
+        switch edge {
+        case .bottom: return CGPoint(x: 0, y: yDown * size.height)
+        case .top: return CGPoint(x: 0, y: -yDown * size.height)
+        case .left: return CGPoint(x: -size.width, y: 0)
+        case .right: return CGPoint(x: size.width, y: 0)
+        }
+    }
+
+    /// 以单图层位移动画滑入屏幕边缘面板，避免复用窗口时 CATransition 叠加旧图层快照产生重影或二次弹出感。
+    private func addShelfSlideInAnimation() {
+        viewport.layer?.masksToBounds = true
+        let size = surface.bounds.isEmpty ? window.frame.size : surface.bounds.size
+        guard size.width > 0, size.height > 0, let layer = surface.layer else { return }
+        let offset = Self.shelfSlideStartOffset(
+            edge: owner.edge,
+            size: size,
+            flipped: viewport.layer?.isGeometryFlipped == true
+        )
+        let slide = CABasicAnimation(keyPath: "transform")
+        slide.fromValue = CATransform3DMakeTranslation(offset.x, offset.y, 0)
+        slide.toValue = CATransform3DIdentity
+        slide.duration = 0.16
+        slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        slide.fillMode = .backwards
+        slide.isRemovedOnCompletion = true
+        layer.add(slide, forKey: "showShelf")
+    }
+
     func present(at anchor: ClipAnchor) {
         self.anchor = anchor
         reload()
+        surface.layer?.removeAnimation(forKey: "showShelf")
         if isShelf && !window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let slide = CATransition()
-            slide.type = .moveIn
-            switch owner.edge {
-            case .bottom: slide.subtype = .fromBottom
-            case .top: slide.subtype = .fromTop
-            case .left: slide.subtype = .fromLeft
-            case .right: slide.subtype = .fromRight
-            }
-            slide.duration = 0.16
-            window.contentView?.layer?.add(slide, forKey: "showShelf")
+            addShelfSlideInAnimation()
         }
         showing = true
         window.makeKeyAndOrderFront(nil)
@@ -553,6 +578,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     }
     func hide() {
         showing = false
+        surface.layer?.removeAnimation(forKey: "showShelf")
         closePreview(restoreFocus: false)
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         window.orderOut(nil)
@@ -849,6 +875,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     }
 
     func applyPresentation() {
+        surface.layer?.removeAnimation(forKey: "showShelf")
         closePreview(restoreFocus: true)
         reload()
         if showing { window.makeFirstResponder(resultsView) }
@@ -1104,6 +1131,21 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         guard let item = sender.representedObject as? ClipItem else { return }
         if item.snippetGroupID != nil { owner.remove(item) }
         else { owner.confirmRemoveHistoryItem(item, from: window) }
+    }
+}
+
+/// 透明裁切容器：固定贴合窗口边界，使屏幕边缘模式滑入动画仅平移内层面板而不越界或叠影。
+private final class ClipShelfViewportView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+    }
+    required init?(coder: NSCoder) { nil }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.masksToBounds = true
     }
 }
 

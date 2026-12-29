@@ -162,6 +162,63 @@ final class ClipboardPresentationTests: XCTestCase {
         try await snapshot(settings, name: "settings")
     }
 
+    @MainActor func testShelfSlideStartOffsetMatchesAllEdges() {
+        let size = CGSize(width: 320, height: 270)
+        XCTAssertEqual(ClipPopup.shelfSlideStartOffset(edge: .bottom, size: size, flipped: false), CGPoint(x: 0, y: -270))
+        XCTAssertEqual(ClipPopup.shelfSlideStartOffset(edge: .top, size: size, flipped: false), CGPoint(x: 0, y: 270))
+        XCTAssertEqual(ClipPopup.shelfSlideStartOffset(edge: .left, size: size, flipped: false), CGPoint(x: -320, y: 0))
+        XCTAssertEqual(ClipPopup.shelfSlideStartOffset(edge: .right, size: size, flipped: false), CGPoint(x: 320, y: 0))
+        XCTAssertEqual(ClipPopup.shelfSlideStartOffset(edge: .bottom, size: size, flipped: true), CGPoint(x: 0, y: 270))
+        XCTAssertEqual(ClipPopup.shelfSlideStartOffset(edge: .top, size: size, flipped: true), CGPoint(x: 0, y: -270))
+    }
+
+    @MainActor func testReusedShelfPopupUsesSingleTransformSlideWithoutTransitionGhosting() async throws {
+        _ = NSApplication.shared
+        let domain = UUID().uuidString
+        let db = FileManager.default.temporaryDirectory.appendingPathComponent(domain).appendingPathComponent("clips.sqlite")
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let board = NSPasteboard.withUniqueName()
+        prefs.set(ClipPresentation.shelf.rawValue, forKey: ClipPref.presentation)
+        prefs.set(ClipPanelEdge.bottom.rawValue, forKey: ClipPref.edge)
+        let owner = ClipboardController(defaults: prefs, pasteboard: board, database: db)
+        defer {
+            owner.shutdown()
+            board.releaseGlobally()
+            prefs.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: db.deletingLastPathComponent())
+        }
+        let store = ClipRepository(url: db)
+        try store.record("测试条目 A", source: "测试", now: Date(), days: 7, limit: 20)
+        let screen = try XCTUnwrap(ClipScreen.connected.first)
+        let anchor = ClipAnchor(rect: CGRect(x: screen.visible.midX, y: screen.visible.midY, width: 1, height: 16),
+                                screen: screen, atCaret: false)
+        let trigger = ClipInvocation(app: nil, element: nil, range: nil, anchor: anchor, canTargetPaste: false)
+
+        // 首次弹出后关闭并在 5 秒缓存窗口内再次弹出，复用同一窗口实例。
+        owner.show(invocation: trigger)
+        let firstWindow = try XCTUnwrap(NSApp.windows.first { $0.title == "快捷剪贴板" && $0.isVisible })
+        let viewport = try XCTUnwrap(firstWindow.contentView)
+        let surface = try XCTUnwrap(descendant(ClipPanelSurface.self, viewport))
+        XCTAssertTrue(viewport.layer?.masksToBounds == true)
+        XCTAssertNil(viewport.layer?.animation(forKey: "showShelf"))
+
+        owner.dismiss(returnFocus: false)
+        XCTAssertFalse(firstWindow.isVisible)
+        XCTAssertNil(surface.layer?.animation(forKey: "showShelf"))
+
+        owner.show(invocation: trigger)
+        let secondWindow = try XCTUnwrap(NSApp.windows.first { $0.title == "快捷剪贴板" && $0.isVisible })
+        XCTAssertTrue(secondWindow === firstWindow, "5 秒内再次弹出应复用缓存窗口")
+        XCTAssertNil(viewport.layer?.animation(forKey: "showShelf"), "不应在根容器上挂载 CATransition")
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let rawAnimation = try XCTUnwrap(surface.layer?.animation(forKey: "showShelf"))
+            XCTAssertFalse(rawAnimation is CATransition)
+            let animation = try XCTUnwrap(rawAnimation as? CABasicAnimation)
+            XCTAssertEqual(animation.keyPath, "transform")
+            XCTAssertEqual(animation.fillMode, .backwards)
+        }
+    }
+
     @MainActor private func descendant<T: NSView>(_ type: T.Type, _ view: NSView) -> T? {
         if let match = view as? T { return match }
         for child in view.subviews {
