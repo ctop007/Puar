@@ -59,6 +59,7 @@ struct RelayHelperRequest: Codable, Sendable {
         case startTun
         case stopTun
         case tunStatus
+        case setFanControl
     }
 
     var action: Action
@@ -70,6 +71,8 @@ struct RelayHelperRequest: Codable, Sendable {
     var directory: String?
     var parentPid: Int32?
     var sessionId: String?
+    var fanManual: Bool?
+    var fanTargets: [Int: Int]?
 }
 
 struct RelayHelperResponse: Codable, Sendable {
@@ -83,6 +86,7 @@ struct RelayHelperResponse: Codable, Sendable {
     var exitReason: String?
     var lastLogTail: String?
     var journalDataBase64: String?
+    var supportsFanControl: Bool?
 
     static func failure(_ message: String) -> RelayHelperResponse {
         RelayHelperResponse(ok: false, error: message)
@@ -189,6 +193,27 @@ struct RelayHelperClient: Sendable {
             exitReason: response.exitReason,
             lastLogTail: response.lastLogTail
         )
+    }
+
+    /// 检查当前运行中的特权守护进程是否支持 SMC 风扇温控指令。
+    func supportsFanControl(timeout: TimeInterval = 0.8) -> Bool {
+        guard let pong = try? send(RelayHelperRequest(action: .ping), timeout: timeout), pong.ok else {
+            return false
+        }
+        return pong.supportsFanControl == true
+    }
+
+    /// 通过特权服务写入 SMC 风扇控制模式与各风扇目标转速；主进程退出时由守护进程自动恢复系统温控。
+    func setFanControl(manual: Bool, targetRPMByIndex: [Int: Int], parentPid: Int32 = getpid()) throws {
+        let response = try send(RelayHelperRequest(
+            action: .setFanControl,
+            parentPid: parentPid,
+            fanManual: manual,
+            fanTargets: targetRPMByIndex
+        ), timeout: 4)
+        guard response.ok else {
+            throw RelayError(response.error ?? "特权服务未能调整系统风扇转速。")
+        }
     }
 
     func send(_ request: RelayHelperRequest, timeout: TimeInterval = 5) throws -> RelayHelperResponse {
@@ -447,6 +472,10 @@ final class RelayHelperDaemon: @unchecked Sendable {
     typealias PeerVerifier = @Sendable (RelayHelperPeer) throws -> Void
     typealias SystemProxySetter = @Sendable (String, Int) throws -> Data
     typealias SystemProxyRestorer = @Sendable (String, Data, Bool) throws -> Void
+    typealias FanControlSetter = @Sendable (_ manual: Bool, _ targets: [Int: Int]) throws -> Void
+
+    /// 供主程序入口绑定底层 AppleSMC root 写入处理器，测试时亦可注入模拟处理器。
+    nonisolated(unsafe) static var defaultFanControlHandler: FanControlSetter?
 
     private final class ManagedTun: @unchecked Sendable {
         let sessionId: String
@@ -492,12 +521,15 @@ final class RelayHelperDaemon: @unchecked Sendable {
     private let verifyPeer: PeerVerifier
     private let setProxyHandler: SystemProxySetter
     private let restoreProxyHandler: SystemProxyRestorer
+    private let setFanHandler: FanControlSetter?
     private let requireRootOwnershipCheck: Bool
     private let stateQueue = DispatchQueue(label: "com.tiwei.puar.helper.state")
     private var listenFD: Int32 = -1
     private var stopped = false
     private var sessions = [String: ManagedTun]()
     private var activeSessionId: String?
+    private var activeFanOwnerPid: pid_t?
+    private var fanWatchRunning = false
 
     init(socketPath: String = RelayHelperProtocol.socketPath,
          helperLogger: AppFileLogger = AppLog.helper,
@@ -511,7 +543,8 @@ final class RelayHelperDaemon: @unchecked Sendable {
          requireRootOwnershipCheck: Bool = true,
          verifyPeer: PeerVerifier? = nil,
          setProxyHandler: SystemProxySetter? = nil,
-         restoreProxyHandler: SystemProxyRestorer? = nil) {
+         restoreProxyHandler: SystemProxyRestorer? = nil,
+         setFanHandler: FanControlSetter? = nil) {
         self.socketPath = socketPath
         self.helperLogger = helperLogger
         self.coreLogger = coreLogger
@@ -525,6 +558,7 @@ final class RelayHelperDaemon: @unchecked Sendable {
         self.restoreProxyHandler = restoreProxyHandler ?? { service, data, force in
             try RelayHelperDaemon.restoreSystemProxyAsRoot(service: service, journalData: data, force: force)
         }
+        self.setFanHandler = setFanHandler ?? RelayHelperDaemon.defaultFanControlHandler
     }
 
     /// 作为系统守护进程入口运行，阻塞直到收到退出信号。
@@ -624,6 +658,7 @@ final class RelayHelperDaemon: @unchecked Sendable {
         }
         unlink(socketPath)
         stopAllManagedTuns(reason: "daemon_shutdown")
+        restoreFanToSystemAutoIfNeeded(reason: "daemon_shutdown")
         helperLogger.log(.info, category: "Helper", "特权代理助手已停止", sync: true)
     }
 
@@ -662,7 +697,10 @@ final class RelayHelperDaemon: @unchecked Sendable {
                 return session.process.processIdentifier
             }
             return RelayHelperResponse(ok: true, version: RelayHelperProtocol.version, pid: getpid(),
-                                       running: runningPid != nil)
+                                       running: runningPid != nil, supportsFanControl: setFanHandler != nil)
+
+        case .setFanControl:
+            return handleSetFanControl(request, peer: peer)
 
         case .setSystemProxy:
             guard let service = request.service, !service.isEmpty, let port = request.port, (1...65535).contains(port) else {
@@ -709,6 +747,80 @@ final class RelayHelperDaemon: @unchecked Sendable {
                 return .failure("缺少会话标识。")
             }
             return handleTunStatus(sessionId: sessionId)
+        }
+    }
+
+    private func handleSetFanControl(_ request: RelayHelperRequest, peer: RelayHelperPeer) -> RelayHelperResponse {
+        guard let handler = setFanHandler else {
+            return .failure("当前特权服务未挂载风扇控制组件，请更新免密授权服务。")
+        }
+        guard let manual = request.fanManual else {
+            return .failure("缺少风扇控制模式参数。")
+        }
+        let ownerPid = request.parentPid ?? peer.pid
+        guard ownerPid == peer.pid else {
+            return .failure("风扇控制进程身份不匹配。")
+        }
+        let targets = request.fanTargets ?? [:]
+        do {
+            try handler(manual, targets)
+            stateQueue.sync {
+                activeFanOwnerPid = manual ? ownerPid : nil
+            }
+            if manual {
+                ensureFanOwnerWatchdog()
+            }
+            helperLogger.log(.info, category: "Helper", "已执行风扇温控指令",
+                             metadata: ["manual": String(manual), "peerPid": String(peer.pid), "fanCount": String(targets.count)])
+            return RelayHelperResponse(ok: true, supportsFanControl: true)
+        } catch {
+            helperLogger.log(.error, category: "Helper", "设置风扇转速失败",
+                             metadata: ["manual": String(manual), "error": error.localizedDescription])
+            return .failure(error.localizedDescription)
+        }
+    }
+
+    private func ensureFanOwnerWatchdog() {
+        let shouldStart: Bool = stateQueue.sync {
+            guard !fanWatchRunning, activeFanOwnerPid != nil else { return false }
+            fanWatchRunning = true
+            return true
+        }
+        guard shouldStart else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            while let self {
+                let currentOwner: pid_t? = self.stateQueue.sync {
+                    if self.stopped { return nil }
+                    return self.activeFanOwnerPid
+                }
+                guard let owner = currentOwner else {
+                    self.stateQueue.sync { self.fanWatchRunning = false }
+                    return
+                }
+                if CoreWatch.exited(owner) {
+                    self.restoreFanToSystemAutoIfNeeded(reason: "owner_process_exited:\(owner)")
+                    self.stateQueue.sync { self.fanWatchRunning = false }
+                    return
+                }
+                Thread.sleep(forTimeInterval: 1.0)
+            }
+        }
+    }
+
+    private func restoreFanToSystemAutoIfNeeded(reason: String) {
+        let hadManualFan: Bool = stateQueue.sync {
+            let active = activeFanOwnerPid != nil
+            activeFanOwnerPid = nil
+            return active
+        }
+        guard hadManualFan, let handler = setFanHandler else { return }
+        do {
+            try handler(false, [:])
+            helperLogger.log(.info, category: "Helper", "已自动恢复系统原生风扇温控",
+                             metadata: ["reason": reason], sync: true)
+        } catch {
+            helperLogger.log(.warning, category: "Helper", "恢复系统原生风扇温控失败",
+                             metadata: ["reason": reason, "error": error.localizedDescription], sync: true)
         }
     }
 

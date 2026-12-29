@@ -73,6 +73,8 @@ struct LocalNetworkInterface: Equatable {
 struct TransferAnnouncePayload: Codable, Equatable {
     let type: String
     let v: Int
+    var syncVersion: Int = 2
+    var capabilities: [String] = ["transfer", "notes_sync", "clipboard_sync", "snippets_sync"]
     let deviceId: String
     let deviceName: String
     let host: String
@@ -495,6 +497,7 @@ final class TransferHTTPServer {
 private final class HTTPConnectionSession {
     private static let maxHeaderBytes = 64 * 1024
     private static let maxJSONBodyBytes = 64 * 1024
+    private static let maxSyncJSONBodyBytes = 8 * 1024 * 1024
     private static let readChunkSize = 256 * 1024
 
     private let connection: NWConnection
@@ -537,6 +540,16 @@ private final class HTTPConnectionSession {
     // 只读媒体预览流式读取状态字段。
     private var previewFileHandle: FileHandle?
     private var previewRemainingBytes: Int64 = 0
+
+    // 跨端图床与剪贴板媒体流式上传状态字段。
+    private var syncMediaTempURL: URL?
+    private var syncMediaTargetURL: URL?
+    private var syncMediaFileHandle: FileHandle?
+    private var syncMediaExpectedBytes: Int64 = 0
+    private var syncMediaReceivedBytes: Int64 = 0
+    private var syncMediaExpectedSHA256: String?
+    private var syncMediaIsNotesVault = false
+    private var syncMediaFileName = ""
 
     var identifier: ObjectIdentifier { ObjectIdentifier(self) }
 
@@ -709,6 +722,44 @@ private final class HTTPConnectionSession {
             beginStreamingUpload(headers: headers, initialBody: Data(), receiptOnly: true)
         case ("POST", "/api/upload"):
             beginStreamingUpload(headers: headers, initialBody: initialBody)
+        case ("POST", "/api/sync/notes"):
+            let length = Int(headers["content-length"] ?? "") ?? initialBody.count
+            if length < 0 || length > Self.maxSyncJSONBodyBytes {
+                sendJSON(status: 413, body: ["ok": false, "error": "同步请求体过大"])
+                return
+            }
+            readFixedBody(initial: initialBody, expectedLength: length, maxChunk: Self.readChunkSize) { [weak self] bodyData in
+                self?.handleSyncNotes(headers: headers, bodyData: bodyData)
+            }
+        case ("PUT", let p) where p.hasPrefix("/api/sync/media/"):
+            let rawName = String(p.dropFirst("/api/sync/media/".count))
+            beginSyncMediaUpload(headers: headers, initialBody: initialBody, rawFileName: rawName, isNotesVault: true)
+        case ("GET", let p) where p.hasPrefix("/api/sync/media/"):
+            let rawName = String(p.dropFirst("/api/sync/media/".count))
+            handleSyncMediaDownload(headers: headers, queryString: queryString, rawFileName: rawName, isNotesVault: true, headOnly: false)
+        case ("HEAD", let p) where p.hasPrefix("/api/sync/media/"):
+            let rawName = String(p.dropFirst("/api/sync/media/".count))
+            handleSyncMediaDownload(headers: headers, queryString: queryString, rawFileName: rawName, isNotesVault: true, headOnly: true)
+        case ("GET", "/api/sync/clipboard/state"):
+            handleSyncClipboardState(headers: headers, queryString: queryString)
+        case ("POST", "/api/sync/clipboard/push"):
+            let length = Int(headers["content-length"] ?? "") ?? initialBody.count
+            if length < 0 || length > Self.maxSyncJSONBodyBytes {
+                sendJSON(status: 413, body: ["ok": false, "error": "剪贴板同步载荷过大"])
+                return
+            }
+            readFixedBody(initial: initialBody, expectedLength: length, maxChunk: Self.readChunkSize) { [weak self] bodyData in
+                self?.handleSyncClipboardPush(headers: headers, bodyData: bodyData)
+            }
+        case ("PUT", let p) where p.hasPrefix("/api/sync/clipboard/media/"):
+            let rawName = String(p.dropFirst("/api/sync/clipboard/media/".count))
+            beginSyncMediaUpload(headers: headers, initialBody: initialBody, rawFileName: rawName, isNotesVault: false)
+        case ("GET", let p) where p.hasPrefix("/api/sync/clipboard/media/"):
+            let rawName = String(p.dropFirst("/api/sync/clipboard/media/".count))
+            handleSyncMediaDownload(headers: headers, queryString: queryString, rawFileName: rawName, isNotesVault: false, headOnly: false)
+        case ("HEAD", let p) where p.hasPrefix("/api/sync/clipboard/media/"):
+            let rawName = String(p.dropFirst("/api/sync/clipboard/media/".count))
+            handleSyncMediaDownload(headers: headers, queryString: queryString, rawFileName: rawName, isNotesVault: false, headOnly: true)
         default:
             sendJSON(status: 404, body: ["ok": false, "error": "接口不存在"])
         }
@@ -723,6 +774,8 @@ private final class HTTPConnectionSession {
         sendJSON(status: 200, body: [
             "ok": true,
             "v": TransferProtocol.version,
+            "syncVersion": 2,
+            "capabilities": ["transfer", "notes_sync", "clipboard_sync", "snippets_sync"],
             "deviceId": snap.deviceId,
             "deviceName": snap.deviceName,
             "requiresPasscode": snap.requirePasscode
@@ -742,6 +795,8 @@ private final class HTTPConnectionSession {
         let snap = delegate.serverSnapshot()
         sendJSON(status: 200, body: [
             "ok": true,
+            "syncVersion": 2,
+            "capabilities": ["transfer", "notes_sync", "clipboard_sync", "snippets_sync"],
             "deviceId": snap.deviceId,
             "deviceName": snap.deviceName,
             "clientName": device.name,
@@ -1363,6 +1418,8 @@ private final class HTTPConnectionSession {
             let snap = delegate.serverSnapshot()
             sendJSON(status: 200, body: [
                 "ok": true,
+                "syncVersion": 2,
+                "capabilities": ["transfer", "notes_sync", "clipboard_sync", "snippets_sync"],
                 "token": trusted.token,
                 "clientName": trusted.name,
                 "deviceId": snap.deviceId,
@@ -1377,7 +1434,7 @@ private final class HTTPConnectionSession {
         }
     }
 
-    private func readFixedBody(initial: Data, expectedLength: Int, completion: @escaping (Data) -> Void) {
+    private func readFixedBody(initial: Data, expectedLength: Int, maxChunk: Int = HTTPConnectionSession.maxJSONBodyBytes, completion: @escaping (Data) -> Void) {
         if initial.count >= expectedLength {
             completion(initial.prefix(expectedLength))
             return
@@ -1386,13 +1443,16 @@ private final class HTTPConnectionSession {
         func readNext() {
             guard !closed else { return }
             let remaining = expectedLength - accumulated.count
-            connection.receive(minimumIncompleteLength: 1, maximumLength: min(remaining, Self.maxJSONBodyBytes)) { [weak self] data, _, isComplete, error in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: min(remaining, maxChunk)) { [weak self] data, _, isComplete, error in
                 guard let self, !self.closed else { return }
                 if error != nil {
                     self.cleanupAndClose(errorReason: nil)
                     return
                 }
-                if let data { accumulated.append(data) }
+                if let data {
+                    accumulated.append(data)
+                    self.resetIdleTimer()
+                }
                 if accumulated.count >= expectedLength || isComplete {
                     completion(accumulated.prefix(expectedLength))
                 } else {
@@ -1401,6 +1461,306 @@ private final class HTTPConnectionSession {
             }
         }
         readNext()
+    }
+
+    // MARK: - 跨端待办与 Markdown 图床笔记同步、跨端剪贴板与常用片段同步处理器
+
+    private func sendCodableJSON<T: Encodable>(status: Int = 200, payload: T) {
+        guard !closed else { return }
+        guard let data = try? JSONEncoder().encode(payload) else {
+            sendJSON(status: 500, body: ["ok": false, "error": "序列化同步响应失败"])
+            return
+        }
+        let header = "HTTP/1.1 \(status) OK\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: \(data.count)\r\nConnection: close\r\n\r\n"
+        var raw = Data(header.utf8)
+        raw.append(data)
+        connection.send(content: raw, completion: .contentProcessed { [weak self] _ in
+            self?.cleanupAndClose(errorReason: nil)
+        })
+    }
+
+    private func handleSyncNotes(headers: [String: String], bodyData: Data) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        guard let token = bearerToken(from: headers),
+              delegate.validateToken(token) != nil else {
+            sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+            return
+        }
+        guard let request = try? JSONDecoder().decode(SyncNotesRequest.self, from: bodyData) else {
+            sendJSON(status: 400, body: ["ok": false, "error": "笔记同步载荷格式无效"])
+            return
+        }
+        let response = NotesVaultSyncEngine.shared.handleSyncRequest(request)
+        sendCodableJSON(status: 200, payload: response)
+    }
+
+    private func handleSyncClipboardState(headers: [String: String], queryString: String) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        let params = parseQueryParams(queryString)
+        let resolvedToken = bearerToken(from: headers) ?? params["token"]
+        guard let token = resolvedToken,
+              delegate.validateToken(token) != nil else {
+            sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+            return
+        }
+        let since = Int64(params["since"] ?? "0") ?? 0
+        let response = CrossDeviceClipboardHub.shared.stateResponse(since: since)
+        sendCodableJSON(status: 200, payload: response)
+    }
+
+    private func handleSyncClipboardPush(headers: [String: String], bodyData: Data) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        guard let token = bearerToken(from: headers),
+              let device = delegate.validateToken(token) else {
+            sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+            return
+        }
+        guard let incoming = try? JSONDecoder().decode(SyncClipEntry.self, from: bodyData) else {
+            sendJSON(status: 400, body: ["ok": false, "error": "剪贴板条目格式无效"])
+            return
+        }
+        switch CrossDeviceClipboardHub.shared.receivePhoneEntry(incoming, trustedDeviceName: device.name) {
+        case .success(let saved):
+            sendJSON(status: 200, body: [
+                "ok": true,
+                "id": saved.id.uuidString.lowercased(),
+                "createdAt": saved.createdAt
+            ])
+        case .failure(let rejection):
+            sendJSON(status: 403, body: ["ok": false, "error": rejection.message])
+        }
+    }
+
+    private func beginSyncMediaUpload(headers: [String: String], initialBody: Data, rawFileName: String, isNotesVault: Bool) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        guard let token = bearerToken(from: headers),
+              delegate.validateToken(token) != nil else {
+            sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+            return
+        }
+        guard let safeName = SyncMediaPathValidator.safeFileName(rawFileName) else {
+            sendJSON(status: 400, body: ["ok": false, "error": "媒体文件名不合法"])
+            return
+        }
+        guard let lenStr = headers["content-length"], let expected = Int64(lenStr), expected >= 0 else {
+            sendJSON(status: 411, body: ["ok": false, "error": "缺少 Content-Length"])
+            return
+        }
+        let targetDir: URL
+        if isNotesVault {
+            NotesVaultSyncEngine.shared.ensureDirectories()
+            targetDir = NotesVaultSyncEngine.shared.mediaDirectory
+        } else {
+            targetDir = CrossDeviceClipboardHub.shared.ensureMediaDirectory()
+        }
+        let targetURL = targetDir.appendingPathComponent(safeName, isDirectory: false)
+        let tempURL = targetDir.appendingPathComponent(".sync.\(UUID().uuidString).part", isDirectory: false)
+        guard FileManager.default.createFile(atPath: tempURL.path, contents: nil),
+              let handle = try? FileHandle(forWritingTo: tempURL) else {
+            try? FileManager.default.removeItem(at: tempURL)
+            sendJSON(status: 500, body: ["ok": false, "error": "无法创建本地图床媒体文件"])
+            return
+        }
+
+        syncMediaTempURL = tempURL
+        syncMediaTargetURL = targetURL
+        syncMediaFileHandle = handle
+        syncMediaExpectedBytes = expected
+        syncMediaReceivedBytes = 0
+        syncMediaExpectedSHA256 = headers["x-content-sha256"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        syncMediaIsNotesVault = isNotesVault
+        syncMediaFileName = safeName
+
+        if headers["expect"]?.lowercased().contains("100-continue") == true {
+            let cont = Data("HTTP/1.1 100 Continue\r\n\r\n".utf8)
+            connection.send(content: cont, completion: .contentProcessed { _ in })
+        }
+
+        if !initialBody.isEmpty {
+            guard appendSyncMediaBytes(initialBody) else { return }
+        }
+        if syncMediaReceivedBytes >= syncMediaExpectedBytes {
+            finishSyncMediaUpload()
+        } else {
+            receiveNextSyncMediaChunk()
+        }
+    }
+
+    private func receiveNextSyncMediaChunk() {
+        guard !closed else { return }
+        let remaining = max(0, syncMediaExpectedBytes - syncMediaReceivedBytes)
+        if remaining == 0 {
+            finishSyncMediaUpload()
+            return
+        }
+        let maxRead = Int(min(Int64(Self.readChunkSize), remaining))
+        connection.receive(minimumIncompleteLength: 1, maximumLength: maxRead) { [weak self] data, _, isComplete, error in
+            guard let self, !self.closed else { return }
+            if let error {
+                self.cleanupAndClose(errorReason: error.localizedDescription)
+                return
+            }
+            if let data, !data.isEmpty {
+                guard self.appendSyncMediaBytes(data) else { return }
+            }
+            if self.syncMediaReceivedBytes >= self.syncMediaExpectedBytes {
+                self.finishSyncMediaUpload()
+            } else if isComplete {
+                self.sendJSON(status: 400, body: ["ok": false, "error": "媒体流提前中断"])
+            } else {
+                self.receiveNextSyncMediaChunk()
+            }
+        }
+    }
+
+    private func appendSyncMediaBytes(_ chunk: Data) -> Bool {
+        guard let handle = syncMediaFileHandle else { return false }
+        let remaining = syncMediaExpectedBytes - syncMediaReceivedBytes
+        let slice = Int64(chunk.count) > remaining ? chunk.prefix(Int(remaining)) : chunk
+        do {
+            try handle.write(contentsOf: slice)
+            syncMediaReceivedBytes += Int64(slice.count)
+            resetIdleTimer()
+            return true
+        } catch {
+            sendJSON(status: 500, body: ["ok": false, "error": "写入媒体数据失败"])
+            return false
+        }
+    }
+
+    private func finishSyncMediaUpload() {
+        guard let tempURL = syncMediaTempURL, let targetURL = syncMediaTargetURL else {
+            cleanupAndClose(errorReason: nil)
+            return
+        }
+        do {
+            try syncMediaFileHandle?.synchronize()
+            try syncMediaFileHandle?.close()
+            syncMediaFileHandle = nil
+
+            if let expectedHash = syncMediaExpectedSHA256, !expectedHash.isEmpty {
+                let actualHash = SyncMediaPathValidator.sha256Hex(ofFile: tempURL) ?? ""
+                if actualHash != expectedHash {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    syncMediaTempURL = nil
+                    sendJSON(status: 422, body: ["ok": false, "error": "媒体文件 SHA256 校验不一致"])
+                    return
+                }
+            }
+
+            if FileManager.default.fileExists(atPath: targetURL.path) {
+                try? FileManager.default.removeItem(at: targetURL)
+            }
+            try FileManager.default.moveItem(at: tempURL, to: targetURL)
+            syncMediaTempURL = nil
+
+            if syncMediaIsNotesVault {
+                NotesVaultSyncEngine.shared.notifyMediaUploaded(fileName: syncMediaFileName)
+            }
+            sendJSON(status: 200, body: [
+                "ok": true,
+                "fileName": syncMediaFileName,
+                "bytes": syncMediaReceivedBytes
+            ])
+        } catch {
+            sendJSON(status: 500, body: ["ok": false, "error": "落盘媒体文件失败：\(error.localizedDescription)"])
+        }
+    }
+
+    private func handleSyncMediaDownload(headers: [String: String], queryString: String, rawFileName: String, isNotesVault: Bool, headOnly: Bool) {
+        guard let delegate else {
+            sendJSON(status: 503, body: ["ok": false, "error": "服务未就绪"])
+            return
+        }
+        let params = parseQueryParams(queryString)
+        let resolvedToken = bearerToken(from: headers) ?? params["token"]
+        guard let token = resolvedToken,
+              delegate.validateToken(token) != nil else {
+            sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
+            return
+        }
+        let fileURL: URL? = isNotesVault
+            ? NotesVaultSyncEngine.shared.mediaFileURL(for: rawFileName)
+            : CrossDeviceClipboardHub.shared.mediaFileURL(for: rawFileName)
+        guard let targetURL = fileURL,
+              let values = try? targetURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let rawSize = values.fileSize, rawSize >= 0 else {
+            sendJSON(status: 404, body: ["ok": false, "error": "请求的同步媒体文件不存在"])
+            return
+        }
+        let totalSize = Int64(rawSize)
+        let mimeType = SyncMediaPathValidator.mimeType(for: targetURL.lastPathComponent)
+
+        var start: Int64 = 0
+        var end: Int64 = max(0, totalSize - 1)
+        var isPartial = false
+        if let rangeHeader = headers["range"], !rangeHeader.isEmpty {
+            guard totalSize > 0, let parsed = parseSingleByteRange(rangeHeader, totalSize: totalSize) else {
+                let response = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(totalSize)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] _ in
+                    self?.cleanupAndClose(errorReason: nil)
+                })
+                return
+            }
+            start = parsed.lowerBound
+            end = parsed.upperBound
+            isPartial = true
+        }
+
+        let contentLength = totalSize == 0 ? 0 : (end - start + 1)
+        var headerText = isPartial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
+        headerText += "Content-Type: \(mimeType)\r\n"
+        headerText += "Accept-Ranges: bytes\r\n"
+        if isPartial {
+            headerText += "Content-Range: bytes \(start)-\(end)/\(totalSize)\r\n"
+        }
+        headerText += "Content-Length: \(contentLength)\r\n"
+        headerText += "X-Content-Type-Options: nosniff\r\n"
+        headerText += "Cache-Control: private, max-age=86400\r\n"
+        headerText += "Connection: close\r\n\r\n"
+
+        if headOnly || contentLength == 0 {
+            connection.send(content: Data(headerText.utf8), completion: .contentProcessed { [weak self] _ in
+                self?.cleanupAndClose(errorReason: nil)
+            })
+            return
+        }
+
+        guard let handle = try? FileHandle(forReadingFrom: targetURL) else {
+            sendJSON(status: 404, body: ["ok": false, "error": "无法读取同步媒体文件"])
+            return
+        }
+        if start > 0 {
+            do { try handle.seek(toOffset: UInt64(start)) }
+            catch {
+                try? handle.close()
+                sendJSON(status: 500, body: ["ok": false, "error": "定位媒体流失败"])
+                return
+            }
+        }
+        previewFileHandle = handle
+        previewRemainingBytes = contentLength
+        connection.send(content: Data(headerText.utf8), completion: .contentProcessed { [weak self] error in
+            guard let self, !self.closed else { return }
+            if error != nil {
+                self.cleanupAndClose(errorReason: nil)
+                return
+            }
+            self.streamNextPreviewChunk()
+        })
     }
 
     private func beginStreamingUpload(headers: [String: String], initialBody: Data, receiptOnly: Bool = false) {
@@ -1608,11 +1968,13 @@ private final class HTTPConnectionSession {
         case 200: reason = "OK"
         case 400: reason = "Bad Request"
         case 401: reason = "Unauthorized"
+        case 403: reason = "Forbidden"
         case 404: reason = "Not Found"
         case 409: reason = "Conflict"
         case 411: reason = "Length Required"
         case 413: reason = "Payload Too Large"
         case 415: reason = "Unsupported Media Type"
+        case 422: reason = "Unprocessable Entity"
         case 431: reason = "Request Header Fields Too Large"
         case 503: reason = "Service Unavailable"
         default: reason = "Internal Server Error"
@@ -1661,6 +2023,12 @@ private final class HTTPConnectionSession {
         archiveEntryHandle = nil
         try? previewFileHandle?.close()
         previewFileHandle = nil
+        try? syncMediaFileHandle?.close()
+        syncMediaFileHandle = nil
+        if let temp = syncMediaTempURL {
+            try? FileManager.default.removeItem(at: temp)
+            syncMediaTempURL = nil
+        }
         if let id = downloadItemId {
             delegate?.outgoingInterrupted(id: id, attempt: downloadAttempt, fileError: nil)
             downloadItemId = nil

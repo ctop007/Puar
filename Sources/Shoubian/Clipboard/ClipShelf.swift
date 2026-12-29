@@ -107,6 +107,7 @@ private struct ClipShelfCard: View {
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     @State private var sourceIcon: NSImage?
 
@@ -122,12 +123,17 @@ private struct ClipShelfCard: View {
         .background(Color(nsColor: selected ? ClipPalette.selection : ClipPalette.card))
         .clipShape(shape)
         .overlay {
-            shape.strokeBorder(Color(nsColor: selected ? ClipPalette.selectionEdge : ClipPalette.border),
+            let strokeColor = selected
+                ? Color(nsColor: ClipPalette.selectionEdge)
+                : (hovered ? Color(nsColor: ClipPalette.accent).opacity(0.42) : Color(nsColor: ClipPalette.border))
+            shape.strokeBorder(strokeColor,
                                lineWidth: selected ? 2 : (contrast == .increased ? 1.5 : 1 / displayScale))
                 .allowsHitTesting(false)
         }
-        .shadow(color: selected ? Color(nsColor: ClipPalette.accent).opacity(0.20) : .black.opacity(0.07),
-                radius: selected ? 5 : 2.5, y: 2)
+        .shadow(color: selected ? Color(nsColor: ClipPalette.accent).opacity(0.22) : .black.opacity(hovered ? 0.10 : 0.06),
+                radius: selected ? 6 : (hovered ? 4 : 2.5), y: selected || hovered ? 2.5 : 1.8)
+        .offset(y: hovered && !selected && !reduceMotion ? -1 : 0)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hovered)
         .contentShape(shape)
         .onHover { hovered = $0 }
         .task(id: item.source) { sourceIcon = ClipSourceIcon.image(for: item.source) }

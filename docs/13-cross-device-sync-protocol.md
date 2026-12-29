@@ -28,7 +28,7 @@
      ```
 2. **Bonjour / mDNS 服务发现（`_http._tcp`）**
    - 服务名：`Puar 快传 · <deviceName>`
-   - TXT 记录：`type=puar_drop_announce`, `v=1`, `sync=2`, `id=<deviceId>`, `name=<deviceName>`, `port=<port>`, `hosts=<ip1,ip2>`, `locked=1|0`。
+   - TXT 记录：`type=puar_drop_announce`, `v=1`, `id=<deviceId>`, `name=<deviceName>`, `port=<port>`, `hosts=<ip1,ip2>`, `locked=1|0`（探测到服务后调用 `GET /api/info` 或 `GET /api/ping` 获取 `syncVersion: 2` 与能力集）。
 
 ### 2. 首次授权配对与永久信任绑定
 - **配对接口**：`POST /api/pair`

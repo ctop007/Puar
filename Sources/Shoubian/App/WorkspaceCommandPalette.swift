@@ -8,6 +8,7 @@ enum WorkspaceCommand: Hashable, Identifiable {
     static let paletteActions: [Self] = [.tool(.capture), .tool(.regionOCR), .tool(.regionTranslation), .tool(.clipboard),
                                           .tool(.recording), .tool(.audioRecording), .settings]
     static let quickTools: [Self] = [.tool(.recording), .tool(.audioRecording), .tool(.pins),
+                                      .page(.cleaner), .page(.fanControl),
                                       .page(.brightness), .page(.windows), .page(.proxy), .page(.transfer)]
     static let settingsPages = PreferencePage.allCases.map { Self.settingsPage($0.rawValue) }
     static let destinations = WorkspaceDestination.allCases.map(Self.destination)
@@ -86,6 +87,8 @@ enum WorkspaceCommand: Hashable, Identifiable {
         case .create(.todo): title + " 添加待办 记待办 任务"
         case .page(.clipboard): title + " 历史记录 常用片段 剪贴板资料库"
         case .page(.brightness), .tool(.brightness): title + " 调节亮度 屏幕亮度 brightness"
+        case .page(.cleaner), .tool(.cleaner): title + " 垃圾清理 系统清理 缓存清理 构建缓存 编译垃圾 flutter android ios web c++ cmake xcode deriveddata node_modules cleaner"
+        case .page(.fanControl), .tool(.fanControl): title + " 风扇控制 散热 温度 转速 安静模式 智能模式 狂暴模式 满速 性能释放 fan smc rpm"
         case .page(.transfer), .tool(.transfer): title + " 手机快传 传文件 局域网 扫码 视频 图片 下载目录 transfer drop"
         default: title
         }

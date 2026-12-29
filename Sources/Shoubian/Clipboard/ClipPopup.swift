@@ -32,7 +32,11 @@ final class ClipRow: NSTableRowView {
         let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
         Self.fill.setFill()
         path.fill()
-        let marker = NSRect(x: rect.minX + 2, y: rect.midY - 8, width: 3, height: 16)
+        let pixel = ClipPalette.hairline(in: self)
+        ClipPalette.selectionEdge.withAlphaComponent(0.24).setStroke()
+        path.lineWidth = pixel
+        path.stroke()
+        let marker = NSRect(x: rect.minX + 2.5, y: rect.midY - 8, width: 3, height: 16)
         ClipPalette.selectionEdge.setFill()
         NSBezierPath(roundedRect: marker, xRadius: 1.5, yRadius: 1.5).fill()
         let match = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
@@ -52,6 +56,8 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     private let viewport = ClipShelfViewportView()
     private let surface = ClipPanelSurface()
     private let search = NSSearchField()
+    private let searchWell = NSBox()
+    private let searchLens = NSImageView()
     private let tabs = NSSegmentedControl()
     private var groupID: UUID?
     private let toolbarLeading = NSView()
@@ -89,8 +95,11 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     private var items: [ClipItem] = []
     private var selection: [Int: UUID] = [:]
     private var followsNewest = true
-    private var queries = ["", ""]
+    private var queries = ["", "", ""]
     private var tab = 0
+    private var showsPhoneTab: Bool {
+        owner.phoneSyncConfig.enabled || !owner.phoneHistory.isEmpty
+    }
     private var ignoreSelection = false
     private var monitor: Any?
     private var anchor: ClipAnchor?
@@ -138,31 +147,30 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         search.setAccessibilityLabel("搜索剪贴记录")
         search.toolTip = "搜索剪贴记录（⌘F）"
         search.sendsSearchStringImmediately = true
-        let searchWell = NSBox()
         searchWell.boxType = .custom
         searchWell.titlePosition = .noTitle
         searchWell.cornerRadius = 8
         searchWell.borderColor = ClipPalette.border
         searchWell.borderWidth = ClipPalette.hairline(in: surface)
         searchWell.fillColor = ClipPalette.card
-        searchWell.contentViewMargins = NSSize(width: 6, height: 0)
+        searchWell.contentViewMargins = NSSize(width: 7, height: 0)
         let searchContent = NSView()
         searchWell.contentView = searchContent
-        let lens = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!)
-        lens.setAccessibilityElement(false)
-        lens.contentTintColor = ClipPalette.secondary
-        lens.translatesAutoresizingMaskIntoConstraints = false
-        searchContent.addSubview(lens)
+        searchLens.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        searchLens.setAccessibilityElement(false)
+        searchLens.contentTintColor = ClipPalette.secondary
+        searchLens.translatesAutoresizingMaskIntoConstraints = false
+        searchContent.addSubview(searchLens)
         search.translatesAutoresizingMaskIntoConstraints = false
         searchContent.addSubview(search)
         NSLayoutConstraint.activate([
-            lens.leadingAnchor.constraint(equalTo: searchContent.leadingAnchor, constant: 2),
-            lens.widthAnchor.constraint(equalToConstant: 13),
-            lens.centerYAnchor.constraint(equalTo: searchContent.centerYAnchor),
-            search.leadingAnchor.constraint(equalTo: lens.trailingAnchor, constant: 8),
+            searchLens.leadingAnchor.constraint(equalTo: searchContent.leadingAnchor, constant: 2),
+            searchLens.widthAnchor.constraint(equalToConstant: 13),
+            searchLens.centerYAnchor.constraint(equalTo: searchContent.centerYAnchor),
+            search.leadingAnchor.constraint(equalTo: searchLens.trailingAnchor, constant: 7),
             search.trailingAnchor.constraint(equalTo: searchContent.trailingAnchor),
             search.centerYAnchor.constraint(equalTo: searchContent.centerYAnchor),
-            searchWell.heightAnchor.constraint(equalToConstant: 27)
+            searchWell.heightAnchor.constraint(equalToConstant: 28)
         ])
         let optionsLabel = "剪贴板选项"
         more.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
@@ -187,13 +195,15 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         count.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
         count.textColor = ClipPalette.secondary
         search.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        tabs.setContentHuggingPriority(.required, for: .horizontal)
+        searchWell.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tabs.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        tabs.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         toolbarGap.setContentHuggingPriority(.init(1), for: .horizontal)
         searchWell.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
         let ideal = searchWell.widthAnchor.constraint(equalToConstant: 240)
         ideal.priority = .defaultLow
         ideal.isActive = true
-        tabs.heightAnchor.constraint(equalToConstant: 27).isActive = true
+        tabs.heightAnchor.constraint(equalToConstant: 28).isActive = true
         addRow([toolbarLeading, tabs, toolbarGap, searchWell, toolbarTrailing, more], height: 46, in: stack)
         toolbarLeading.widthAnchor.constraint(equalTo: toolbarTrailing.widthAnchor).isActive = true
         toolbarLeading.isHidden = true
@@ -589,7 +599,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         anchor = nil
         selection.removeAll()
         followsNewest = true
-        queries = ["", ""]
+        queries = ["", "", ""]
         groupID = nil
         snippetFilterSignature = ""
         menuActive = false
@@ -597,6 +607,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         tabs.selectedSegment = 0
         search.abortEditing()
         search.stringValue = ""
+        refreshSearchFocusAppearance(focused: false)
         items.removeAll()
         shelf.items = []
         shelf.selected = nil
@@ -613,18 +624,40 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
             }
         }
     }
+    private func refreshSearchFocusAppearance(focused: Bool) {
+        searchWell.borderColor = focused ? ClipPalette.accent.withAlphaComponent(0.65) : ClipPalette.border
+        searchWell.borderWidth = focused ? 1.2 : ClipPalette.hairline(in: surface)
+        searchLens.contentTintColor = focused ? ClipPalette.accentInk : ClipPalette.secondary
+    }
+
+    func controlTextDidBeginEditing(_ obj: Notification) {
+        refreshSearchFocusAppearance(focused: true)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        refreshSearchFocusAppearance(focused: false)
+    }
+
     func reload() {
+        let desiredSegments = showsPhoneTab ? 3 : 2
+        if tabs.segmentCount != desiredSegments {
+            tabs.segmentCount = desiredSegments
+            if tab >= desiredSegments {
+                tab = 0
+                tabs.selectedSegment = 0
+            }
+        }
         let groups = owner.snippetLibrary.groups.filter(\.enabled)
         let currentGroup = groups.first { $0.id == groupID }
         groupID = currentGroup?.id
         let showSnippetFilter = tab == 1 && !groups.isEmpty
         refreshSnippetFilters(groups: groups, style: owner.snippetFilterStyle, visible: showSnippetFilter)
-        items = owner.rows(snippets: tab == 1, query: queries[tab], group: groupID, quickAccess: true)
+        items = owner.rows(snippets: tab == 1, phone: tab == 2, query: queries[tab], group: groupID, quickAccess: true)
         if let previewPanel, !owner.status.isEmpty || !items.contains(where: { $0.id == previewPanel.itemID }) {
             closePreview(restoreFocus: true)
         }
         // 刚复制后立即呼出时，存储队列可能稍晚才返回最新项。用户开始选择或预览后则固定原条目。
-        let idx = tab == 0 && followsNewest ? 0 : (items.firstIndex(where: { $0.id == selection[tab] }) ?? 0)
+        let idx = (tab == 0 || tab == 2) && followsNewest ? 0 : (items.firstIndex(where: { $0.id == selection[tab] }) ?? 0)
         selection[tab] = items.isEmpty ? nil : items[idx].id
         if isShelf {
             shelf.edge = owner.edge
@@ -636,14 +669,19 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
             if !items.isEmpty { table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false) }
             ignoreSelection = false
         }
-        let wideShelf = isShelf && owner.edge.isHorizontal && (anchor?.screen.visible.width ?? 0) >= 650
+        let wideHorizontalShelf = isShelf && owner.edge.isHorizontal
+        let wideShelf = wideHorizontalShelf && (anchor?.screen.visible.width ?? 0) >= 650
         toolbarGap.isHidden = wideShelf
         toolbarLeading.isHidden = !wideShelf
         toolbarTrailing.isHidden = !wideShelf
-        tabs.controlSize = isShelf ? .regular : .small
-        tabs.setLabel(isShelf ? "历史记录" : "历史", forSegment: 0)
-        tabs.setLabel(isShelf ? "常用片段" : "片段", forSegment: 1)
-        search.placeholderString = tab == 0 ? "搜索历史" : "搜索片段"
+        tabs.controlSize = wideHorizontalShelf ? .regular : .small
+        tabs.setLabel(wideHorizontalShelf ? "历史记录" : "历史", forSegment: 0)
+        tabs.setLabel(wideHorizontalShelf ? "常用片段" : "片段", forSegment: 1)
+        if showsPhoneTab {
+            let countBadge = owner.phoneHistory.isEmpty ? "" : " \(owner.phoneHistory.count)"
+            tabs.setLabel((wideHorizontalShelf ? "手机剪贴" : "手机") + (wideHorizontalShelf ? countBadge : ""), forSegment: 2)
+        }
+        search.placeholderString = tab == 0 ? "搜索历史" : (tab == 1 ? "搜索片段" : "搜索手机剪贴板")
         let hasError = !owner.status.isEmpty
         let showHistoryOffBanner = tab == 0 && !owner.historyEnabled && !items.isEmpty && !hasError
         historyOffBanner.isHidden = !showHistoryOffBanner
@@ -654,6 +692,10 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         emptyButton.isHidden = false
         if hasError { emptyLabel.stringValue = owner.status; emptyButton.title = "重试" }
         else if !queries[tab].isEmpty { emptyLabel.stringValue = "没有匹配的记录"; emptyButton.title = "清除搜索" }
+        else if tab == 2 {
+            emptyLabel.stringValue = "尚未收到手机剪贴板内容\n同一网络连接手机 App 后复制即可同步"
+            emptyButton.title = "剪贴板同步设置…"
+        }
         else if tab == 1 { emptyLabel.stringValue = groupID == nil ? "还没有可用片段" : "这个分组还没有可用片段"; emptyButton.title = "新建片段" }
         else if !owner.historyEnabled { emptyLabel.stringValue = "剪贴板历史已关闭"; emptyButton.title = "启用历史…" }
         else { emptyLabel.stringValue = owner.paused ? "历史记录已暂停" : "还没有历史记录"; emptyButton.title = "查看片段" }
@@ -813,7 +855,8 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         case 49 where editor == nil && !mods.contains(.command):
             openPreview()
         case 48 where mods.contains(.control):
-            tabs.selectedSegment = 1 - tab
+            let total = max(2, tabs.segmentCount)
+            tabs.selectedSegment = (tab + 1) % total
             changeTab()
         default: return false
         }
@@ -913,6 +956,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     @objc private func emptyAction() {
         if !owner.status.isEmpty { owner.refresh() }
         else if !queries[tab].isEmpty { clearSearch(); window.makeFirstResponder(search) }
+        else if tab == 2 { owner.showSettings() }
         else if tab == 1 { newSnippet() }
         else if !owner.historyEnabled { owner.confirmEnable(from: window) }
         else { tabs.selectedSegment = 1; changeTab() }
@@ -1129,7 +1173,8 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     }
     @objc private func deleteItem(_ sender: NSMenuItem) {
         guard let item = sender.representedObject as? ClipItem else { return }
-        if item.snippetGroupID != nil { owner.remove(item) }
+        if tab == 2 { owner.removePhoneClipItem(item) }
+        else if item.snippetGroupID != nil { owner.remove(item) }
         else { owner.confirmRemoveHistoryItem(item, from: window) }
     }
 }

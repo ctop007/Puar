@@ -70,7 +70,7 @@ struct MenuContent: View {
 
     private let toolboxActions: [ToolAction] = [
         .capture, .clipboard, .selectionTranslation, .regionTranslation, .regionOCR,
-        .recording, .audioRecording, .translate, .pins, .todo, .notes, .transfer
+        .recording, .audioRecording, .translate, .pins, .todo, .notes, .cleaner, .transfer
     ]
     private var searching: Bool { model.editing == "搜索" }
     private var hasTasks: Bool { app.enabled(.todo) }
@@ -85,7 +85,7 @@ struct MenuContent: View {
         } else {
             layouts = []
         }
-        let commands = (toolboxActions + [.proxy, .brightness] + layouts).filter(app.enabled).map(MenuCommand.tool)
+        let commands = (toolboxActions + [.fanControl, .proxy, .brightness] + layouts).filter(app.enabled).map(MenuCommand.tool)
             + (hasTasks ? [.quickTask] : []) + [.workspace, .settings]
         guard !search.isEmpty else { return commands }
         let destinations = WorkspaceCommand.destinations.filter {
@@ -271,6 +271,12 @@ struct MenuContent: View {
             .padding(3)
             .modifier(MenuCard())
         }
+        if app.enabled(.fanControl) {
+            MenuFanQuickStrip(fanManager: app.fanControl, metrics: app.systemMetrics) {
+                model.close(restore: false)
+                app.showWorkspace(.fanControl)
+            }
+        }
         if app.enabled(.transfer) {
             MenuHoverButton { invoke(.transfer) } label: { hovered in
                 HStack(spacing: 7) {
@@ -306,7 +312,7 @@ struct MenuContent: View {
                 .modifier(MenuCard(fill: hovered ? HandworkStyle.softAccent : HandworkStyle.surface))
             }.accessibilityLabel("网络代理").help("代理状态与控制")
         }
-        if tools.isEmpty && !hasWindows && !app.enabled(.brightness) && !app.enabled(.proxy) && !app.enabled(.transfer) {
+        if tools.isEmpty && !hasWindows && !app.enabled(.brightness) && !app.enabled(.fanControl) && !app.enabled(.proxy) && !app.enabled(.transfer) {
             HandworkEmptyState(symbol: "square.grid.2x2", title: "暂无已启用的工具", actionTitle: "管理模块") {
                 model.close(restore: false)
                 app.showSettings(page: "模块")

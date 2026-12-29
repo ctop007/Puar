@@ -77,6 +77,67 @@ struct ClipSettings: View {
                     }.labelsHidden().monospacedDigit().fixedSize()
                 }
             }
+            PreferenceCard("手机剪贴板互通") {
+                PreferenceSwitch(
+                    title: "启用手机剪贴板互通",
+                    detail: "手机连接到同一局域网后，双向同步剪贴板并在快捷面板「手机」栏快速取用。",
+                    icon: "iphone.radiowaves.left.and.right",
+                    enabled: Binding(
+                        get: { controller.phoneSyncConfig.enabled },
+                        set: { value in controller.updatePhoneSyncConfig { $0.enabled = value } }
+                    )
+                )
+                if controller.phoneSyncConfig.enabled {
+                    PreferenceRule()
+                    PreferenceRow("最大跨端历史数量", detail: "同时约束电脑与手机端保存的跨端剪贴板上限") {
+                        Picker("最大跨端历史数量", selection: Binding(
+                            get: { controller.phoneSyncConfig.maxHistoryCount },
+                            set: { count in controller.updatePhoneSyncConfig { $0.maxHistoryCount = count } }
+                        )) {
+                            ForEach(ClipboardSyncConfig.maxHistoryOptions, id: \.self) { count in
+                                Text("\(count) 条").tag(count)
+                            }
+                        }
+                        .labelsHidden().monospacedDigit().fixedSize()
+                    }
+                    PreferenceRule()
+                    PreferenceRow("同步内容类型", detail: "按需开启或关闭参与跨端同步的数据格式") {
+                        HStack(spacing: 12) {
+                            Toggle("文本", isOn: Binding(
+                                get: { controller.phoneSyncConfig.syncText },
+                                set: { v in controller.updatePhoneSyncConfig { $0.syncText = v } }
+                            ))
+                            Toggle("图片", isOn: Binding(
+                                get: { controller.phoneSyncConfig.syncImage },
+                                set: { v in controller.updatePhoneSyncConfig { $0.syncImage = v } }
+                            ))
+                            Toggle("视频", isOn: Binding(
+                                get: { controller.phoneSyncConfig.syncVideo },
+                                set: { v in controller.updatePhoneSyncConfig { $0.syncVideo = v } }
+                            ))
+                        }
+                        .toggleStyle(.checkbox)
+                        .font(HandworkStyle.bodyFont)
+                    }
+                    PreferenceRule()
+                    PreferenceSwitch(
+                        title: "同步常用片段到手机",
+                        detail: "开启后手机端快捷输入悬浮窗与键盘面板可直接取用电脑上的常用片段。",
+                        icon: "bookmark",
+                        enabled: Binding(
+                            get: { controller.phoneSyncConfig.syncSnippets },
+                            set: { v in controller.updatePhoneSyncConfig { $0.syncSnippets = v } }
+                        )
+                    )
+                    if !controller.phoneHistory.isEmpty {
+                        PreferenceRule()
+                        PreferenceRow("已接收手机剪贴记录", detail: "当前共保存 \(controller.phoneHistory.count) 条来自手机的记录") {
+                            Button("清空手机记录") { controller.clearPhoneClipHistory() }
+                                .buttonStyle(HandworkDestructiveButtonStyle())
+                        }
+                    }
+                }
+            }
             PreferenceCard("隐私") {
                 PreferenceRow("已识别的密码管理器") { HandworkBadge(text: "始终排除", icon: "lock.fill") }
                 PreferenceRule()

@@ -3,13 +3,14 @@ import ServiceManagement
 import SwiftUI
 
 enum PreferencePage: String, CaseIterable {
-    case general = "通用", shortcuts = "快捷键", modules = "模块", permissions = "权限"
+    case general = "通用", statusBar = "状态栏", shortcuts = "快捷键", modules = "模块", permissions = "权限"
     case ai = "AI 服务", routing = "智能路由", finder = "右键助手"
     case windows = "窗口管理", clipboard = "剪贴板", translation = "翻译", data = "数据", about = "关于"
 
     var symbol: String {
         switch self {
         case .general: "slider.horizontal.3"
+        case .statusBar: "menubar.rectangle"
         case .shortcuts: "command"
         case .modules: "square.grid.2x2"
         case .permissions: "hand.raised"
@@ -27,6 +28,7 @@ enum PreferencePage: String, CaseIterable {
     var keywords: String {
         switch self {
         case .general: "外观设置 主题色 颜色 跟随系统 浅色 深色 菜单栏 名称 网速 开机自启动 登录时启动 待办优先级 配色 隐藏任务栏图标 程序坞 Dock 最小化 后台 鼠标 滚轮 反转 自然滚动 触控板 方向 水平滚动"
+        case .statusBar: "状态栏 菜单栏 系统信息 监控 CPU GPU 内存 磁盘 SSD 温度 风扇转速 RPM 网速 柠檬 开机显示 主界面显示"
         case .shortcuts: "快捷键设置 热键 快捷方式 按键组合 键盘 冲突 shortcut hotkey"
         case .modules: "启用模块 关闭模块 禁用工具"
         case .permissions: "系统授权 隐私 屏幕录制 麦克风 辅助功能 权限引导"
@@ -52,7 +54,7 @@ private enum PreferenceGroup: String, CaseIterable {
 
     var pages: [PreferencePage] {
         switch self {
-        case .preferences: [.general, .shortcuts, .modules, .permissions, .ai]
+        case .preferences: [.general, .statusBar, .shortcuts, .modules, .permissions, .ai]
         case .features: [.windows, .clipboard, .translation, .finder, .routing]
         case .maintenance: [.data, .about]
         }
@@ -256,6 +258,11 @@ struct SettingsView: View {
                 PreferenceRow("主题色") { AccentChooser() }
             }
             PreferenceCard {
+                PreferenceRow("状态栏系统监控", detail: "在顶部状态栏按需显示 CPU、GPU、内存、磁盘、温度、风扇转速与网速") {
+                    Button("状态栏设置…") { app.settingsPage = PreferencePage.statusBar.rawValue }
+                        .buttonStyle(HandworkSecondaryButtonStyle())
+                }
+                PreferenceRule()
                 PreferenceSwitch(title: "菜单栏显示名称", enabled: $app.menuTitle)
                 PreferenceRule()
                 PreferenceSwitch(title: "连接时显示代理网速", enabled: $app.menuRelaySpeed)
@@ -295,6 +302,8 @@ struct SettingsView: View {
             PreferenceCard("待办优先级颜色") {
                 TodoPriorityColorEditor(compact: false)
             }
+        case .statusBar:
+            StatusBarPreferencesView(controller: app.systemMetrics)
         case .shortcuts:
             let actions = matchingShortcuts
             if actions.isEmpty {
@@ -397,10 +406,14 @@ struct SettingsView: View {
                 }
             }
             PreferenceCard {
-                PreferenceRow("待办与笔记", icon: "square.and.arrow.up") {
-                    Button("导出…") { app.organizer.export(markdown: false) }
-                        .buttonStyle(HandworkSecondaryButtonStyle())
-                        .accessibilityLabel("导出待办与笔记…")
+                PreferenceRow("待办与笔记", detail: "支持导出备份，或打开本地 Markdown 与图床同步目录", icon: "square.and.arrow.up") {
+                    HStack(spacing: 6) {
+                        Button("打开图床目录") { app.organizer.openNotesVaultInFinder() }
+                            .buttonStyle(HandworkSecondaryButtonStyle())
+                        Button("导出…") { app.organizer.export(markdown: false) }
+                            .buttonStyle(HandworkSecondaryButtonStyle())
+                            .accessibilityLabel("导出待办与笔记…")
+                    }
                 }
                 PreferenceRule()
                 PreferenceRow("剪贴板历史与片段", icon: "list.clipboard") {

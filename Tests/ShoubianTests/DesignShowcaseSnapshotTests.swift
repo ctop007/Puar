@@ -17,7 +17,7 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
     private static let proxyTabs = [("connect", "连接"), ("queue", "节点队列"), ("rules", "规则"), ("logs", "日志")]
     private static let organizerTabs = [("todos", "待办"), ("history", "完成历史")]
     private static let settings = [
-        ("general", "通用"), ("shortcuts", "快捷键"), ("modules", "模块"),
+        ("general", "通用"), ("statusbar", "状态栏"), ("shortcuts", "快捷键"), ("modules", "模块"),
         ("permissions", "权限"), ("clipboard", "剪贴板"), ("translation", "翻译"),
         ("routing", "智能路由"), ("ai", "AI 服务"), ("finder", "右键助手"),
         ("windows", "窗口管理"), ("data", "数据"), ("about", "关于")

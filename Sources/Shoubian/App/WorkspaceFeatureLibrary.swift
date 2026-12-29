@@ -29,29 +29,39 @@ private enum WorkspaceClipCopy: Equatable {
 
 struct WorkspaceClipboard: View {
     @ObservedObject var controller: ClipboardController
-    private var snippets: Bool { controller.showingSnippetLibrary }
+    private var snippets: Bool { controller.workspaceSection == .snippets }
+    private var isPhoneSection: Bool { controller.workspaceSection == .phone }
     @State private var filter = HistoryFilter.all
     @State private var snippetGroup: UUID?
     @State private var historyQuery = ""
+    @State private var phoneQuery = ""
     @State private var snippetQuery = ""
-    private var query: Binding<String> { snippets ? $snippetQuery : $historyQuery }
+    private var query: Binding<String> {
+        switch controller.workspaceSection {
+        case .history: $historyQuery
+        case .phone: $phoneQuery
+        case .snippets: $snippetQuery
+        }
+    }
     @State private var detail: ClipItem?
     @State private var copied: (id: UUID, content: WorkspaceClipCopy)?
     @State private var copyFeedback: Task<Void, Never>?
 
     var body: some View {
-        let matches = controller.rows(snippets: snippets, query: query.wrappedValue, group: snippetGroup)
-        let groups = snippets ? [:] : Dictionary(grouping: matches, by: HistoryFilter.init(item:))
-        let visible = snippets || filter == .all ? matches : groups[filter, default: []]
+        let matches = controller.rows(snippets: snippets, phone: isPhoneSection, query: query.wrappedValue, group: snippetGroup)
+        let groups = (snippets || isPhoneSection) ? [:] : Dictionary(grouping: matches, by: HistoryFilter.init(item:))
+        let visible = (snippets || isPhoneSection || filter == .all) ? matches : groups[filter, default: []]
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 HandworkSegmentedPicker(options: [
-                    .init(value: false, title: "历史记录", count: controller.history.count),
-                    .init(value: true, title: "常用片段", count: controller.snippets.count)
-                ], selection: $controller.showingSnippetLibrary, title: "剪贴板内容")
-                .frame(width: 208)
+                    .init(value: ClipboardController.WorkspaceSection.history, title: "历史记录", count: controller.history.count),
+                    .init(value: ClipboardController.WorkspaceSection.phone, title: "手机剪贴板", count: controller.phoneHistory.count),
+                    .init(value: ClipboardController.WorkspaceSection.snippets, title: "常用片段", count: controller.snippets.count)
+                ], selection: $controller.workspaceSection, title: "剪贴板内容")
+                .frame(width: 320)
                 Spacer(minLength: 0)
-                WorkspaceSearch(placeholder: snippets ? "搜索片段" : "搜索历史", query: query, findShortcut: true) {
+                WorkspaceSearch(placeholder: snippets ? "搜索片段" : (isPhoneSection ? "搜索手机剪贴板" : "搜索历史"),
+                                query: query, findShortcut: true) {
                     if let first = visible.first { detail = first }
                 }.frame(minWidth: 102, maxWidth: 204)
                 if snippets {
@@ -61,15 +71,25 @@ struct WorkspaceClipboard: View {
                         .menuStyle(.button).buttonStyle(HandworkGhostIconButtonStyle())
                         .menuIndicator(.hidden).labelStyle(.iconOnly)
                         .help("导入或导出片段").accessibilityLabel("导入或导出片段")
+                } else if isPhoneSection && !controller.phoneHistory.isEmpty {
+                    Button("清空手机记录") { controller.clearPhoneClipHistory() }
+                        .buttonStyle(HandworkDestructiveButtonStyle()).controlSize(.small)
                 }
                 Button(action: controller.showSettings) { Image(systemName: "slider.horizontal.3") }
                     .buttonStyle(HandworkGhostIconButtonStyle()).help("剪贴板设置").accessibilityLabel("剪贴板设置")
             }
-            if !snippets, controller.historyEnabled || !controller.history.isEmpty { historyStatus }
+            if !snippets && !isPhoneSection, controller.historyEnabled || !controller.history.isEmpty { historyStatus }
+            if isPhoneSection { phoneSyncBanner }
             HandworkCard(padding: 0) {
                 VStack(spacing: 0) {
                     if snippets {
                         snippetResults(matches)
+                    } else if isPhoneSection {
+                        if controller.phoneHistory.isEmpty && phoneQuery.isEmpty {
+                            emptyPhoneHistory.frame(maxHeight: .infinity)
+                        } else {
+                            results(visible)
+                        }
                     } else if controller.history.isEmpty, historyQuery.isEmpty {
                         emptyHistory.frame(maxHeight: .infinity)
                     } else {
@@ -81,12 +101,66 @@ struct WorkspaceClipboard: View {
             }
             if !controller.status.isEmpty { HandworkStatusBanner(tone: .danger, message: controller.status) }
         }
-        .onAppear { controller.refresh() }
+        .onAppear { controller.refresh(); controller.reloadPhoneClipboardState() }
         .onDisappear { copyFeedback?.cancel(); copied = nil }
         .sheet(item: $detail) { item in
             WorkspaceClipDetail(item: item, snippet: snippets, controller: controller,
                                 copied: copied?.id == item.id ? copied?.content : nil,
                                 copy: { copy(item, content: $0) }, close: { detail = nil })
+        }
+    }
+
+    private var phoneSyncBanner: some View {
+        HandworkCard(padding: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "iphone.radiowaves.left.and.right").foregroundStyle(HandworkStyle.inkAccent)
+                    .accessibilityHidden(true)
+                Text("手机剪贴板互通").font(HandworkStyle.rowTitle)
+                HandworkBadge(
+                    text: controller.phoneSyncConfig.enabled ? "上限 \(controller.phoneSyncConfig.maxHistoryCount) 条" : "未开启",
+                    tone: controller.phoneSyncConfig.enabled ? .accent : .neutral,
+                    dot: true
+                )
+                if controller.phoneSyncConfig.enabled {
+                    let enabledKinds = [
+                        controller.phoneSyncConfig.syncText ? "文本" : nil,
+                        controller.phoneSyncConfig.syncImage ? "图片" : nil,
+                        controller.phoneSyncConfig.syncVideo ? "视频" : nil,
+                        controller.phoneSyncConfig.syncSnippets ? "含常用片段" : nil
+                    ].compactMap { $0 }.joined(separator: " · ")
+                    Text(enabledKinds)
+                        .font(HandworkStyle.caption)
+                        .foregroundStyle(HandworkStyle.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button("同步设置…", action: controller.showSettings)
+                    .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
+                Toggle("启用手机剪贴板互通", isOn: Binding(
+                    get: { controller.phoneSyncConfig.enabled },
+                    set: { v in controller.updatePhoneSyncConfig { $0.enabled = v } }
+                ))
+                .toggleStyle(HandworkSwitchToggleStyle()).labelsHidden().accessibilityLabel("启用手机剪贴板互通")
+            }.foregroundStyle(HandworkStyle.textPrimary)
+        }
+    }
+
+    @ViewBuilder private var emptyPhoneHistory: some View {
+        if !controller.phoneSyncConfig.enabled {
+            HandworkEmptyState(
+                symbol: "iphone.slash",
+                title: "手机剪贴板互通已关闭",
+                detail: "开启后，手机与电脑处于同一局域网连接时可双向同步剪贴板与常用片段。",
+                actionTitle: "开启互通"
+            ) {
+                controller.updatePhoneSyncConfig { $0.enabled = true }
+            }
+        } else {
+            HandworkEmptyState(
+                symbol: "iphone.radiowaves.left.and.right",
+                title: "等待手机同步剪贴板",
+                detail: "开启「局域网快传」并连接手机 Puar 客户端后，手机复制的内容会自动出现在这里。"
+            )
         }
     }
 
@@ -374,6 +448,10 @@ private struct WorkspaceClipRow: View {
     }
 
     private func confirmRemoval() {
+        if controller.phoneHub.phoneEntry(id: item.id) != nil {
+            controller.removePhoneClipItem(item)
+            return
+        }
         if let window = NSApp.keyWindow { controller.confirmRemoveHistoryItem(item, from: window) }
     }
 }

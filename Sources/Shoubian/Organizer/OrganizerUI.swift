@@ -44,7 +44,68 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
     @Published var undoID: UUID?
     private var store: OrganizerStore?
     private let database: URL?
-    init(database: URL? = nil) { self.database = database; super.init() }
+    init(database: URL? = nil) {
+        self.database = database
+        super.init()
+        // 仅当为主应用默认数据库时绑定跨端同步引擎，避免隔离单元测试覆盖全局单例回调。
+        if database == nil {
+            wireNotesVaultSync()
+        }
+    }
+
+    /// 绑定本地目录图床（NotesVault）与手机跨端双向增量同步桥接。
+    func wireNotesVaultSync(engine: NotesVaultSyncEngine = .shared) {
+        engine.readLocalItems = { [weak self] in
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated {
+                    guard let self else { return [] }
+                    self.openStore()
+                    return (try? self.store?.items(includeImages: true)) ?? []
+                }
+            }
+            return DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    guard let self else { return [] }
+                    self.openStore()
+                    return (try? self.store?.items(includeImages: true)) ?? []
+                }
+            }
+        }
+        engine.applySyncedChanges = { [weak self] upserts, deletions in
+            let applyOnMain: @MainActor () -> Void = { [weak self] in
+                guard let self else { return }
+                self.openStore()
+                guard let store = self.store else { return }
+                var changed = false
+                for id in deletions {
+                    try? store.remove(id)
+                    changed = true
+                }
+                for item in upserts {
+                    try? store.save(item)
+                    changed = true
+                }
+                if changed {
+                    try? self.reload(mirrorVault: false)
+                }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { applyOnMain() }
+            } else {
+                DispatchQueue.main.async { applyOnMain() }
+            }
+        }
+    }
+
+    /// 在访达中打开本地 Markdown 笔记与图床目录（`NotesVault`）。
+    func openNotesVaultInFinder() {
+        let engine = NotesVaultSyncEngine.shared
+        engine.ensureDirectories()
+        if let fullItems = try? store?.items(includeImages: true) {
+            engine.mirrorLocalItemsToVault(fullItems)
+        }
+        NSWorkspace.shared.open(engine.vaultDirectory)
+    }
     private var window: NSWindow?
     private final class Draft {
         let window: NSWindow
@@ -147,7 +208,7 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
             try reload()
         } catch { message = error.localizedDescription }
     }
-    private func reload() throws {
+    private func reload(mirrorVault: Bool = true) throws {
         let refreshed = try store?.items(includeImages: false) ?? []
         // 撤销只针对刚完成的那一版。其他窗口更新、恢复或删除后不再保留失效的操作。
         if let id = undoID {
@@ -157,6 +218,11 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
             }
         }
         items = refreshed
+        if mirrorVault, database == nil, let fullItems = try? store?.items(includeImages: true) {
+            Task.detached(priority: .utility) {
+                NotesVaultSyncEngine.shared.mirrorLocalItemsToVault(fullItems)
+            }
+        }
     }
     func withPictures(_ item: DeskItem) throws -> DeskItem {
         var loaded = item
@@ -298,7 +364,13 @@ final class OrganizerController: NSObject, ObservableObject, NSWindowDelegate {
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "删除")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        do { try store?.remove(item); try reload() }
+        do {
+            try store?.remove(item)
+            if database == nil {
+                NotesVaultSyncEngine.shared.recordLocalDeletion(id: item.id)
+            }
+            try reload()
+        }
         catch { message = error.localizedDescription; refreshItems() }
     }
     func show(_ name: String = "待办") {

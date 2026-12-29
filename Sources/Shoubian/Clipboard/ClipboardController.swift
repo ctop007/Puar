@@ -43,10 +43,25 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     var openPreferences: (() -> Void)?
     var openSnippetLibrary: (() -> Void)?
     @Published var showingSnippetLibrary = false
+    /// 工作台剪贴板当前展示的分区（兼容 `showingSnippetLibrary` 双向联动）。
+    enum WorkspaceSection: String, Hashable {
+        case history, phone, snippets
+    }
+    @Published var workspaceSection: WorkspaceSection = .history {
+        didSet {
+            let isSnippets = (workspaceSection == .snippets)
+            if showingSnippetLibrary != isSnippets {
+                showingSnippetLibrary = isSnippets
+            }
+        }
+    }
     @Published fileprivate(set) var history: [ClipItem] = []
+    @Published fileprivate(set) var phoneHistory: [ClipItem] = []
+    @Published fileprivate(set) var phoneSyncConfig: ClipboardSyncConfig = CrossDeviceClipboardHub.shared.currentConfig
     @Published private(set) var snippetLibrary = SnippetLibrary()
     var snippets: [ClipItem] { snippetLibrary.items }
     @Published var status = ""
+    let phoneHub: CrossDeviceClipboardHub
     private var popup: ClipPopup?
     private var idlePopup: ClipPopup?
     private var settings: NSWindow?
@@ -72,14 +87,74 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     private var lastSweep = Date.distantPast
     private var observations: [AnyCancellable] = []
 
-    init(defaults: UserDefaults = .standard, pasteboard: NSPasteboard = .general, database: URL? = nil) {
+    init(defaults: UserDefaults = .standard, pasteboard: NSPasteboard = .general, database: URL? = nil,
+         phoneHub: CrossDeviceClipboardHub = .shared) {
         self.defaults = defaults
         self.pasteboard = pasteboard
+        self.phoneHub = phoneHub
         storage = ClipStorageQueue(url: database ?? ClipRepository.defaultURL)
         super.init()
         ClipPref.register(defaults)
+        $showingSnippetLibrary.dropFirst().sink { [weak self] flag in
+            guard let self else { return }
+            if flag && self.workspaceSection != .snippets {
+                self.workspaceSection = .snippets
+            } else if !flag && self.workspaceSection == .snippets {
+                self.workspaceSection = .history
+            }
+        }.store(in: &observations)
+        reloadPhoneClipboardState()
+        if pasteboard === NSPasteboard.general {
+            phoneHub.onPhoneItemsChanged = { [weak self] in
+                DispatchQueue.main.async {
+                    self?.reloadPhoneClipboardState()
+                }
+            }
+        }
         wireLifecycle()
         reconfigure()
+    }
+
+    /// 刷新来自手机端的剪贴板条目与同步策略配置。
+    func reloadPhoneClipboardState() {
+        phoneSyncConfig = phoneHub.currentConfig
+        phoneHistory = phoneHub.phoneHistory.map { $0.asClipItem() }
+        popup?.reload()
+    }
+
+    func updatePhoneSyncConfig(_ mutateConfig: (inout ClipboardSyncConfig) -> Void) {
+        phoneHub.updateConfig(mutateConfig)
+        reloadPhoneClipboardState()
+        syncMacClipboardSnapshotIfNeeded()
+    }
+
+    func removePhoneClipItem(_ item: ClipItem) {
+        phoneHub.removePhoneEntry(id: item.id)
+        reloadPhoneClipboardState()
+    }
+
+    func clearPhoneClipHistory() {
+        phoneHub.clearPhoneHistory()
+        reloadPhoneClipboardState()
+    }
+
+    private func syncMacClipboardSnapshotIfNeeded() {
+        guard pasteboard === NSPasteboard.general else { return }
+        let currentHistory = history
+        let currentLibrary = snippetLibrary
+        let hub = phoneHub
+        let storage = self.storage
+        Task.detached(priority: .utility) {
+            var rawImages: [UUID: Data] = [:]
+            if hub.currentConfig.enabled && hub.currentConfig.syncImage {
+                for item in currentHistory.prefix(hub.currentConfig.maxHistoryCount) where item.isImage {
+                    if let png = try? await storage.imageData(for: item.id) {
+                        rawImages[item.id] = png
+                    }
+                }
+            }
+            hub.updateMacSnapshot(history: currentHistory, imageLoader: { rawImages[$0] }, snippetLibrary: currentLibrary)
+        }
     }
 
     var presentation: ClipPresentation {
@@ -299,6 +374,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
                     self.snippetLibrary = library
                     self.status = ""
                     self.popup?.reload()
+                    self.syncMacClipboardSnapshotIfNeeded()
                     then?()
                 }
             } catch {
@@ -351,6 +427,7 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
                     self.snippetLibrary = library
                     self.status = ""
                     self.popup?.reload()
+                    self.syncMacClipboardSnapshotIfNeeded()
                     completion?(.success(value))
                 }
             } catch {
@@ -426,8 +503,9 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
 
     var destination: String { invocation?.app?.localizedName ?? "原应用" }
     var canOfferPaste: Bool { directPaste && invocation?.canTargetPaste == true }
-    func rows(snippets: Bool, query: String, group: UUID? = nil, quickAccess: Bool = false) -> [ClipItem] {
+    func rows(snippets: Bool, phone: Bool = false, query: String, group: UUID? = nil, quickAccess: Bool = false) -> [ClipItem] {
         let search = ClipSearchQuery(query)
+        if phone { return search.results(in: phoneHistory) }
         guard snippets else { return search.results(in: history) }
         let hidden = quickAccess ? Set(snippetLibrary.groups.filter { !$0.enabled }.map(\.id)) : []
         return search.results(in: self.snippets.filter { item in
@@ -471,6 +549,13 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     func accept(_ item: ClipItem, copyOnly: Bool = false) {
         let trigger = invocation
         let wantsPaste = !copyOnly && directPaste && (pendingTarget != nil || trigger?.canTargetPaste == true)
+        if let phoneEntry = phoneHub.phoneEntry(id: item.id) {
+            copyRequest = UUID()
+            if finishWrite(phoneHub.copyPhoneEntryToSystemPasteboard(phoneEntry, pasteboard: pasteboard)) {
+                finishAccept(trigger: trigger, wantsPaste: wantsPaste)
+            }
+            return
+        }
         if !item.isImage {
             if copyText(item.text) {
                 promoteHistoryItemIfNeeded(item)
@@ -521,12 +606,26 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func imageData(for item: ClipItem) async throws -> Data {
-        try await storage.imageData(for: item.id)
+        if let phoneEntry = phoneHub.phoneEntry(id: item.id) {
+            if let mediaId = phoneEntry.mediaId,
+               let url = phoneHub.mediaFileURL(for: mediaId),
+               let raw = try? Data(contentsOf: url) {
+                return raw
+            }
+            if let thumb = phoneEntry.thumbnailData {
+                return thumb
+            }
+        }
+        return try await storage.imageData(for: item.id)
     }
 
     @discardableResult
     func copyToClipboard(_ item: ClipItem) async -> Bool {
         guard !Task.isCancelled, !stopped else { return false }
+        if let phoneEntry = phoneHub.phoneEntry(id: item.id) {
+            copyRequest = UUID()
+            return finishWrite(phoneHub.copyPhoneEntryToSystemPasteboard(phoneEntry, pasteboard: pasteboard))
+        }
         guard item.isImage else {
             let copied = copyText(item.text)
             if copied { promoteHistoryItemIfNeeded(item) }

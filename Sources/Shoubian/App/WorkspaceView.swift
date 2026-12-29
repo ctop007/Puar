@@ -4,7 +4,7 @@ import SwiftUI
 enum WorkspacePage: String, CaseIterable, Identifiable {
     case home = "工作台", capture = "截图与贴图", translation = "翻译", recording = "录屏与录音"
     case clipboard = "剪贴板", organizer = "待办与笔记", windows = "窗口管理"
-    case brightness = "显示器亮度", proxy = "网络代理", transfer = "局域网快传"
+    case brightness = "显示器亮度", cleaner = "空间清理", fanControl = "风扇与散热", proxy = "网络代理", transfer = "局域网快传"
     var id: Self { self }
 
     var shortcutKey: String {
@@ -23,7 +23,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .home: .overview
         case .capture, .translation, .recording: .creation
         case .clipboard, .organizer: .organization
-        case .windows, .brightness, .proxy, .transfer: .system
+        case .windows, .brightness, .cleaner, .fanControl, .proxy, .transfer: .system
         }
     }
 
@@ -37,6 +37,8 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .recording: .recording
         case .windows: .window(.left)
         case .brightness: .brightness
+        case .cleaner: .cleaner
+        case .fanControl: .fanControl
         case .proxy: .proxy
         case .transfer: .transfer
         }
@@ -52,6 +54,8 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .recording: "waveform"
         case .windows: "rectangle.split.2x1"
         case .brightness: "sun.max"
+        case .cleaner: "sparkles"
+        case .fanControl: "wind"
         case .proxy: "network"
         case .transfer: "iphone.radiowaves.left.and.right"
         }
@@ -67,6 +71,8 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .recording: "录制画面与声音，继续处理录制草稿"
         case .windows: "排列窗口，调整贴靠与拖动方式"
         case .brightness: "分别调节每一台显示器的亮度"
+        case .cleaner: "安全清理系统缓存与多语言项目构建垃圾"
+        case .fanControl: "监控芯片温度与转速，智能或满速释放性能"
         case .proxy: "管理连接、节点与订阅"
         case .transfer: "手机扫码或局域网发现，高速传文件到下载目录"
         }
@@ -182,6 +188,8 @@ struct WorkspaceView: View {
         case .recording:
             WorkspaceRecording(model: app.workspaceRecorder) { app.beginRecording(audio: $0, fromWorkspace: true) }
         case .brightness: ScrollView { BrightnessView(model: app.brightness) }
+        case .cleaner: WorkspaceCleanerView(model: app.cleaner)
+        case .fanControl: WorkspaceFanControlView(fanManager: app.fanControl, metrics: app.systemMetrics)
         case .windows:
             WindowWorkspaceView(manager: app.windows, keys: app.shortcuts) { command in
                 if let command { app.showShortcutSettings(for: .window(command)) }
@@ -215,6 +223,7 @@ private struct WorkspaceSidebar: View {
     @ObservedObject var pins: PinCollection
     @ObservedObject var clipboard: ClipboardController
     @ObservedObject var organizer: OrganizerController
+    @ObservedObject private var fanControl = FanControlManager.shared
     @ObservedObject private var updater = AppUpdater.shared
     let showCommands: () -> Void
     @Environment(\.displayScale) private var scale
@@ -406,6 +415,8 @@ private struct WorkspaceSidebar: View {
         case .organizer where app.enabled(.todo):
             let count = organizer.items.count { $0.kind == .todo && $0.completed == nil }
             return count > 0 ? String(count) : ""
+        case .fanControl where app.enabled(.fanControl) && fanControl.mode != .quiet:
+            return fanControl.mode.shortTitle
         default: return ""
         }
     }

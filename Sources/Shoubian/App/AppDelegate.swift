@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let shortcuts = Shortcuts()
     let windows = WindowManager()
     let mouseScroll = MouseScrollReverser()
+    let systemMetrics = SystemMetricsController.shared
+    let fanControl = FanControlManager.shared
+    private(set) lazy var cleaner = CleanerController.shared
     private var ignoresFrontApp = false
     let organizer: OrganizerController
 
@@ -111,11 +114,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @Published var disabled = Set<String>()
     @Published var appearance = "跟随系统"
     private struct StatusItemSnapshot: Equatable {
+        let visible: Bool
         let recording: Bool
         let paused: Bool
         let label: String
         let showsName: Bool
         let relayRates: MenuBarRates?
+        let metricsSnapshot: StatusBarRenderSnapshot?
     }
     private var lastStatusSnapshot: StatusItemSnapshot?
     private var relayRates: MenuBarRates?
@@ -147,7 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             syncSelectionTranslationIcon()
         }
     }
-    let modules = ["快捷剪贴板","截图与贴图","本机翻译","待办与笔记","录屏与录音","网络代理","窗口管理","显示器亮度","局域网快传"]
+    let modules = ["快捷剪贴板","截图与贴图","本机翻译","待办与笔记","录屏与录音","空间清理","风扇与散热","网络代理","窗口管理","显示器亮度","局域网快传"]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let id = Bundle.main.bundleIdentifier, NSRunningApplication.runningApplications(withBundleIdentifier:id).contains(where: {
@@ -168,6 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         status = item
         item.button?.target = self; item.button?.action = #selector(toggleMenu); item.button?.setAccessibilityLabel(PuarBrand.name)
+        wireSystemMetricsAndFanControl()
         refreshItem()
         makeMainMenu()
         menu.app = self
@@ -243,6 +249,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let isLogin = launchKind == OSType(keyAELaunchedAsLogInItem) ||
             event?.paramDescriptor(forKeyword: AEKeyword(keyAELaunchedAsLogInItem)) != nil ||
             CommandLine.arguments.contains("--login-launch")
+        if isLogin && !systemMetrics.showAtLaunch {
+            systemMetrics.enabled = false
+        }
         if !isLogin && !receivedFinderAction {
             let needsOnboarding = !Self.isRunningTests && PermissionOnboardingStore.shouldShowOnLaunch(state: .current(), defaults: prefs)
             pendingPermissionOnboarding = needsOnboarding
@@ -357,20 +366,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func systemWillSleep(_ note: Notification) {
         AppLog.info("System", "系统进入休眠", metadata: ["relayActive": String(relayActive)])
         existingTransfer?.setDiscoveryPaused(true)
+        systemMetrics.setSystemSleeping(true)
+        fanControl.shutdownRestoreSystemAuto()
     }
     @objc private func systemDidWake(_ note: Notification) {
         AppLog.info("System", "系统已唤醒", metadata: ["relayActive": String(relayActive)])
         mouseScroll.refresh(rebuild: true)
         existingTransfer?.setDiscoveryPaused(false)
         existingTransfer?.refreshNetwork()
+        systemMetrics.setSystemSleeping(false)
     }
     @objc private func screensDidSleep(_ note: Notification) {
         AppLog.debug("System", "显示器已休眠")
         existingTransfer?.setDiscoveryPaused(true)
+        systemMetrics.setSystemSleeping(true)
     }
     @objc private func screensDidWake(_ note: Notification) {
         AppLog.debug("System", "显示器已唤醒")
         existingTransfer?.setDiscoveryPaused(false)
+        systemMetrics.setSystemSleeping(false)
     }
     func invoke(_ action: ToolAction) {
         guard enabled(action) else { return }
@@ -389,6 +403,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .notes: openOrganizer("笔记")
         case .recording, .audioRecording: handleRecordingShortcut(audio: action == .audioRecording)
         case .brightness: showWorkspace(.brightness)
+        case .cleaner: showWorkspace(.cleaner)
+        case .fanControl: showWorkspace(.fanControl)
         case .proxy:
             showWorkspace(.proxy)
         case .transfer:
@@ -439,6 +455,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if name == "局域网快传", !on {
             existingTransfer?.stop()
         }
+        if name == "风扇与散热", !on {
+            fanControl.selectMode(.quiet)
+        }
         AppLog.info("App", "模块状态变更", metadata: ["module": name, "enabled": String(on)])
         settingMessage = ""
     }
@@ -487,16 +506,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if recordLabel != label { recordLabel = label }
         refreshItem()
     }
+    private func wireSystemMetricsAndFanControl() {
+        systemMetrics.onSnapshotChanged = { [weak self] _ in
+            self?.refreshItem()
+        }
+        systemMetrics.$liveMetrics
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] live in
+                guard let self, !Self.isRunningTests else { return }
+                if live.cpuTemperatureCelsius != nil || !live.fans.isEmpty {
+                    self.fanControl.ingestMetrics(temperature: live.cpuTemperatureCelsius, fans: live.fans)
+                }
+            }
+            .store(in: &relaySubscriptions)
+
+        fanControl.isPrivilegedHelperReady = {
+            RelayHelperClient.shared.supportsFanControl(timeout: 0.4)
+        }
+        fanControl.installPrivilegedHelper = {
+            try await RelayHelperClient.shared.install(from: RelayHelperClient.bundledHelperURL())
+        }
+        fanControl.privilegedExecutor = { command in
+            try RelayHelperClient.shared.setFanControl(
+                manual: command.manual,
+                targetRPMByIndex: command.targetRPMByIndex
+            )
+        }
+    }
+
     func refreshItem() {
-        guard let button = status?.button else { return }
+        guard let item = status, let button = item.button else { return }
+        let metricsSnap = systemMetrics.renderSnapshot
+        // 录制进行中时始终保持状态栏可见，避免用户找不到结束录制的入口。
+        let effectiveVisible = recordActive || metricsSnap.isStatusItemVisible
+        if item.isVisible != effectiveVisible {
+            item.isVisible = effectiveVisible
+        }
         let rates = menuRelaySpeed && relayActive ? relayRates : nil
-        let snapshot = StatusItemSnapshot(recording: recordActive, paused: recordPaused,
-                                          label: recordLabel, showsName: menuTitle, relayRates: rates)
+        let activeMetrics: StatusBarRenderSnapshot? = (!metricsSnap.isLogoOnly && !metricsSnap.items.isEmpty) ? metricsSnap : nil
+        let snapshot = StatusItemSnapshot(
+            visible: effectiveVisible,
+            recording: recordActive,
+            paused: recordPaused,
+            label: recordLabel,
+            showsName: menuTitle,
+            relayRates: rates,
+            metricsSnapshot: activeMetrics
+        )
         guard snapshot != lastStatusSnapshot else { return }
         lastStatusSnapshot = snapshot
+        guard effectiveVisible else { return }
         MenuBarIcon.update(button, recording: recordActive, paused: recordPaused,
                            label: recordLabel, showsName: menuTitle,
-                           relayRates: rates)
+                           relayRates: rates, metricsSnapshot: activeMetrics)
     }
     func applyAppearance() {
         NSApp.appearance = appearance == "跟随系统" ? nil : NSAppearance(named:appearance == "深色" ? .darkAqua : .aqua)
@@ -723,6 +785,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func syncDockVisibility(excluding closingWindow: NSWindow? = nil) {
+        let mainVisible = hasVisibleStandardWindow(excluding: closingWindow)
+        systemMetrics.setMainWindowVisible(mainVisible)
         let target: NSApplication.ActivationPolicy = shouldShowDockIcon(excluding: closingWindow) ? .regular : .accessory
         if NSApp.activationPolicy() != target {
             _ = NSApp.setActivationPolicy(target)
@@ -913,6 +977,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mouseScroll.shutdown()
         brightnessController?.stop()
         DisplayColorTable.shared.restoreAll()
+        fanControl.shutdownRestoreSystemAuto()
         shortcuts.shutdown(); menu.close(restore:false); clip.shutdown(); capture.shutdown(); relay?.shutdown(); existingTransfer?.shutdown()
         SystemRelay.invalidateCachedAuthorization()
         AppLog.flush()

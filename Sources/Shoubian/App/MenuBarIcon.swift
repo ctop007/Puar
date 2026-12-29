@@ -104,7 +104,7 @@ enum MenuBarIcon {
 
     @MainActor
     static func update(_ button: NSStatusBarButton, recording: Bool, paused: Bool, label: String, showsName: Bool,
-                       relayRates: MenuBarRates? = nil) {
+                       relayRates: MenuBarRates? = nil, metricsSnapshot: StatusBarRenderSnapshot? = nil) {
         let value: String?
         if recording {
             button.image = paused ? Self.paused : running
@@ -114,6 +114,12 @@ enum MenuBarIcon {
             button.title = " " + title
             button.imagePosition = .imageLeading
             value = label
+        } else if let metricsSnapshot, !metricsSnapshot.items.isEmpty, !metricsSnapshot.isLogoOnly {
+            button.image = metricsSnapshot.renderStatusBarImage()
+            button.title = showsName && metricsSnapshot.showsLogo ? " " + PuarBrand.name : ""
+            button.font = .menuBarFont(ofSize: 0)
+            button.imagePosition = button.title.isEmpty ? .imageOnly : .imageLeading
+            value = metricsSnapshot.accessibilitySummary
         } else if let relayRates {
             button.image = image(for: relayRates, showsName: showsName)
             button.title = ""

@@ -3,6 +3,9 @@ import AppKit
 @main
 enum Entry {
     @MainActor static func main() {
+        RelayHelperDaemon.defaultFanControlHandler = { manual, targets in
+            try AppleSMC.applyFanTargetsAsRoot(manual: manual, targetRPMByIndex: targets)
+        }
         let firstArg = CommandLine.arguments.dropFirst().first
         if firstArg == "--helper-daemon" { exit(RelayHelperDaemon.runAsSystemDaemon()) }
         if firstArg == "--watch-core" { exit(CoreWatch.run()) }
