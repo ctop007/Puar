@@ -57,6 +57,15 @@ class LanDiscoveryMonitor(
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var running = false
+    @Volatile
+    private var isConnected = false
+    @Volatile
+    private var lastNotifyMillis = 0L
+
+    /** 同步当前连接状态：已稳定连接时降低主动广播探测频率并过滤重复发现通知。 */
+    fun setConnected(connected: Boolean) {
+        isConnected = connected
+    }
 
     /** 启动双通道局域网监听与周期主动探测。 */
     @Synchronized
@@ -137,8 +146,13 @@ class LanDiscoveryMonitor(
 
     private fun startPeriodicProbe() {
         probeLoopJob = scope.launch(Dispatchers.IO) {
+            var ticks = 0
             while (isActive && running) {
-                sendUdpProbeInternal()
+                ticks += 1
+                // 已稳定连接时将主动 UDP 广播探测降频至每 30 秒一次，离线搜索阶段保持每 6 秒一次快速发现。
+                if (!isConnected || ticks % 5 == 1) {
+                    sendUdpProbeInternal()
+                }
                 pruneExpiredDevices()
                 delay(6_000L)
             }
@@ -303,11 +317,28 @@ class LanDiscoveryMonitor(
             computer.copy(
                 host = combinedHosts.first(),
                 hosts = combinedHosts,
+                capabilities = computer.capabilities.ifEmpty { existing.capabilities },
             )
         }
+        val semanticallyChanged = existing == null ||
+            existing.deviceName != merged.deviceName ||
+            existing.host != merged.host ||
+            existing.hosts != merged.hosts ||
+            existing.port != merged.port ||
+            existing.requiresPasscode != merged.requiresPasscode ||
+            existing.syncVersion != merged.syncVersion ||
+            existing.capabilities != merged.capabilities
+
         discoveredMap[merged.deviceId] = merged
-        publishSnapshot()
-        onComputerFound(_computers.value)
+        if (semanticallyChanged) {
+            publishSnapshot()
+        }
+        // 已连接且设备信息未发生实质变化时不再重复触发状态机，防止每 5 秒周期广播引起界面刷新与状态跳动。
+        val now = System.currentTimeMillis()
+        if (semanticallyChanged || (!isConnected && now - lastNotifyMillis >= 3_000L)) {
+            lastNotifyMillis = now
+            onComputerFound(_computers.value)
+        }
     }
 
     private fun pruneExpiredDevices() {

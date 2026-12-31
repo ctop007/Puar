@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val workspace = PuarApplication.from(this)
-        workspace.triggerDiscoveryAndReconnect()
+        workspace.triggerDiscoveryAndReconnect(forceProbe = false)
     }
 
     private fun handleIncomingIntent(incoming: Intent?, workspace: PuarWorkspaceContainer) {

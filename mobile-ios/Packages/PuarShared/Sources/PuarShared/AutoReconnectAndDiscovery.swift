@@ -45,6 +45,7 @@ public actor AutoReconnectActor {
 
     private var pairedComputer: PairedComputer?
     private var isPaused: Bool = false
+    private var consecutiveFailures: Int = 0
     private(set) public var currentState: PuarConnectionState = .unpaired
 
     public init(
@@ -99,9 +100,32 @@ public actor AutoReconnectActor {
     /// 当局域网收到 UDP 52311 广播或 Bonjour 服务发现时触发匹配与无感自动重连。
     @discardableResult
     public func onDiscoveredComputers(_ list: [DiscoveredComputer]) async -> Bool {
-        guard let targetId = pairedComputer?.deviceId,
-              let matched = list.first(where: { $0.deviceId == targetId }) else {
+        guard let saved = pairedComputer,
+              let matched = list.first(where: { $0.deviceId == saved.deviceId }) else {
             return false
+        }
+        // 已稳定连接到同一台电脑的当前地址时，忽略周期广播重入，严禁将已连接状态打回「验证中」导致界面跳动。
+        if case let .connected(comp, activeHost, activePort) = currentState,
+           comp.deviceId == matched.deviceId,
+           matched.port == activePort {
+            let discoveredHosts = ([matched.host] + matched.hosts)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if discoveredHosts.contains(activeHost) {
+                let merged = comp.withActiveEndpoint(
+                    activeHost: activeHost,
+                    activePort: activePort,
+                    extraHosts: discoveredHosts,
+                    updatedName: matched.deviceName,
+                    nowMillis: comp.lastConnectedAtMillis
+                )
+                if merged.lastHosts != comp.lastHosts || merged.deviceName != comp.deviceName {
+                    pairedComputer = merged
+                    await onPersistPaired(merged)
+                    await transition(to: .connected(computer: merged, activeHost: activeHost, activePort: activePort))
+                }
+                return true
+            }
         }
         return await attemptReconnect(discovered: matched)
     }
@@ -121,20 +145,43 @@ public actor AutoReconnectActor {
             return false
         }
 
+        let wasConnected: Bool
+        let previousConnected: (String, UInt16)?
         if case let .connected(comp, activeHost, activePort) = currentState,
-           comp.deviceId == saved.deviceId,
-           discovered == nil {
+           comp.deviceId == saved.deviceId {
+            wasConnected = true
+            previousConnected = (activeHost, activePort)
+            // 已连接状态下优先静默校验当前端点，不主动退回「验证中」状态，避免界面闪烁。
             do {
                 let ping = try await gateway.ping(host: activeHost, port: activePort, token: saved.token)
                 if ping.deviceId == saved.deviceId {
+                    consecutiveFailures = 0
+                    let merged = saved.withActiveEndpoint(
+                        activeHost: activeHost,
+                        activePort: activePort,
+                        extraHosts: discovered?.hosts ?? [],
+                        updatedName: ping.deviceName,
+                        updatedSaveDir: ping.saveDirName,
+                        nowMillis: saved.lastConnectedAtMillis
+                    )
+                    if merged.lastHosts != saved.lastHosts
+                        || merged.deviceName != saved.deviceName
+                        || merged.saveDirName != saved.saveDirName {
+                        pairedComputer = merged
+                        await onPersistPaired(merged)
+                        await transition(to: .connected(computer: merged, activeHost: activeHost, activePort: activePort))
+                    }
                     return true
                 }
             } catch let err as PuarApiError where err.isUnauthorized {
                 await transition(to: .authRevoked(previous: saved, reason: err.message))
                 return false
             } catch {
-                // 原连接中断，继续探测其他候选地址
+                // 当前端点暂时不可达，静默尝试其他候选局域网地址
             }
+        } else {
+            wasConnected = false
+            previousConnected = nil
         }
 
         let candidates = buildCandidates(saved: saved, discovered: discovered)
@@ -143,12 +190,10 @@ public actor AutoReconnectActor {
             return false
         }
 
-        let previousConnected: (String, UInt16)? = {
-            if case let .connected(_, h, p) = currentState { return (h, p) }
-            return nil
-        }()
-
-        await transition(to: .verifying(paired: saved, candidateHost: firstCandidate.0))
+        // 仅在尚未连接时展示「正在验证」，已连接状态下的静默故障切换不闪烁中间态。
+        if !wasConnected {
+            await transition(to: .verifying(paired: saved, candidateHost: firstCandidate.0))
+        }
 
         // 并发核对 `/api/info` 的 deviceId，防止路由器 DHCP 漂移导致误连其他设备
         let matchedEndpoints: [(String, UInt16)] = await withTaskGroup(of: (Int, String, UInt16)?.self) { group in
@@ -176,6 +221,7 @@ public actor AutoReconnectActor {
             do {
                 let reply = try await gateway.ping(host: host, port: port, token: saved.token)
                 guard reply.deviceId == saved.deviceId else { continue }
+                consecutiveFailures = 0
                 let updated = saved.withActiveEndpoint(
                     activeHost: host,
                     activePort: port,
@@ -203,13 +249,38 @@ public actor AutoReconnectActor {
         return false
     }
 
+    /// 处理业务请求偶发超时/抖动：先静默复核 `/api/ping`，连续失败才断开，防止单次 Wi-Fi 抖动引起连接状态闪跳。
+    public func reportTransientFailure(reason: String = "连接已断开，等待同网自动重连") async {
+        guard case let .connected(comp, activeHost, activePort) = currentState,
+              !isPaused else { return }
+        consecutiveFailures += 1
+        do {
+            let reply = try await gateway.ping(host: activeHost, port: activePort, token: comp.token)
+            if reply.deviceId == comp.deviceId {
+                consecutiveFailures = 0
+                return
+            }
+        } catch let err as PuarApiError where err.isUnauthorized {
+            await transition(to: .authRevoked(previous: comp, reason: err.message))
+            return
+        } catch {
+            // 复核仍失败
+        }
+        if consecutiveFailures >= 2 {
+            consecutiveFailures = 0
+            await transition(to: .searching(paired: comp, message: reason))
+        }
+    }
+
     public func markConnectionLost(reason: String = "连接已断开，等待同网自动重连") async {
         guard let saved = pairedComputer, !isPaused else { return }
         if case .authRevoked = currentState { return }
+        consecutiveFailures = 0
         await transition(to: .searching(paired: saved, message: reason))
     }
 
     private func transition(to nextState: PuarConnectionState) async {
+        guard nextState != currentState else { return }
         currentState = nextState
         await onStateChange(nextState)
     }
@@ -249,6 +320,9 @@ public final class LanDiscoveryService: @unchecked Sendable {
     private var pathMonitor: NWPathMonitor?
     private var discoveredById: [String: DiscoveredComputer] = [:]
     private var running = false
+    private var isConnected = false
+    private var lastPublishAt: Date = .distantPast
+    private var probeTickCount: Int = 0
 
     public init(onUpdate: @escaping @Sendable ([DiscoveredComputer]) -> Void) {
         self.onUpdate = onUpdate
@@ -274,6 +348,13 @@ public final class LanDiscoveryService: @unchecked Sendable {
     public func sendImmediateProbe() {
         queue.async { [weak self] in
             self?.sendUDPProbeLocked()
+        }
+    }
+
+    /// 告知发现服务当前是否已稳定连接：已连接时降低主动广播探测频次并过滤无实质变化的重复推送。
+    public func setConnected(_ connected: Bool) {
+        queue.async { [weak self] in
+            self?.isConnected = connected
         }
     }
 
@@ -356,7 +437,11 @@ public final class LanDiscoveryService: @unchecked Sendable {
         timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(6))
         timer.setEventHandler { [weak self] in
             guard let self, self.running else { return }
-            self.sendUDPProbeLocked()
+            self.probeTickCount += 1
+            // 已稳定连接时无需每 6 秒广播探测，降低为每 30 秒一次以省电并避免引发重复发现抖动。
+            if !self.isConnected || self.probeTickCount % 5 == 0 {
+                self.sendUDPProbeLocked()
+            }
             self.pruneStaleComputersLocked()
         }
         timer.resume()
@@ -454,11 +539,13 @@ public final class LanDiscoveryService: @unchecked Sendable {
     }
 
     private func recordComputerLocked(_ computer: DiscoveredComputer) {
+        let semanticallyChanged: Bool
         if let existing = discoveredById[computer.deviceId] {
             var mergedHosts: [String] = []
             for h in ([computer.host] + computer.hosts + existing.hosts) where !h.isEmpty && !mergedHosts.contains(h) {
                 mergedHosts.append(h)
             }
+            let mergedCaps = computer.capabilities.isEmpty ? existing.capabilities : computer.capabilities
             let updated = DiscoveredComputer(
                 deviceId: computer.deviceId,
                 deviceName: computer.deviceName,
@@ -467,14 +554,27 @@ public final class LanDiscoveryService: @unchecked Sendable {
                 port: computer.port,
                 requiresPasscode: computer.requiresPasscode,
                 syncVersion: computer.syncVersion,
-                capabilities: computer.capabilities.isEmpty ? existing.capabilities : computer.capabilities,
+                capabilities: mergedCaps,
                 lastSeenAt: computer.lastSeenAt
             )
+            semanticallyChanged = existing.deviceName != updated.deviceName
+                || existing.host != updated.host
+                || existing.hosts != updated.hosts
+                || existing.port != updated.port
+                || existing.requiresPasscode != updated.requiresPasscode
+                || existing.syncVersion != updated.syncVersion
+                || existing.capabilities != updated.capabilities
             discoveredById[updated.deviceId] = updated
         } else {
+            semanticallyChanged = true
             discoveredById[computer.deviceId] = computer
         }
-        publishLocked()
+        // 已连接且设备信息未发生实质变化时不再重复通知上层，避免每 5 秒触发 UI 刷新与状态重入。
+        let now = Date()
+        if semanticallyChanged || (!isConnected && now.timeIntervalSince(lastPublishAt) >= 3.0) {
+            lastPublishAt = now
+            publishLocked()
+        }
     }
 
     private func pruneStaleComputersLocked() {

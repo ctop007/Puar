@@ -186,4 +186,46 @@ class AutoReconnectStateMachineTest {
         assertFalse(ok)
         assertTrue(machine.state.value is PuarConnectionState.AuthRevoked)
     }
+
+    @Test
+    fun `已稳定连接时收到周期 UDP 广播不退回 Verifying 且不触发重复探测`() = runTest {
+        var fetchInfoCalls = 0
+        var pingCalls = 0
+        val countingGateway = object : ComputerProbeGateway {
+            override suspend fun fetchInfo(host: String, port: Int): ComputerPublicInfo {
+                fetchInfoCalls++
+                return ComputerPublicInfo("mac-stable", "MacBook Pro", requiresPasscode = true)
+            }
+
+            override suspend fun ping(host: String, port: Int, token: String): PingResult {
+                pingCalls++
+                return PingResult("mac-stable", "MacBook Pro", "Xiaomi", "Downloads", canRename = true)
+            }
+        }
+
+        val machine = AutoReconnectStateMachine(gateway = countingGateway)
+        val saved = PairedComputer(
+            deviceId = "mac-stable",
+            deviceName = "MacBook Pro",
+            token = "tok-stable",
+            lastHosts = listOf("192.168.1.20"),
+            port = 52310,
+        )
+        machine.bindPairedComputer(saved, markConnectedHost = "192.168.1.20")
+
+        val broadcast = DiscoveredComputer(
+            deviceId = "mac-stable",
+            deviceName = "MacBook Pro",
+            host = "192.168.1.20",
+            hosts = listOf("192.168.1.20"),
+            port = 52310,
+            requiresPasscode = true,
+        )
+        repeat(5) {
+            assertTrue(machine.onDiscoveredComputers(listOf(broadcast)))
+            assertTrue(machine.state.value is PuarConnectionState.Connected)
+        }
+        assertEquals(0, fetchInfoCalls)
+        assertEquals(0, pingCalls)
+    }
 }

@@ -218,7 +218,7 @@ final class TransferDeliveryTests: XCTestCase {
     func testOnlyConnectedPhonesReceiveIndependentCopiesAndDisconnectImmediately() async throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let controller = makeController(root)
+        let controller = makeController(root, onlineTimeout: 1.5)
         defer { controller.shutdown() }
         let file = root.appendingPathComponent("群发.txt")
         try Data("hello".utf8).write(to: file)
@@ -257,11 +257,44 @@ final class TransferDeliveryTests: XCTestCase {
         XCTAssertEqual(controller.outgoingTransfers.count, 5)
         XCTAssertEqual(controller.outgoingTransfers.first?.recipientID, second.id)
         XCTAssertEqual(controller.trustedDevices.count, 2)
-        try await Task.sleep(for: .seconds(5.2))
+        try await Task.sleep(for: .seconds(1.8))
         XCTAssertEqual(controller.enqueueOutgoingFiles([file]), 1)
         XCTAssertFalse(controller.lastBatchAssigned)
         XCTAssertNil(controller.outgoingTransfers.first?.recipientID)
         XCTAssertTrue(controller.activePhones.isEmpty)
+    }
+
+    /// 验证默认 30 秒在线租约窗口与活跃同步/保活心跳续期，防止手机端 10 秒心跳在 5 秒后被误判离线。
+    @MainActor
+    func testNativeAppHeartbeatAndSyncTrafficKeepDeviceOnlineWithoutFlapping() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = makeController(root, onlineTimeout: 2.0)
+        defer { controller.shutdown() }
+        controller.start()
+        try await waitUntil { controller.running }
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let base = "http://127.0.0.1:\(controller.actualPort)"
+
+        func get(_ path: String, token: String) async throws {
+            var req = URLRequest(url: try XCTUnwrap(URL(string: "\(base)\(path)")))
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (_, resp) = try await session.data(for: req)
+            XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        // 1. 通过跨端剪贴板同步接口即可激活在线状态
+        try await get("/api/sync/clipboard/state", token: first.token)
+        try await waitUntil { controller.activePhones.map(\.id) == [self.first.id] }
+
+        // 2. 在租约期内通过 /api/ping 续期，跨过初始 2 秒窗口后仍保持稳定在线
+        try await Task.sleep(for: .milliseconds(1200))
+        try await get("/api/ping", token: first.token)
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(controller.activePhones.map(\.id), [first.id], "已在线设备通过保活心跳应持续保持连接不闪断")
+        XCTAssertGreaterThanOrEqual(TransferAuthBridge.defaultOnlineTimeout, 25, "默认在线租约窗口应覆盖原生端 10 秒心跳并允许至少丢失 2 次")
     }
 
     @MainActor
@@ -694,14 +727,14 @@ final class TransferDeliveryTests: XCTestCase {
     }
 
     @MainActor
-    private func makeController(_ root: URL) -> TransferController {
+    private func makeController(_ root: URL, onlineTimeout: TimeInterval = TransferAuthBridge.defaultOnlineTimeout) -> TransferController {
         let store = TransferStore(fileURL: root.appendingPathComponent("transfer.json"))
         var config = TransferConfiguration.makeDefault()
         config.preferredPort = 0
         config.saveDirectoryPath = root.path
         config.trustedDevices = [first, second]
         store.save(config)
-        return TransferController(store: store, loopbackOnly: true)
+        return TransferController(store: store, loopbackOnly: true, onlineTimeout: onlineTimeout)
     }
 
     @MainActor

@@ -3,11 +3,16 @@ import Foundation
 
 /// 供后台 HTTP 服务线程安全读取与更新配对状态的同步桥接层，避免阻塞主线程。
 final class TransferAuthBridge: TransferServerDelegate {
+    /// 兼容网页端（1.5 秒轮询）与原生 iOS/Android 客户端（10 秒心跳）的在线判定宽限窗口，允许连续丢失 2 次心跳而不闪断。
+    static let defaultOnlineTimeout: TimeInterval = 30
+
     private let lock = NSLock()
+    private let onlineTimeout: TimeInterval
     private var config: TransferConfiguration
     private var outbox: [OutgoingTransferItem] = []
     private var attempts: [UUID: UUID] = [:]
     private var onlineSince: [UUID: Date] = [:]
+    private var lastPersistedLastSeen: [UUID: Date] = [:]
     private var uploads: [UUID: (deviceID: UUID, key: TransferUploadKey?, cancel: () -> Void)] = [:]
     private var receipts: [TransferRecord]
 
@@ -20,8 +25,9 @@ final class TransferAuthBridge: TransferServerDelegate {
     var onOutgoingChanged: (() -> Void)?
     var onSharedTextReceived: ((String, TransferTrustedDevice, @escaping (Bool) -> Void) -> Void)?
 
-    init(config: TransferConfiguration) {
+    init(config: TransferConfiguration, onlineTimeout: TimeInterval = TransferAuthBridge.defaultOnlineTimeout) {
         self.config = config
+        self.onlineTimeout = max(0.5, onlineTimeout)
         receipts = config.records.filter { $0.uploadKey != nil }
     }
 
@@ -45,7 +51,10 @@ final class TransferAuthBridge: TransferServerDelegate {
         let interrupted = uploads.filter { ids.contains($0.value.deviceID) }
         for id in interrupted.keys { uploads.removeValue(forKey: id) }
         config.trustedDevices.removeAll { ids.contains($0.id) }
-        for id in ids { onlineSince.removeValue(forKey: id) }
+        for id in ids {
+            onlineSince.removeValue(forKey: id)
+            lastPersistedLastSeen.removeValue(forKey: id)
+        }
         for i in outbox.indices where outbox[i].status != .delivered {
             guard let recipient = outbox[i].recipientID, ids.contains(recipient) else { continue }
             attempts.removeValue(forKey: outbox[i].id)
@@ -60,6 +69,7 @@ final class TransferAuthBridge: TransferServerDelegate {
         lock.lock()
         defer { lock.unlock() }
         onlineSince.removeAll()
+        lastPersistedLastSeen.removeAll()
         attempts.removeAll()
         uploads.removeAll()
         for i in outbox.indices where outbox[i].status == .sending {
@@ -74,20 +84,50 @@ final class TransferAuthBridge: TransferServerDelegate {
         return onlineDevicesLocked()
     }
 
-    private func onlineDevicesLocked() -> [TransferTrustedDevice] {
-        // 客户端每 1.5 秒轮询收件箱，允许连续丢失两次心跳。
-        let cutoff = Date().addingTimeInterval(-5)
+    private func onlineDevicesLocked(now: Date = Date()) -> [TransferTrustedDevice] {
+        let cutoff = now.addingTimeInterval(-onlineTimeout)
         return config.trustedDevices.filter { (onlineSince[$0.id] ?? .distantPast) >= cutoff }
     }
 
-    func disconnect(token: String) -> Bool {
+    private func isDeviceOnlineLocked(_ id: UUID, now: Date = Date()) -> Bool {
+        (onlineSince[id] ?? .distantPast) >= now.addingTimeInterval(-onlineTimeout)
+    }
+
+    /// 刷新受信任设备的在线租约：
+    /// - `allowPromotion == true`：活跃业务请求（发件箱、同步、传输）可将离线设备标记为在线并续期；
+    /// - `allowPromotion == false`：轻量探测（如 `/api/ping`）仅对已在线设备续期，避免离线探测误触发自动分配发件。
+    func markDeviceActive(_ device: TransferTrustedDevice, allowPromotion: Bool) {
+        let now = Date()
         lock.lock()
-        guard let device = config.trustedDevices.first(where: { $0.token == token }) else {
+        guard config.trustedDevices.contains(where: { $0.id == device.id }) else {
+            lock.unlock()
+            return
+        }
+        let wasOnline = isDeviceOnlineLocked(device.id, now: now)
+        guard allowPromotion || wasOnline else {
+            lock.unlock()
+            return
+        }
+        onlineSince[device.id] = now
+        lock.unlock()
+        if !wasOnline {
+            onPhoneHeartbeat?(device)
+        }
+    }
+
+    func disconnect(token: String) -> Bool {
+        let now = Date()
+        lock.lock()
+        guard let index = config.trustedDevices.firstIndex(where: { $0.token == token }) else {
             lock.unlock()
             return false
         }
+        config.trustedDevices[index].lastSeenAt = now
+        let device = config.trustedDevices[index]
+        lastPersistedLastSeen[device.id] = now
         onlineSince.removeValue(forKey: device.id)
         lock.unlock()
+        onTrustedDevicesChanged?()
         onPhoneHeartbeat?(device)
         return true
     }
@@ -278,29 +318,40 @@ final class TransferAuthBridge: TransferServerDelegate {
     }
 
     func validateToken(_ token: String) -> TransferTrustedDevice? {
+        let now = Date()
         lock.lock()
         guard let index = config.trustedDevices.firstIndex(where: { $0.token == token }) else {
             lock.unlock()
             return nil
         }
         var device = config.trustedDevices[index]
-        let shouldTouch = Date().timeIntervalSince(device.lastSeenAt) > 15
-        if shouldTouch {
-            device.lastSeenAt = Date()
+        let isOnline = isDeviceOnlineLocked(device.id, now: now)
+        if now.timeIntervalSince(device.lastSeenAt) > 15 {
+            device.lastSeenAt = now
             config.trustedDevices[index] = device
         }
+        // 在线设备界面固定显示「已连接」，将磁盘持久化与列表通知节流至 60 秒一次，避免高频刷新列表与写盘。
+        let persistInterval: TimeInterval = isOnline ? 60 : 15
+        let shouldNotify = now.timeIntervalSince(lastPersistedLastSeen[device.id] ?? .distantPast) >= persistInterval
+        if shouldNotify {
+            lastPersistedLastSeen[device.id] = now
+        }
         lock.unlock()
-        if shouldTouch { onTrustedDevicesChanged?() }
+        if shouldNotify { onTrustedDevicesChanged?() }
         return device
     }
 
     func outboxItems(for device: TransferTrustedDevice) -> [OutgoingTransferItem] {
+        let now = Date()
         lock.lock()
         guard config.trustedDevices.contains(where: { $0.id == device.id }) else { lock.unlock(); return [] }
-        onlineSince[device.id] = Date()
+        let wasOnline = isDeviceOnlineLocked(device.id, now: now)
+        onlineSince[device.id] = now
         let items = outbox.filter { $0.isVisible(to: device) }
         lock.unlock()
-        onPhoneHeartbeat?(device)
+        if !wasOnline {
+            onPhoneHeartbeat?(device)
+        }
         return items
     }
 
@@ -394,6 +445,9 @@ final class TransferAuthBridge: TransferServerDelegate {
         }
         let complete = sentBytes == outbox[index].size
         outbox[index].sentBytes = sentBytes
+        if let recipientID = outbox[index].recipientID {
+            onlineSince[recipientID] = Date()
+        }
         if complete {
             attempts.removeValue(forKey: id)
             outbox[index].status = .awaitingReceipt
@@ -411,6 +465,9 @@ final class TransferAuthBridge: TransferServerDelegate {
         }
         let ceiling = max(0, outbox[index].size - 1)
         outbox[index].sentBytes = min(max(0, sentBytes), ceiling)
+        if let recipientID = outbox[index].recipientID {
+            onlineSince[recipientID] = Date()
+        }
         lock.unlock()
         onOutgoingChanged?()
     }
@@ -516,6 +573,11 @@ final class TransferAuthBridge: TransferServerDelegate {
     }
 
     func transferDidProgress(id: UUID, receivedBytes: Int64, bytesPerSecond: Double) {
+        lock.lock()
+        if let deviceID = uploads[id]?.deviceID {
+            onlineSince[deviceID] = Date()
+        }
+        lock.unlock()
         onTransferProgress?(id, receivedBytes, bytesPerSecond)
     }
 
@@ -586,6 +648,7 @@ final class TransferController: ObservableObject {
     private let discovery: TransferDiscoveryService
     private let bridge: TransferAuthBridge
     private let enableDiscovery: Bool
+    private let onlineTimeout: TimeInterval
     private var config: TransferConfiguration
     private let pasteboard: NSPasteboard
     private var serviceID = UUID()
@@ -625,10 +688,12 @@ final class TransferController: ObservableObject {
          discoveryPort: UInt16 = TransferProtocol.discoveryUDPPort,
          enableDiscovery: Bool = true,
          loopbackOnly: Bool = false,
+         onlineTimeout: TimeInterval = TransferAuthBridge.defaultOnlineTimeout,
          pasteboard: NSPasteboard = .general) {
         self.pasteboard = pasteboard
         self.store = store
         self.enableDiscovery = enableDiscovery && !loopbackOnly
+        self.onlineTimeout = max(0.5, onlineTimeout)
         let loaded = store.load()
         self.config = loaded
         self.deviceId = loaded.deviceId
@@ -644,7 +709,7 @@ final class TransferController: ObservableObject {
 
         self.server = TransferHTTPServer(loopbackOnly: loopbackOnly)
         self.discovery = TransferDiscoveryService(udpPort: discoveryPort)
-        self.bridge = TransferAuthBridge(config: loaded)
+        self.bridge = TransferAuthBridge(config: loaded, onlineTimeout: self.onlineTimeout)
         self.server.delegate = bridge
 
         wireBridgeCallbacks()
@@ -782,15 +847,77 @@ final class TransferController: ObservableObject {
         if !running && !starting { start() }
     }
 
-    func chooseFilesToSendToPhone() {
+    func makeSendFilesOpenPanel() -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = "选择要发送到手机的文件"
         panel.prompt = "发送"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
+        return panel
+    }
+
+    func chooseFilesToSendToPhone() {
+        let panel = makeSendFilesOpenPanel()
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         _ = enqueueOutgoingFiles(panel.urls)
+    }
+
+    /// 将当前系统剪贴板中的文件、截图图片或文字一键投递到手机发件队列。
+    @discardableResult
+    func sendPasteboardToPhone() -> Int {
+        if let fileURLs = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !fileURLs.isEmpty {
+            let count = enqueueOutgoingFiles(fileURLs)
+            if count > 0 {
+                statusMessage = "已将剪贴板中的 \(count) 个文件加入快传队列。"
+            }
+            return count
+        }
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = formatter.string(from: Date())
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PuarTransferPasteboard", isDirectory: true)
+        try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+        if let image = NSImage(pasteboard: pasteboard),
+           let tiff = image.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let pngData = rep.representation(using: .png, properties: [:]) {
+            let target = TransferFilenameResolver.uniqueURL(in: stagingDir, rawFileName: "剪贴板图片-\(stamp).png")
+            do {
+                try pngData.write(to: target, options: .atomic)
+                let count = enqueueOutgoingFiles([target])
+                if count > 0 {
+                    statusMessage = "已将剪贴板图片加入发往手机队列。"
+                }
+                return count
+            } catch {
+                errorMessage = "无法暂存剪贴板图片，请重试。"
+                return 0
+            }
+        }
+
+        if let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty {
+            let target = TransferFilenameResolver.uniqueURL(in: stagingDir, rawFileName: "剪贴板文本-\(stamp).txt")
+            do {
+                try Data(text.utf8).write(to: target, options: .atomic)
+                let count = enqueueOutgoingFiles([target])
+                if count > 0 {
+                    statusMessage = "已将剪贴板文字打包发往手机。"
+                }
+                return count
+            } catch {
+                errorMessage = "无法暂存剪贴板文字，请重试。"
+                return 0
+            }
+        }
+
+        errorMessage = "当前剪贴板中没有可发送的文件、图片或文字。"
+        return 0
     }
 
     func removeOutgoingItem(_ item: OutgoingTransferItem) {
@@ -878,7 +1005,7 @@ final class TransferController: ObservableObject {
         persistAndSync(rebuildQR: false)
     }
 
-    func chooseSaveDirectory() {
+    func makeSaveDirectoryOpenPanel() -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = "选择快传文件保存目录"
         panel.canChooseFiles = false
@@ -886,11 +1013,20 @@ final class TransferController: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         panel.directoryURL = saveDirectoryURL
-        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        return panel
+    }
+
+    func applySaveDirectory(_ selected: URL) {
         saveDirectoryPath = selected.path
         config.saveDirectoryPath = selected.path
         persistAndSync(rebuildQR: false)
         statusMessage = "保存目录已更新为 \((selected.path as NSString).abbreviatingWithTildeInPath)"
+    }
+
+    func chooseSaveDirectory() {
+        let panel = makeSaveDirectoryOpenPanel()
+        guard panel.runModal() == .OK, let selected = panel.url else { return }
+        applySaveDirectory(selected)
     }
 
     func resetSaveDirectory() {
@@ -1066,13 +1202,22 @@ final class TransferController: ObservableObject {
     }
 
     private func refreshActivePhones() {
+        let previousIDs = Set(activePhones.map(\.id))
         let latest = bridge.onlineDevices
-        if latest != activePhones { activePhones = latest }
+        if latest != activePhones {
+            activePhones = latest
+            let currentIDs = Set(latest.map(\.id))
+            // 若有设备刚离线，同步刷新最近连接时间以便界面展示准确。
+            if !previousIDs.subtracting(currentIDs).isEmpty {
+                syncTrustedDevices()
+            }
+        }
     }
 
     private func ensureHeartbeatWatchdog() {
         guard heartbeatWatchdog == nil else { return }
-        heartbeatWatchdog = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let checkInterval = min(2.0, max(0.25, onlineTimeout / 4.0))
+        heartbeatWatchdog = Timer.scheduledTimer(withTimeInterval: checkInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.refreshActivePhones()

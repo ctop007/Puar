@@ -52,7 +52,13 @@ final class PuarMobileViewModel {
             gateway: HttpComputerProbeGateway(apiClient: client),
             onStateChange: { [weak self] newState in
                 await MainActor.run {
-                    self?.connectionState = newState
+                    guard let self else { return }
+                    self.connectionState = newState
+                    if case .connected = newState {
+                        self.discoveryService?.setConnected(true)
+                    } else {
+                        self.discoveryService?.setConnected(false)
+                    }
                 }
             },
             onPersistPaired: { updated in
@@ -87,7 +93,8 @@ final class PuarMobileViewModel {
 
         heartbeatTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(12))
+                // 每 10 秒维持一次轻量业务心跳，远小于电脑端 30 秒在线租约窗口，允许偶发丢包而不闪断。
+                try? await Task.sleep(for: .seconds(10))
                 guard let self else { break }
                 if case .connected = self.connectionState {
                     await self.refreshOutbox(silent: true)
@@ -100,7 +107,12 @@ final class PuarMobileViewModel {
     }
 
     func onAppBecameActive() {
-        discoveryService.sendImmediateProbe()
+        // 仅在未连接时立即发送局域网探测，避免切回前台时对已稳定连接触发冗余发现风暴。
+        if case .connected = connectionState {
+            // 已连接状态下仅静默保活复核，不闪切 UI
+        } else {
+            discoveryService.sendImmediateProbe()
+        }
         // 刷新可能在自定义快捷键盘扩展中变更的共享剪贴板快照
         clipboardSnapshot = sharedStorage.loadClipboardSnapshot()
         Task {
@@ -410,7 +422,7 @@ final class PuarMobileViewModel {
             sharedStorage.prependTransferHistory(hist)
             transferHistory = sharedStorage.loadTransferHistory()
         } catch let err as PuarApiError {
-            if err.connectionLost { await reconnectActor.markConnectionLost(reason: err.message) }
+            if err.connectionLost { await reconnectActor.reportTransientFailure(reason: err.message) }
             updateJob(id: jobId) {
                 $0.status = .failed
                 $0.errorMessage = err.message
@@ -429,7 +441,7 @@ final class PuarMobileViewModel {
         do {
             outboxItems = try await apiClient.fetchOutbox(host: host, port: port, token: comp.token)
         } catch let err as PuarApiError {
-            if err.connectionLost { await reconnectActor.markConnectionLost(reason: err.message) }
+            if err.connectionLost { await reconnectActor.reportTransientFailure(reason: err.message) }
             if !silent { showToast(err.message) }
         } catch {
             if !silent { showToast(error.localizedDescription) }
@@ -811,7 +823,7 @@ final class PuarMobileViewModel {
             }
             if !silent { showToast("笔记与本地图床双向同步完成") }
         } catch let err as PuarApiError {
-            if err.connectionLost { await reconnectActor.markConnectionLost(reason: err.message) }
+            if err.connectionLost { await reconnectActor.reportTransientFailure(reason: err.message) }
             if !silent && err.statusCode != 404 { showToast("笔记同步失败：\(err.message)") }
         } catch {
             if !silent { showToast("笔记同步异常：\(error.localizedDescription)") }
@@ -888,7 +900,7 @@ final class PuarMobileViewModel {
             }
             if !silent { showToast("剪贴板与常用片段已同步至快捷键盘") }
         } catch let err as PuarApiError {
-            if err.connectionLost { await reconnectActor.markConnectionLost(reason: err.message) }
+            if err.connectionLost { await reconnectActor.reportTransientFailure(reason: err.message) }
             if !silent && err.statusCode != 404 { showToast(err.message) }
         } catch {
             if !silent { showToast(error.localizedDescription) }

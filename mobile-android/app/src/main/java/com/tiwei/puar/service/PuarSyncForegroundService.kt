@@ -18,12 +18,9 @@ import com.tiwei.puar.R
 import com.tiwei.puar.discovery.PuarConnectionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -38,7 +35,6 @@ import kotlinx.coroutines.launch
  */
 class PuarSyncForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var heartbeatJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -58,19 +54,8 @@ class PuarSyncForegroundService : Service() {
             }
         }
 
-        // 轻量后台同步心跳：仅在已连接状态下按需拉取电脑新剪贴板与待收文件，离线时不耗电轮询 HTTP
-        heartbeatJob = serviceScope.launch(Dispatchers.IO) {
-            while (isActive) {
-                delay(12_000L)
-                val state = container.connectionState.value
-                if (state is PuarConnectionState.Connected) {
-                    container.refreshOutbox(silent = true)
-                    container.syncClipboardNow(silent = true)
-                } else if (state is PuarConnectionState.Searching) {
-                    container.reconnectMachine.attemptReconnect()
-                }
-            }
-        }
+        // 心跳循环由 PuarWorkspaceContainer 统一单实例维护，此处仅确保协程已启动，避免双重轮询。
+        container.startUnifiedHeartbeatLoop()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -95,7 +80,6 @@ class PuarSyncForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        heartbeatJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
     }

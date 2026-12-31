@@ -82,6 +82,7 @@ class AutoReconnectStateMachine(
     private val mutex = Mutex()
     private var pairedComputer: PairedComputer? = null
     private var paused: Boolean = false
+    private var consecutiveFailures: Int = 0
 
     private val _state = MutableStateFlow<PuarConnectionState>(PuarConnectionState.Unpaired)
     val state: StateFlow<PuarConnectionState> = _state.asStateFlow()
@@ -143,12 +144,44 @@ class AutoReconnectStateMachine(
     suspend fun onDiscoveredComputers(discoveredList: List<DiscoveredComputer>): Boolean {
         val targetId = pairedComputer?.deviceId ?: return false
         val matched = discoveredList.firstOrNull { it.deviceId == targetId } ?: return false
+        // 已稳定连接到同一台电脑的当前地址时，直接忽略周期广播重入，严禁退回 Verifying 导致状态栏与通知栏跳动。
+        val handledSilently = mutex.withLock {
+            val current = _state.value
+            if (current is PuarConnectionState.Connected &&
+                current.computer.deviceId == matched.deviceId &&
+                current.activePort == matched.port
+            ) {
+                val discoveredHosts = (listOf(matched.host) + matched.hosts)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (current.activeHost in discoveredHosts) {
+                    val merged = current.computer.withActiveEndpoint(
+                        activeHost = current.activeHost,
+                        activePort = current.activePort,
+                        extraHosts = discoveredHosts,
+                        updatedName = matched.deviceName,
+                        nowMillis = current.computer.lastConnectedAtMillis,
+                    )
+                    if (merged.lastHosts != current.computer.lastHosts || merged.deviceName != current.computer.deviceName) {
+                        pairedComputer = merged
+                        onPersistPairedComputer(merged)
+                        _state.value = PuarConnectionState.Connected(merged, current.activeHost, current.activePort)
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        if (handledSilently) return true
         return attemptReconnect(discovered = matched)
     }
 
     /**
      * 对已绑定电脑执行一次并发候选地址探测与 `/api/ping` 握手验证。
-     * 若当前已处于 `Connected` 状态，则优先对当前活跃连接执行轻量心跳保活检查。
+     * 若当前已处于 `Connected` 状态，则优先对当前活跃连接执行静默心跳保活检查，不闪烁 `Verifying` 中间态。
      */
     suspend fun attemptReconnect(discovered: DiscoveredComputer? = null): Boolean {
         var newlyConnected: Triple<PairedComputer, String, Int>? = null
@@ -167,14 +200,31 @@ class AutoReconnectStateMachine(
             }
 
             val currentState = _state.value
-            if (currentState is PuarConnectionState.Connected &&
-                currentState.computer.deviceId == saved.deviceId &&
-                discovered == null
-            ) {
-                // 已连接状态下执行心跳核验
+            val wasConnected = currentState is PuarConnectionState.Connected &&
+                currentState.computer.deviceId == saved.deviceId
+            if (wasConnected) {
+                val connected = currentState as PuarConnectionState.Connected
+                // 已连接状态下始终优先静默校验当前端点，即使传入 discovered 也不直接闪回 Verifying
                 try {
-                    val reply = gateway.ping(currentState.activeHost, currentState.activePort, saved.token)
+                    val reply = gateway.ping(connected.activeHost, connected.activePort, saved.token)
                     if (reply.deviceId == saved.deviceId) {
+                        consecutiveFailures = 0
+                        val merged = saved.withActiveEndpoint(
+                            activeHost = connected.activeHost,
+                            activePort = connected.activePort,
+                            extraHosts = discovered?.hosts.orEmpty(),
+                            updatedName = reply.deviceName,
+                            updatedSaveDir = reply.saveDirName,
+                            nowMillis = saved.lastConnectedAtMillis,
+                        )
+                        if (merged.lastHosts != saved.lastHosts ||
+                            merged.deviceName != saved.deviceName ||
+                            merged.saveDirName != saved.saveDirName
+                        ) {
+                            pairedComputer = merged
+                            onPersistPairedComputer(merged)
+                            _state.value = PuarConnectionState.Connected(merged, connected.activeHost, connected.activePort)
+                        }
                         return@withLock true
                     }
                 } catch (e: PuarApiException) {
@@ -191,7 +241,10 @@ class AutoReconnectStateMachine(
                 return@withLock false
             }
 
-            _state.value = PuarConnectionState.Verifying(saved, candidates.first().first)
+            // 仅在尚未连接时展示 Verifying，已连接状态下的静默故障切换不闪烁中间态
+            if (!wasConnected) {
+                _state.value = PuarConnectionState.Verifying(saved, candidates.first().first)
+            }
 
             // 并发探测所有候选 IP 的 /api/info，筛选出 deviceId 匹配的在线地址
             val matchedEndpoints = coroutineScope {
@@ -207,6 +260,7 @@ class AutoReconnectStateMachine(
                 try {
                     val ping = gateway.ping(host, port, saved.token)
                     if (ping.deviceId != saved.deviceId) continue
+                    consecutiveFailures = 0
                     val updated = saved.withActiveEndpoint(
                         activeHost = host,
                         activePort = port,
@@ -243,11 +297,38 @@ class AutoReconnectStateMachine(
         return ok
     }
 
+    /** 处理单次网络抖动：先静默复核 `/api/ping`，连续失败才切回搜索状态，避免偶发丢包引起界面闪断。 */
+    suspend fun reportTransientFailure(reason: String = "连接已断开，正在等待同网自动重连") {
+        mutex.withLock {
+            val current = _state.value
+            if (paused || current !is PuarConnectionState.Connected) return@withLock
+            consecutiveFailures += 1
+            try {
+                val reply = gateway.ping(current.activeHost, current.activePort, current.computer.token)
+                if (reply.deviceId == current.computer.deviceId) {
+                    consecutiveFailures = 0
+                    return@withLock
+                }
+            } catch (e: PuarApiException) {
+                if (e.isUnauthorized) {
+                    consecutiveFailures = 0
+                    _state.value = PuarConnectionState.AuthRevoked(current.computer, e.message)
+                    return@withLock
+                }
+            }
+            if (consecutiveFailures >= 2) {
+                consecutiveFailures = 0
+                _state.value = PuarConnectionState.Searching(current.computer, reason)
+            }
+        }
+    }
+
     /** 标记当前连接因传输超时或网络断开丢失，转回后台静默搜索状态。 */
     suspend fun markConnectionLost(reason: String = "连接已断开，正在等待同网自动重连") {
         mutex.withLock {
             val saved = pairedComputer ?: return@withLock
             if (!paused && _state.value !is PuarConnectionState.AuthRevoked) {
+                consecutiveFailures = 0
                 _state.value = PuarConnectionState.Searching(saved, reason)
             }
         }

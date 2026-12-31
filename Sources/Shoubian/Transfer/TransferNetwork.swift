@@ -332,6 +332,7 @@ protocol TransferServerDelegate: AnyObject {
     func handlePairRequest(_ request: TransferPairRequest) -> Result<TransferTrustedDevice, TransferServerAuthError>
     func disconnect(token: String) -> Bool
     func validateToken(_ token: String) -> TransferTrustedDevice?
+    func markDeviceActive(_ device: TransferTrustedDevice, allowPromotion: Bool)
     func renameDevice(token: String, name: String) -> TransferTrustedDevice?
     func uploadDecision(for device: TransferTrustedDevice, key: TransferUploadKey?, bytes: Int64,
                         start transfer: ActiveTransfer?, cancel: @escaping () -> Void) -> TransferUploadDecision
@@ -792,6 +793,8 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "凭证无效或已被电脑端移除"])
             return
         }
+        // 已在线设备通过 /api/ping 保活时续期在线租约，避免跨端心跳期间闪断。
+        delegate.markDeviceActive(device, allowPromotion: false)
         let snap = delegate.serverSnapshot()
         sendJSON(status: 200, body: [
             "ok": true,
@@ -875,6 +878,7 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
         guard let idString = pathItemID ?? params["id"], let itemID = UUID(uuidString: idString),
               let target = delegate.outboxDownloadTarget(id: itemID, for: device, attempt: downloadAttempt) else {
             sendJSON(status: 404, body: ["ok": false, "error": "待发送文件不存在或已取消"])
@@ -931,6 +935,7 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
 
         let requestedIDs: [UUID]?
         if let rawIDs = params["ids"], !rawIDs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1355,6 +1360,7 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
         guard let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
               let idString = json["id"] as? String,
               let itemID = UUID(uuidString: idString) else {
@@ -1375,6 +1381,7 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
         guard let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
               let text = json["text"] as? String,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1485,10 +1492,11 @@ private final class HTTPConnectionSession {
             return
         }
         guard let token = bearerToken(from: headers),
-              delegate.validateToken(token) != nil else {
+              let device = delegate.validateToken(token) else {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
         guard let request = try? JSONDecoder().decode(SyncNotesRequest.self, from: bodyData) else {
             sendJSON(status: 400, body: ["ok": false, "error": "笔记同步载荷格式无效"])
             return
@@ -1505,10 +1513,11 @@ private final class HTTPConnectionSession {
         let params = parseQueryParams(queryString)
         let resolvedToken = bearerToken(from: headers) ?? params["token"]
         guard let token = resolvedToken,
-              delegate.validateToken(token) != nil else {
+              let device = delegate.validateToken(token) else {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
         let since = Int64(params["since"] ?? "0") ?? 0
         let response = CrossDeviceClipboardHub.shared.stateResponse(since: since)
         sendCodableJSON(status: 200, payload: response)
@@ -1524,6 +1533,7 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
         guard let incoming = try? JSONDecoder().decode(SyncClipEntry.self, from: bodyData) else {
             sendJSON(status: 400, body: ["ok": false, "error": "剪贴板条目格式无效"])
             return
@@ -1546,10 +1556,11 @@ private final class HTTPConnectionSession {
             return
         }
         guard let token = bearerToken(from: headers),
-              delegate.validateToken(token) != nil else {
+              let device = delegate.validateToken(token) else {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
         guard let safeName = SyncMediaPathValidator.safeFileName(rawFileName) else {
             sendJSON(status: 400, body: ["ok": false, "error": "媒体文件名不合法"])
             return
@@ -1687,10 +1698,11 @@ private final class HTTPConnectionSession {
         let params = parseQueryParams(queryString)
         let resolvedToken = bearerToken(from: headers) ?? params["token"]
         guard let token = resolvedToken,
-              delegate.validateToken(token) != nil else {
+              let device = delegate.validateToken(token) else {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备"])
             return
         }
+        delegate.markDeviceActive(device, allowPromotion: true)
         let fileURL: URL? = isNotesVault
             ? NotesVaultSyncEngine.shared.mediaFileURL(for: rawFileName)
             : CrossDeviceClipboardHub.shared.mediaFileURL(for: rawFileName)
@@ -1773,6 +1785,7 @@ private final class HTTPConnectionSession {
             sendJSON(status: 401, body: ["ok": false, "error": "未授权设备，请先配对"])
             return
         }
+        delegate.markDeviceActive(trustedDevice, allowPromotion: true)
         guard let length = headers[receiptOnly ? "x-file-size" : "content-length"],
               let expectedBytes = Int64(length), expectedBytes >= 0 else {
             sendJSON(status: 411, body: ["ok": false, "error": "缺少有效的文件长度"])

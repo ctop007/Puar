@@ -53,7 +53,10 @@ import com.tiwei.puar.vault.NotesMergeEngine
 import com.tiwei.puar.vault.NotesVaultStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -113,6 +116,7 @@ class PuarWorkspaceContainer(context: Context) {
     private val notesSyncMutex = Mutex()
     private val clipboardSyncMutex = Mutex()
     private var lastPushedClipFingerprint: String = ""
+    private var unifiedHeartbeatJob: Job? = null
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
@@ -201,6 +205,11 @@ class PuarWorkspaceContainer(context: Context) {
 
     init {
         scope.launch {
+            connectionState.collect { st ->
+                discoveryMonitor.setConnected(st is PuarConnectionState.Connected)
+            }
+        }
+        scope.launch {
             bootstrapNotesVault()
             val saved = prefsStore.loadPairedComputer()
             reconnectMachine.bindPairedComputer(saved)
@@ -208,8 +217,33 @@ class PuarWorkspaceContainer(context: Context) {
             if (saved != null) {
                 reconnectMachine.attemptReconnect()
             }
+            startUnifiedHeartbeatLoop()
             if (_floatingBubbleEnabled.value && FloatingQuickPasteManager.canDrawOverlays(appContext)) {
                 floatingOverlay.showBubble()
+            }
+        }
+    }
+
+    /**
+     * 统一的前后台单实例 10 秒心跳协程：
+     * - 无论是否开启常驻前台服务，只要应用存活均由本协程唯一维持心跳，杜绝未开服务时电脑端判离线或开启服务后双重轮询。
+     * - 10 秒心跳配合电脑端 30 秒在线租约窗口，允许偶发丢包而不发生状态闪断。
+     */
+    fun startUnifiedHeartbeatLoop() {
+        if (unifiedHeartbeatJob?.isActive == true) return
+        unifiedHeartbeatJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(10_000L)
+                when (connectionState.value) {
+                    is PuarConnectionState.Connected -> {
+                        refreshOutbox(silent = true)
+                        syncClipboardNow(silent = true)
+                    }
+                    is PuarConnectionState.Searching -> {
+                        reconnectMachine.attemptReconnect()
+                    }
+                    else -> Unit
+                }
             }
         }
     }
@@ -221,8 +255,11 @@ class PuarWorkspaceContainer(context: Context) {
     // ==================== 一、设备发现、首次授权配对与永久同网自动连接 ====================
 
     /** 主动发送局域网探测包并尝试无感重连已绑定电脑。 */
-    fun triggerDiscoveryAndReconnect() {
-        discoveryMonitor.sendImmediateProbe()
+    fun triggerDiscoveryAndReconnect(forceProbe: Boolean = true) {
+        if (forceProbe || connectionState.value !is PuarConnectionState.Connected) {
+            discoveryMonitor.sendImmediateProbe()
+        }
+        startUnifiedHeartbeatLoop()
         scope.launch {
             reconnectMachine.attemptReconnect()
         }
@@ -488,7 +525,7 @@ class PuarWorkspaceContainer(context: Context) {
                 tempCopy?.delete()
             }
         } catch (e: PuarApiException) {
-            if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+            if (e.connectionLost) reconnectMachine.reportTransientFailure(e.message)
             updateTransferJob(job.id) {
                 it.copy(status = TransferJobStatus.FAILED, errorMessage = e.message)
             }
@@ -507,7 +544,7 @@ class PuarWorkspaceContainer(context: Context) {
             val items = apiClient.fetchOutbox(active.second, active.third, active.first.token)
             _outboxItems.value = items
         } catch (e: PuarApiException) {
-            if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+            if (e.connectionLost) reconnectMachine.reportTransientFailure(e.message)
             if (!silent) postToast(e.message)
         }
     }
@@ -572,7 +609,7 @@ class PuarWorkspaceContainer(context: Context) {
                 refreshOutbox(silent = true)
                 postToast("已接收「${destFile.name}」")
             } catch (e: PuarApiException) {
-                if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+                if (e.connectionLost) reconnectMachine.reportTransientFailure(e.message)
                 updateTransferJob(jobId) {
                     it.copy(status = TransferJobStatus.FAILED, errorMessage = e.message)
                 }
@@ -925,7 +962,7 @@ class PuarWorkspaceContainer(context: Context) {
                 _lastSyncSummary.value = "笔记与待办已同步"
                 if (!silent) postToast("笔记与图床媒体双向同步完成")
             } catch (e: PuarApiException) {
-                if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+                if (e.connectionLost) reconnectMachine.reportTransientFailure(e.message)
                 if (!silent && e.statusCode != 404) postToast("笔记同步失败：${e.message}")
             } finally {
                 _isSyncingNotes.value = false
@@ -1015,7 +1052,7 @@ class PuarWorkspaceContainer(context: Context) {
                 _lastSyncSummary.value = "剪贴板与片段已同步"
                 if (!silent) postToast("已同步电脑剪贴板与常用片段")
             } catch (e: PuarApiException) {
-                if (e.connectionLost) reconnectMachine.markConnectionLost(e.message)
+                if (e.connectionLost) reconnectMachine.reportTransientFailure(e.message)
                 if (!silent && e.statusCode != 404) postToast("剪贴板同步失败：${e.message}")
             } finally {
                 _isSyncingClipboard.value = false

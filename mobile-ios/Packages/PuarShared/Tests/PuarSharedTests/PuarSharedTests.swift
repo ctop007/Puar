@@ -158,6 +158,68 @@ final class PuarSharedTests: XCTestCase {
         }
     }
 
+    func testConnectedStateDoesNotFlapToVerifyingOnRepeatedUDPBroadcasts() async {
+        actor TransitionRecorder {
+            var states: [PuarConnectionState] = []
+            var fetchInfoCount = 0
+            var pingCount = 0
+            func record(_ state: PuarConnectionState) { states.append(state) }
+            func incInfo() { fetchInfoCount += 1 }
+            func incPing() { pingCount += 1 }
+        }
+        let recorder = TransitionRecorder()
+
+        struct CountingGateway: ComputerProbeGateway {
+            let recorder: TransitionRecorder
+            func fetchInfo(host: String, port: UInt16) async throws -> ComputerPublicInfo {
+                await recorder.incInfo()
+                return ComputerPublicInfo(deviceId: "mac-stable", deviceName: "MacBook Pro", requiresPasscode: true)
+            }
+            func ping(host: String, port: UInt16, token: String) async throws -> PingResult {
+                await recorder.incPing()
+                return PingResult(deviceId: "mac-stable", deviceName: "MacBook Pro", clientName: "iPhone", saveDirName: "Downloads", canRename: true)
+            }
+        }
+
+        let machine = AutoReconnectActor(
+            gateway: CountingGateway(recorder: recorder),
+            onStateChange: { await recorder.record($0) }
+        )
+        let saved = PairedComputer(
+            deviceId: "mac-stable",
+            deviceName: "MacBook Pro",
+            token: "tok-stable",
+            lastHosts: ["192.168.1.20"],
+            port: 52310
+        )
+        await machine.bindPairedComputer(saved, markConnectedHost: "192.168.1.20")
+
+        let broadcast = DiscoveredComputer(
+            deviceId: "mac-stable",
+            deviceName: "MacBook Pro",
+            host: "192.168.1.20",
+            hosts: ["192.168.1.20"],
+            port: 52310,
+            requiresPasscode: true
+        )
+        // 连续收到多次周期性 UDP 广播，不应退回 verifying，也不应触发重复 HTTP 探测
+        for _ in 0..<5 {
+            let ok = await machine.onDiscoveredComputers([broadcast])
+            XCTAssertTrue(ok)
+        }
+        let states = await recorder.states
+        let infoCalls = await recorder.fetchInfoCount
+        let pingCalls = await recorder.pingCount
+        XCTAssertEqual(states.count, 1)
+        if case .connected = states[0] {
+            // 仅保持单次 connected 状态，无任何跳动
+        } else {
+            XCTFail("期望仅保持 connected 状态")
+        }
+        XCTAssertEqual(infoCalls, 0)
+        XCTAssertEqual(pingCalls, 0)
+    }
+
     // MARK: - 二、NotesVault 本地目录图床、Markdown 解析与 LWW 冲突副本合并
 
     func testNotesVaultMediaImportAndConflictFreeLWWMerge() throws {
