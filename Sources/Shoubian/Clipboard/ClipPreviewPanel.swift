@@ -77,6 +77,7 @@ final class ClipPreviewPanel: NSPanel {
             scroll.autohidesScrollers = true
             scroll.drawsBackground = true
             scroll.backgroundColor = ClipPalette.surface
+            HandworkSlimScrollInstaller.apply(to: scroll)
             contentView = scroll
             let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
             text.isEditable = false

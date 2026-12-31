@@ -9,19 +9,19 @@ enum PreferencePage: String, CaseIterable {
 
     var symbol: String {
         switch self {
-        case .general: "slider.horizontal.3"
-        case .statusBar: "menubar.rectangle"
+        case .general: "sliders-horizontal"
+        case .statusBar: "panel-top"
         case .shortcuts: "command"
-        case .modules: "square.grid.2x2"
-        case .permissions: "hand.raised"
-        case .windows: "rectangle.split.2x1"
-        case .clipboard: "list.clipboard"
+        case .modules: "layout-grid"
+        case .permissions: "shield-check"
+        case .windows: "columns-2"
+        case .clipboard: "clipboard-list"
         case .ai: "cpu"
-        case .routing: "point.3.connected.trianglepath.dotted"
-        case .finder: "cursorarrow.click.2"
-        case .translation: "character.bubble"
-        case .data: "externaldrive"
-        case .about: "info.circle"
+        case .routing: "waypoints"
+        case .finder: "mouse-pointer-click"
+        case .translation: "languages"
+        case .data: "database"
+        case .about: "info"
         }
     }
 
@@ -134,6 +134,7 @@ struct SettingsView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 3).padding(.top, 2).padding(.bottom, 16)
                         }
+                        .handworkSlimScrollbars()
                         .onChange(of: recordingKey) {
                             if let recordingKey { scroll.scrollTo(recordingKey, anchor: .center) }
                         }
@@ -151,6 +152,7 @@ struct SettingsView: View {
         }
         .background(HandworkStyle.canvas.ignoresSafeArea())
         .tint(HandworkStyle.accent)
+        .handworkSlimScrollbars()
         .onChange(of: app.settingsPage) {
             app.settingMessage = ""
             preferenceQuery = ""
@@ -174,7 +176,7 @@ struct SettingsView: View {
 
     private var openWorkspace: some View {
         Button { app.showWorkspace() } label: {
-            Label("打开工作台", systemImage: "rectangle.grid.2x2")
+            HandworkLabel("打开工作台", icon: "layout-grid")
                 .lineLimit(1).frame(maxWidth: .infinity)
         }
         .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
@@ -307,7 +309,7 @@ struct SettingsView: View {
         case .shortcuts:
             let actions = matchingShortcuts
             if actions.isEmpty {
-                HandworkEmptyState(symbol: "magnifyingglass", title: "没有匹配的快捷键",
+                HandworkEmptyState(symbol: "search", title: "没有匹配的快捷键",
                                    actionTitle: "清除搜索") { shortcutQuery = "" }
             } else {
                 PreferenceCard {
@@ -353,7 +355,7 @@ struct SettingsView: View {
                 .onAppear { app.clip.refresh() }
         case .translation:
             PreferenceCard {
-                PreferenceRow("划词翻译", detail: "在其他应用中选中文字，按快捷键查看译文。", icon: "text.cursor") {
+                PreferenceRow("划词翻译", detail: "在其他应用中选中文字，按快捷键查看译文。", icon: "text-cursor-input") {
                     Button(keys.errors[.selectionTranslation] ?? keys.chords[.selectionTranslation]?.display ?? "设置快捷键") {
                         app.showShortcutSettings(for: .selectionTranslation)
                     }
@@ -362,7 +364,7 @@ struct SettingsView: View {
                 PreferenceSwitch(
                     title: "选中文字后显示翻译图标",
                     detail: "鼠标划选或双击选词后在光标旁显示快捷翻译按钮。",
-                    icon: "character.bubble",
+                    icon: "languages",
                     enabled: $app.selectionTranslationIcon
                 )
                 if app.selectionTranslationIcon && !AXIsProcessTrusted() {
@@ -390,7 +392,7 @@ struct SettingsView: View {
         case .data:
             PreferenceCard("本地存储概况") { LocalStorageOverview() }
             PreferenceCard("系统运行日志") {
-                PreferenceRow("本地日志目录", detail: AppLog.defaultUserLogDirectory.path, icon: "doc.text.magnifyingglass") {
+                PreferenceRow("本地日志目录", detail: AppLog.defaultUserLogDirectory.path, icon: "file-search") {
                     HStack(spacing: 6) {
                         Button("打开日志目录") {
                             NSWorkspace.shared.open(AppLog.ensureLogDirectory())
@@ -406,7 +408,7 @@ struct SettingsView: View {
                 }
             }
             PreferenceCard {
-                PreferenceRow("待办与笔记", detail: "支持导出备份，或打开本地 Markdown 与图床同步目录", icon: "square.and.arrow.up") {
+                PreferenceRow("待办与笔记", detail: "支持导出备份，或打开本地 Markdown 与图床同步目录", icon: "upload") {
                     HStack(spacing: 6) {
                         Button("打开图床目录") { app.organizer.openNotesVaultInFinder() }
                             .buttonStyle(HandworkSecondaryButtonStyle())
@@ -416,7 +418,7 @@ struct SettingsView: View {
                     }
                 }
                 PreferenceRule()
-                PreferenceRow("剪贴板历史与片段", icon: "list.clipboard") {
+                PreferenceRow("剪贴板历史与片段", icon: "clipboard-list") {
                     Button("管理…") { app.showWorkspace(.clipboard) }
                         .buttonStyle(HandworkSecondaryButtonStyle())
                         .accessibilityLabel("管理历史与片段…")
@@ -424,7 +426,7 @@ struct SettingsView: View {
                 }
             }
             PreferenceCard {
-                PreferenceRow("偏好设置", detail: "恢复外观、模块和快捷键，保留已有资料。", icon: "arrow.counterclockwise") {
+                PreferenceRow("偏好设置", detail: "恢复外观、模块和快捷键，保留已有资料。", icon: "rotate-ccw") {
                     Button("恢复默认…", action: app.reset)
                         .buttonStyle(HandworkDestructiveButtonStyle())
                         .accessibilityLabel("恢复默认偏好…")
@@ -459,7 +461,7 @@ struct SettingsView: View {
                             stopRecording()
                             if keys.restoreDefault(for: action), !app.hotKeyEnabled(action) { keys.unregister(action) }
                         } label: {
-                            Image(systemName: "arrow.counterclockwise")
+                            HandworkIcon("rotate-ccw", size: 12.5)
                         }
                         .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                         .help("恢复默认快捷键（\(action.initial?.display ?? "未设置")）")
@@ -506,7 +508,7 @@ struct SettingsView: View {
                         stopRecording()
                         _ = keys.set(action, nil)
                     } label: {
-                        Image(systemName: "xmark.circle")
+                        HandworkIcon("circle-x", size: 12.5)
                     }
                     .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                     .help("清除快捷键")
@@ -553,7 +555,7 @@ private struct SidebarPreferenceButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                Image(systemName: item.symbol).frame(width: 18).accessibilityHidden(true)
+                HandworkIcon(item.symbol, size: 14, weight: selected ? .semibold : .medium).frame(width: 18).accessibilityHidden(true)
                 Text(item.rawValue).lineLimit(1).minimumScaleFactor(0.91)
                 if showsBadge {
                     Spacer(minLength: 2)
@@ -591,24 +593,24 @@ private extension WindowCommand {
 
     var settingsSymbol: String {
         switch self {
-        case .left: "rectangle.lefthalf.filled"
-        case .right: "rectangle.righthalf.filled"
-        case .top: "rectangle.tophalf.filled"
-        case .bottom: "rectangle.bottomhalf.filled"
-        case .topLeft: "rectangle.inset.topleft.filled"
-        case .topRight: "rectangle.inset.topright.filled"
-        case .bottomLeft: "rectangle.inset.bottomleft.filled"
-        case .bottomRight: "rectangle.inset.bottomright.filled"
-        case .leftThird: "rectangle.leftthird.inset.filled"
-        case .leftTwoThirds: "rectangle.lefthalf.inset.filled"
-        case .middleThird: "rectangle.center.inset.filled"
-        case .rightTwoThirds: "rectangle.righthalf.inset.filled"
-        case .rightThird: "rectangle.rightthird.inset.filled"
-        case .nextDisplay: "arrow.right.to.line"
-        case .previousDisplay: "arrow.left.to.line"
-        case .maximize: "arrow.up.left.and.arrow.down.right"
-        case .center: "scope"
-        case .restore: "arrow.uturn.backward"
+        case .left: "panel-left"
+        case .right: "panel-right"
+        case .top: "panel-top"
+        case .bottom: "panel-bottom"
+        case .topLeft: "square-arrow-up-left"
+        case .topRight: "square-arrow-up-right"
+        case .bottomLeft: "square-arrow-down-left"
+        case .bottomRight: "square-arrow-down-right"
+        case .leftThird: "columns-3"
+        case .leftTwoThirds: "panel-right"
+        case .middleThird: "columns-3"
+        case .rightTwoThirds: "panel-left"
+        case .rightThird: "columns-3"
+        case .nextDisplay: "arrow-right-to-line"
+        case .previousDisplay: "arrow-left-to-line"
+        case .maximize: "maximize-2"
+        case .center: "focus"
+        case .restore: "undo-2"
         }
     }
 }
@@ -708,14 +710,14 @@ private struct AboutSettings: View {
             updateStatusRow
             PreferenceRule()
             PreferenceSwitch(title: "启动时自动检查更新",
-                             icon: "arrow.triangle.2.circlepath", enabled: $updater.autoCheckEnabled)
+                             icon: "refresh-cw", enabled: $updater.autoCheckEnabled)
             PreferenceRule()
             PreferenceSwitch(title: "接收预发布版本", detail: "包含尚在测试的版本",
                              icon: "sparkles", enabled: $updater.includePrerelease)
                 .disabled(installing)
         }
         PreferenceCard("系统与架构") {
-            PreferenceRow("运行系统", detail: "支持 macOS 15 或更高版本", icon: "macwindow") {
+            PreferenceRow("运行系统", detail: "支持 macOS 15 或更高版本", icon: "app-window-mac") {
                 Text(SettingsDiagnostics.systemVersion)
             }
             PreferenceRule()
@@ -736,7 +738,7 @@ private struct AboutSettings: View {
         Button {
             didCopy(SettingsDiagnostics.copy(enabledModules: enabledModules, permissions: .current()))
         } label: {
-            Label("复制诊断信息", systemImage: "doc.on.doc")
+            HandworkLabel("复制诊断信息", icon: "copy")
         }
         .buttonStyle(HandworkSecondaryButtonStyle())
         .help("复制 Puar 版本、系统、运行架构、已启用模块与权限状态")
@@ -746,18 +748,18 @@ private struct AboutSettings: View {
     private var updateStatusRow: some View {
         switch updater.state {
         case .idle:
-            PreferenceRow("检查更新", icon: "arrow.down.circle") {
+            PreferenceRow("检查更新", icon: "circle-arrow-down") {
                 Button("立即检查") {
                     Task { await updater.checkForUpdates() }
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle())
             }
         case .checking:
-            PreferenceRow("正在检查更新…", icon: "arrow.down.circle") {
+            PreferenceRow("正在检查更新…", icon: "circle-arrow-down") {
                 ProgressView().controlSize(.small)
             }
         case .upToDate:
-            PreferenceRow("已是最新版本", icon: "checkmark.circle") {
+            PreferenceRow("已是最新版本", icon: "circle-check") {
                 Button("重新检查") {
                     Task { await updater.checkForUpdates() }
                 }
@@ -767,7 +769,7 @@ private struct AboutSettings: View {
             VStack(alignment: .leading, spacing: 10) {
                 PreferenceRow("发现新版本 \(release.tagName)",
                               detail: release.assetURL == nil ? "请在发行页查看安装方式" : (release.isPrerelease ? "预发布版本" : "正式版本"),
-                              icon: "arrow.down.circle.fill") {
+                              icon: "circle-arrow-down") {
                     HStack(spacing: 6) {
                         Link("发行页", destination: release.htmlURL)
                             .buttonStyle(HandworkSecondaryButtonStyle())
@@ -791,7 +793,7 @@ private struct AboutSettings: View {
                 PreferenceRow("正在下载 \(release.tagName)",
                               detail: total > 0 ? "\(TransferFormatter.byteCount(received)) / \(TransferFormatter.byteCount(total))"
                                   : "已下载 \(TransferFormatter.byteCount(received))",
-                              icon: "arrow.down.circle") {
+                              icon: "circle-arrow-down") {
                     Button("取消") { updater.cancelDownload() }
                         .buttonStyle(HandworkSecondaryButtonStyle())
                 }
@@ -805,16 +807,16 @@ private struct AboutSettings: View {
             let diskImage = file.pathExtension.lowercased() == "dmg"
             PreferenceRow("\(release.tagName) 已下载",
                           detail: diskImage ? "打开后将 Puar 拖到“应用程序”" : nil,
-                          icon: "checkmark.seal.fill") {
+                          icon: "badge-check") {
                 Button(diskImage ? "打开安装包" : "安装并重启") { updater.installDownloadedUpdate() }
                     .buttonStyle(HandworkPrimaryButtonStyle())
             }
         case .installing(let status):
-            PreferenceRow("正在安装更新", detail: status, icon: "gearshape.2") {
+            PreferenceRow("正在安装更新", detail: status, icon: "cog") {
                 ProgressView().controlSize(.small)
             }
         case .failed(let message):
-            PreferenceRow("更新未完成", detail: message, icon: "exclamationmark.triangle") {
+            PreferenceRow("更新未完成", detail: message, icon: "triangle-alert") {
                 Button("重试") {
                     Task { await updater.retry() }
                 }
@@ -829,7 +831,7 @@ private struct AboutSettings: View {
                 Text(name).font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
                 Spacer(minLength: 4)
                 Text(detail).font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
-                Image(systemName: "arrow.up.right").font(HandworkStyle.micro).foregroundStyle(HandworkStyle.inkAccent)
+                HandworkIcon("arrow-up-right", size: 11).foregroundStyle(HandworkStyle.inkAccent)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 16).frame(minHeight: 36).contentShape(Rectangle())

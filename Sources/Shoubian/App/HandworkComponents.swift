@@ -25,10 +25,10 @@ enum HandworkTone {
 
     fileprivate var symbol: String {
         switch self {
-        case .accent: "checkmark.circle.fill"
-        case .neutral, .info: "info.circle.fill"
-        case .warning: "exclamationmark.triangle.fill"
-        case .danger: "exclamationmark.octagon.fill"
+        case .accent: "circle-check"
+        case .neutral, .info: "info"
+        case .warning: "triangle-alert"
+        case .danger: "octagon-alert"
         }
     }
 }
@@ -94,7 +94,7 @@ struct HandworkSegmentedPicker<Selection: Hashable>: View {
                     focused = true
                 } label: {
                     HStack(spacing: 5) {
-                        if let icon = option.icon { Image(systemName: icon).accessibilityHidden(true) }
+                        if let icon = option.icon { HandworkIcon(icon, size: 12, weight: selected ? .semibold : .medium).accessibilityHidden(true) }
                         Text(verbatim: option.title).lineLimit(1)
                         if let count = option.count {
                             Text(String(count)).font(HandworkStyle.micro)
@@ -179,7 +179,7 @@ struct HandworkBadge: View {
     var body: some View {
         HStack(spacing: 4) {
             if let icon {
-                Image(systemName: icon).font(.system(size: 9, weight: .semibold)).accessibilityHidden(true)
+                HandworkIcon(icon, size: 9.5, weight: .semibold).accessibilityHidden(true)
             } else if dot {
                 Circle().fill(tone.ink).frame(width: 5, height: 5).accessibilityHidden(true)
             }
@@ -238,7 +238,7 @@ struct HandworkEmptyState: View {
                 Circle().fill(RadialGradient(colors: [HandworkStyle.softAccent, HandworkStyle.softAccent.opacity(0)],
                                              center: .center, startRadius: 15, endRadius: 33))
                 Circle().strokeBorder(HandworkStyle.accent.opacity(0.20)).padding(7)
-                Image(systemName: symbol).font(.system(size: 21, weight: .medium)).foregroundStyle(HandworkStyle.inkAccent)
+                HandworkIcon(symbol, size: 21, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
             }.frame(width: 66, height: 66).accessibilityHidden(true)
             Text(verbatim: title).font(HandworkStyle.sectionTitle).foregroundStyle(HandworkStyle.textPrimary)
             if let detail {
@@ -261,7 +261,7 @@ struct HandworkStatusBanner: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: icon ?? tone.symbol).foregroundStyle(tone.ink).accessibilityHidden(true)
+            HandworkIcon(icon ?? tone.symbol, size: 13.5, weight: .medium).foregroundStyle(tone.ink).accessibilityHidden(true)
             Text(verbatim: message).font(HandworkStyle.bodyFont).foregroundStyle(HandworkStyle.textPrimary)
                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             if let actionTitle, let action {

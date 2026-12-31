@@ -83,7 +83,7 @@ struct MenuRelayDashboard: View {
                     .disabled(relay.starting || relay.applying)
                 if relay.active && relay.access == .local {
                     HStack(spacing: 8) {
-                        Image(systemName: "info.circle").accessibilityHidden(true)
+                        HandworkIcon("info", size: 12.5).accessibilityHidden(true)
                         Text("仅本地端口生效"); Spacer(minLength: 0)
                         Button("启用系统代理") { relay.changeAccess(.system) }
                         Button("启用 TUN") { relay.changeAccess(.tun) }
@@ -113,7 +113,7 @@ struct MenuRelayDashboard: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
-                    Image(systemName: "square.stack.3d.up").foregroundStyle(HandworkStyle.inkAccent)
+                    HandworkIcon("layers", size: 13, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
                     Picker("节点组", selection: Binding(get: { relay.library.selectedGroupID }, set: relay.selectGroup)) {
                         ForEach(relay.library.groups) { group in Text(verbatim: group.name).tag(group.id) }
                     }
@@ -139,7 +139,7 @@ struct MenuRelayDashboard: View {
                             if relay.probingAll {
                                 ProgressView().controlSize(.mini)
                             } else {
-                                Image(systemName: "gauge.with.dots.needle.50percent")
+                                HandworkIcon("gauge", size: 13)
                             }
                         }
                         .frame(width: 24, height: 24)
@@ -153,7 +153,7 @@ struct MenuRelayDashboard: View {
                     )
                     .disabled(relay.starting || relay.applying || relay.library.queue.isEmpty)
                     Button(action: configure) {
-                        Image(systemName: "slider.horizontal.3").frame(width: 24, height: 24)
+                        HandworkIcon("sliders-horizontal", size: 13).frame(width: 24, height: 24)
                     }.buttonStyle(HandworkGhostIconButtonStyle()).accessibilityLabel("配置智能路由").help("配置智能路由")
                 }
                 .padding(.horizontal, 11).frame(height: 35)
@@ -190,7 +190,7 @@ struct MenuRelayDashboard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button { openWorkspace(nil) } label: {
-                HStack { Text("打开网络代理"); Spacer(); Image(systemName: "arrow.up.right") }
+                HStack { Text("打开网络代理"); Spacer(); HandworkIcon("arrow-up-right", size: 12.5, weight: .medium) }
             }.buttonStyle(HandworkSecondaryButtonStyle())
         }
         .onAppear { relay.load(); relay.setTelemetryPanelVisible(true); resize() }
@@ -225,6 +225,7 @@ struct MenuRelayDashboard: View {
                         }
                     }
                 }
+                .handworkSlimScrollbars()
                 .overlay {
                     if matches.isEmpty {
                         Text("没有匹配的节点").font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
@@ -256,8 +257,8 @@ struct MenuRelayDashboard: View {
                     .accessibilityLabel("启用代理")
             }
             HStack(spacing: 10) {
-                rate("下载", icon: "arrow.down", color: down, bytes: relay.traffic.downloadRate)
-                rate("上传", icon: "arrow.up", color: up, bytes: relay.traffic.uploadRate)
+                rate("下载", icon: "arrow-down", color: down, bytes: relay.traffic.downloadRate)
+                rate("上传", icon: "arrow-up", color: up, bytes: relay.traffic.uploadRate)
             }
             RelayRatePlot(samples: relay.trafficHistory, down: down, up: up).frame(height: 42)
                 .accessibilityHidden(true)
@@ -277,7 +278,7 @@ struct MenuRelayDashboard: View {
 
     private func rate(_ label: String, icon: String, color: Color, bytes: Double) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Label(label, systemImage: icon).foregroundStyle(color).font(.system(size: 10.5, weight: .medium))
+            HandworkLabel(label, icon: icon, size: 10.5, weight: .semibold).foregroundStyle(color).font(.system(size: 10.5, weight: .medium))
             Text(relay.traffic.available ? RelayQuantity.speed(bytes) : "—")
                 .font(.system(size: 19, weight: .semibold, design: .rounded)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.8)
@@ -305,7 +306,7 @@ struct MenuRelayDashboard: View {
             relay.selectNode(node.id)
         } label: {
             HStack(spacing: 7) {
-                Image(systemName: current ? "checkmark.circle.fill" : "circle")
+                HandworkIcon(current ? "circle-check-big" : "circle", size: 12.5, weight: current ? .semibold : .regular)
                     .foregroundStyle(current ? HandworkStyle.inkAccent : (hovered ? HandworkStyle.inkAccent.opacity(0.75) : HandworkStyle.textTertiary))
                 Text(verbatim: node.name)
                     .foregroundStyle(current ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)

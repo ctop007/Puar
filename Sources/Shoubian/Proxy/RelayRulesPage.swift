@@ -51,7 +51,7 @@ struct RelayRulesPage: View {
                     transferMenu
                     let label = showCustomRules ? "折叠自定义规则" : "展开自定义规则"
                     Button { showCustomRules.toggle() } label: {
-                        Label(label, systemImage: showCustomRules ? "chevron.up" : "chevron.down").labelStyle(.iconOnly)
+                        HandworkLabel(label, icon: showCustomRules ? "chevron-up" : "chevron-down", size: 12).labelStyle(.iconOnly)
                     }.buttonStyle(HandworkGhostIconButtonStyle()).help(label)
                 }
                 if showCustomRules {
@@ -69,7 +69,7 @@ struct RelayRulesPage: View {
         Menu {
             Button("导入规则…", action: chooseImport)
             Button("导出规则…", action: chooseExport)
-        } label: { Label("导入导出", systemImage: "arrow.up.arrow.down") }
+        } label: { HandworkLabel("导入导出", icon: "arrow-up-down", size: 12) }
         .fixedSize()
     }
 
@@ -142,7 +142,7 @@ struct RelayRulesPage: View {
                         Text(verbatim: rule).lineLimit(1).truncationMode(.middle).help(rule)
                         Spacer()
                         Button { Task { await model.removeRuleExclusion(rule) } } label: {
-                            Label("取消排除", systemImage: "minus.circle").labelStyle(.iconOnly)
+                            HandworkLabel("取消排除", icon: "circle-minus", size: 12.5).labelStyle(.iconOnly)
                         }.buttonStyle(HandworkGhostIconButtonStyle()).help("取消排除")
                     }
                 }
@@ -167,13 +167,13 @@ struct RelayRulesPage: View {
                         ForEach(RelayRuleAction.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .labelsHidden().frame(width: 72).help("更改策略，保留规则优先级")
-                    Button { Task { await model.editRule(rule.id, appended: appended, edit: .move(-1)) } } label: { Image(systemName: "arrow.up") }
+                    Button { Task { await model.editRule(rule.id, appended: appended, edit: .move(-1)) } } label: { HandworkIcon("arrow-up", size: 12) }
                         .disabled(i == 0 || !query.isEmpty).help("上移规则").accessibilityLabel("上移规则")
-                    Button { Task { await model.editRule(rule.id, appended: appended, edit: .move(1)) } } label: { Image(systemName: "arrow.down") }
+                    Button { Task { await model.editRule(rule.id, appended: appended, edit: .move(1)) } } label: { HandworkIcon("arrow-down", size: 12) }
                         .disabled(i == rules.count - 1 || !query.isEmpty).help("下移规则").accessibilityLabel("下移规则")
                     Button {
                         Task { await model.editRule(rule.id, appended: appended, edit: .remove) }
-                    } label: { Image(systemName: "minus.circle") }.help("删除规则").accessibilityLabel("删除规则")
+                    } label: { HandworkIcon("circle-minus", size: 12.5) }.help("删除规则").accessibilityLabel("删除规则")
                 }.buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
             }
         }
@@ -227,7 +227,7 @@ struct RelayRulesPage: View {
                     HStack(spacing: 7) {
                         Text(preset.title)
                         if let url = preset.source {
-                            Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                            Link(destination: url) { HandworkIcon("square-arrow-out-up-right", size: 12.5) }
                                 .accessibilityLabel(preset.title + "规则来源").help("查看规则来源")
                         }
                         if isDirectMisconfigured {

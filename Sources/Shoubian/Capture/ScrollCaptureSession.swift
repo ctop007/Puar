@@ -11,7 +11,7 @@ enum AutoScrollDirection: Sendable {
     case up
 
     var toggled: Self { self == .down ? .up : .down }
-    var symbol: String { self == .down ? "arrow.down" : "arrow.up" }
+    var symbol: String { self == .down ? "arrow-down" : "arrow-up" }
     var label: String { self == .down ? "向下" : "向上" }
 }
 
@@ -212,8 +212,7 @@ private struct ScrollControlsView: View {
                 HStack(spacing: 5) {
                     Button(action: toggleAutoScroll) {
                         HStack(spacing: 4) {
-                            Image(systemName: model.autoScrolling ? "stop.fill" : "play.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
+                            HandworkIcon(model.autoScrolling ? "square" : "play", size: 10.5, weight: .semibold)
                             Text(model.autoScrolling ? "停止滚动" : "自动滚动")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .lineLimit(1)
@@ -238,13 +237,12 @@ private struct ScrollControlsView: View {
                     .frame(height: 16)
 
                 HStack(spacing: 5) {
-                    compactIconButton(symbol: "square.and.arrow.down", tip: "保存长截图为 PNG", accessibility: "保存长截图为 PNG", action: save)
+                    compactIconButton(symbol: "download", tip: "保存长截图为 PNG", accessibility: "保存长截图为 PNG", action: save)
                     compactIconButton(symbol: "pin", tip: "贴图到桌面（支持标注与取字）", accessibility: "贴图到桌面", action: pin)
 
                     Button(action: cancel) {
                         HStack(spacing: 3) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10.5, weight: .semibold))
+                            HandworkIcon("x", size: 10.5, weight: .semibold)
                             Text("取消")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .lineLimit(1)
@@ -260,8 +258,7 @@ private struct ScrollControlsView: View {
 
                     Button(action: copy) {
                         HStack(spacing: 4) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .bold))
+                            HandworkIcon("check", size: 11, weight: .bold)
                             Text("完成")
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .lineLimit(1)
@@ -315,8 +312,7 @@ private struct ScrollControlsView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
+            HandworkIcon(symbol, size: 12, weight: .medium)
                 .foregroundStyle(HandworkStyle.textPrimary)
                 .frame(width: 16, height: 14)
         }
@@ -386,8 +382,7 @@ private struct ScrollPreviewCard: View {
 
                 Button(action: copy) {
                     HStack(spacing: 3) {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10.5, weight: .bold))
+                        HandworkIcon("check", size: 10.5, weight: .bold)
                         Text("完成")
                             .font(.system(size: 11, weight: .semibold))
                     }

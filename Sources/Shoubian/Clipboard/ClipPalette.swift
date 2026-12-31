@@ -194,11 +194,11 @@ enum ClipContentKind {
     }
     var symbol: String {
         switch self {
-        case .text: "text.alignleft"
+        case .text: "align-left"
         case .link: "link"
-        case .image: "photo"
-        case .snippet: "bookmark.fill"
-        case .color: "eyedropper"
+        case .image: "image"
+        case .snippet: "bookmark"
+        case .color: "pipette"
         }
     }
     var ink: NSColor {

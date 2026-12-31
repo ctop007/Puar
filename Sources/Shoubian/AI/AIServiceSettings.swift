@@ -82,7 +82,7 @@ struct AIServiceSettings: View {
                         isCustomMode: true
                     )
                 } label: {
-                    Label("自定义添加", systemImage: "plus")
+                    HandworkLabel("自定义添加", icon: "plus")
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle())
                 .controlSize(.small)
@@ -150,7 +150,7 @@ struct AIServiceSettings: View {
                         .lineLimit(1)
                         .truncationMode(.middle).help(provider.model)
                     if case .ok(let ms) = probe {
-                        HandworkBadge(text: "\(ms) ms", icon: "checkmark", tone: .accent)
+                        HandworkBadge(text: "\(ms) ms", icon: "check", tone: .accent)
                     }
                 }
                 if case .fail(let msg) = probe {
@@ -180,25 +180,25 @@ struct AIServiceSettings: View {
                     Button {
                         if isProbing { cancelProbe(provider.id) } else { quickProbe(provider) }
                     } label: {
-                        Image(systemName: isProbing ? "stop.circle" : "bolt")
+                        HandworkIcon(isProbing ? "circle-stop" : "zap", size: 13)
                     }
                     .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                     .help(isProbing ? "取消测试" : "测试连接与延迟")
                     .accessibilityLabel((isProbing ? "取消测试 " : "测试 ") + provider.name)
                 }
 
-                Button { openEditor(for: provider) } label: { Image(systemName: "pencil") }
+                Button { openEditor(for: provider) } label: { HandworkIcon("pencil", size: 13) }
                     .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                     .help("编辑服务").accessibilityLabel("编辑 " + provider.name)
                 Menu {
-                    Button { store.move(provider, by: -1) } label: { Label("上移", systemImage: "arrow.up") }
+                    Button { store.move(provider, by: -1) } label: { HandworkLabel("上移", icon: "arrow-up", size: 12) }
                         .disabled(index == 0)
-                    Button { store.move(provider, by: 1) } label: { Label("下移", systemImage: "arrow.down") }
+                    Button { store.move(provider, by: 1) } label: { HandworkLabel("下移", icon: "arrow-down", size: 12) }
                         .disabled(index == store.configuration.providers.count - 1)
                     Divider()
-                    Button(role: .destructive) { removing = provider } label: { Label("删除服务", systemImage: "trash") }
+                    Button(role: .destructive) { removing = provider } label: { HandworkLabel("删除服务", icon: "trash-2", size: 12) }
                 } label: {
-                    Image(systemName: "ellipsis.circle").frame(width: 22, height: 22)
+                    HandworkIcon("circle-ellipsis", size: 13.5).frame(width: 22, height: 22)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("排序或删除服务").accessibilityLabel(provider.name + " 的更多操作")
@@ -216,11 +216,11 @@ struct AIServiceSettings: View {
                     .foregroundStyle(HandworkStyle.textSecondary).padding(.leading, 4)
                 Spacer()
                 HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(HandworkStyle.textSecondary)
+                    HandworkIcon("search", size: 12.5).foregroundStyle(HandworkStyle.textSecondary)
                     TextField("搜索服务或模型", text: $query).textFieldStyle(.plain)
                     if !query.isEmpty {
                         Button { query = "" } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(HandworkStyle.textSecondary)
+                            HandworkIcon("circle-x", size: 12.5).foregroundStyle(HandworkStyle.textSecondary)
                         }.buttonStyle(.plain).accessibilityLabel("清空搜索")
                     }
                 }
@@ -231,7 +231,7 @@ struct AIServiceSettings: View {
                         ForEach(AIProviderCategory.allCases) { Text($0.rawValue).tag($0) }
                     }.pickerStyle(.inline)
                 } label: {
-                    Label(selectedCategory.rawValue, systemImage: "line.3.horizontal.decrease")
+                    HandworkLabel(selectedCategory.rawValue, icon: "list-filter", size: 12.5)
                 }.fixedSize().accessibilityLabel("服务类别").accessibilityValue(selectedCategory.rawValue)
             }
             if filteredPresets.isEmpty {
@@ -330,8 +330,7 @@ private struct PresetCatalogCard: View {
                         .foregroundStyle(HandworkStyle.textSecondary)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: isAdded ? "checkmark.circle.fill" : "plus.circle")
-                    .font(.system(size: 13))
+                HandworkIcon(isAdded ? "circle-check-big" : "circle-plus", size: 13)
                     .foregroundStyle(isAdded || hovered ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
             }
             .padding(11)
@@ -485,7 +484,7 @@ struct AIProviderEditor: View {
             Spacer()
             if isOfficial, draft.requiresKey, let consoleURL = preset?.consoleURL {
                 Link(destination: consoleURL) {
-                    Label("获取 Key", systemImage: "arrow.up.right")
+                    HandworkLabel("获取 Key", icon: "arrow-up-right", size: 11.5)
                         .font(HandworkStyle.caption)
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle())
@@ -519,7 +518,7 @@ struct AIProviderEditor: View {
                                     (draft.usesOfficialEndpoint ? preset.keyPlaceholder : "输入 API Key"))
                 }
             } else {
-                HandworkStatusBanner(tone: .info, icon: "desktopcomputer", message: "此服务不使用 API Key")
+                HandworkStatusBanner(tone: .info, icon: "monitor", message: "此服务不使用 API Key")
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -656,8 +655,7 @@ struct AIProviderEditor: View {
             Button {
                 showKey.toggle()
             } label: {
-                Image(systemName: showKey ? "eye.slash" : "eye")
-                    .font(.system(size: 12))
+                HandworkIcon(showKey ? "eye-off" : "eye", size: 12.5)
                     .foregroundStyle(HandworkStyle.textSecondary)
             }
             .buttonStyle(.plain)

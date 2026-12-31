@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+@testable import FinderMenuKit
 @testable import Shoubian
 
 final class MenuInteractionTests: XCTestCase {
@@ -121,17 +122,20 @@ final class MenuInteractionTests: XCTestCase {
             XCTAssertEqual(host.frame.height, panel.frame.height, accuracy: 1, file: file, line: line)
         }
         for _ in 0..<3 {
-            menu.selectTasks(true)
+            menu.selectTab(.toolbox)
             checkLayout()
-            let tasksHeight = panel.frame.height
+            let toolboxHeight = panel.frame.height
+            menu.selectTab(.transfer)
+            checkLayout()
+            let transferHeight = panel.frame.height
             menu.begin("搜索")
             checkLayout()
             menu.escape()
             checkLayout()
-            XCTAssertEqual(panel.frame.height, tasksHeight, accuracy: 1)
-            menu.selectTasks(false)
+            XCTAssertEqual(panel.frame.height, transferHeight, accuracy: 1)
+            menu.selectTab(.toolbox)
             checkLayout()
-            XCTAssertGreaterThan(panel.frame.height, tasksHeight + 100)
+            XCTAssertEqual(panel.frame.height, toolboxHeight, accuracy: 1)
         }
     }
 
@@ -219,5 +223,100 @@ final class MenuInteractionTests: XCTestCase {
         menu.begin("待办")
         menu.escape()
         XCTAssertTrue(menu.quick.isEmpty)
+    }
+
+    @MainActor func testProxyTabLivesInTopSegmentedBarAndClearsNodeFilterOnEsc() throws {
+        let suite = "shoubian.menu.proxy.tab." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("shoubian-menu-transfer-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let menu = MenuPanel(defaults: defaults)
+        menu.selectTab(.proxy)
+        XCTAssertEqual(menu.selectedTab, .proxy)
+        XCTAssertEqual(defaults.string(forKey: "menu.selectedTab"), MenuTab.proxy.rawValue)
+
+        menu.nodeQuery = "香港"
+        menu.handleEscapeKey()
+        XCTAssertTrue(menu.nodeQuery.isEmpty)
+        XCTAssertEqual(menu.selectedTab, .proxy)
+
+        // 验证状态栏第二栏为局域网快传，支持持久化与搜索内展开返回
+        XCTAssertEqual(MenuTab.allCases, [.toolbox, .transfer, .proxy])
+        menu.selectTab(.transfer)
+        XCTAssertEqual(menu.selectedTab, .transfer)
+        XCTAssertEqual(defaults.string(forKey: "menu.selectedTab"), MenuTab.transfer.rawValue)
+
+        menu.selectTab(.toolbox)
+        XCTAssertEqual(menu.selectedTab, .toolbox)
+        menu.begin("搜索")
+        menu.query = "快传"
+        menu.begin("局域网快传")
+        XCTAssertEqual(menu.editing, "局域网快传")
+        XCTAssertEqual(menu.backLabel, "返回搜索")
+        menu.escape()
+        XCTAssertEqual(menu.editing, "搜索")
+        XCTAssertEqual(menu.query, "快传")
+        menu.escape()
+        XCTAssertNil(menu.editing)
+
+        // 验证状态栏局域网快传免开主界面即可更改保存目录与发送剪贴板文本到待发队列
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let store = TransferStore(fileURL: tempDir.appendingPathComponent("transfer.json"))
+        var config = TransferConfiguration.makeDefault()
+        config.autoStart = false
+        config.preferredPort = 0
+        config.saveDirectoryPath = tempDir.appendingPathComponent("Downloads").path
+        store.save(config)
+        let transfer = TransferController(store: store, enableDiscovery: false, loopbackOnly: true, pasteboard: pasteboard)
+        defer { transfer.shutdown() }
+        let customSave = tempDir.appendingPathComponent("CustomSave", isDirectory: true)
+        try FileManager.default.createDirectory(at: customSave, withIntermediateDirectories: true)
+        transfer.applySaveDirectory(customSave)
+        XCTAssertEqual(transfer.saveDirectoryURL.standardizedFileURL, customSave.standardizedFileURL)
+
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString("状态栏一键快传剪贴板内容", forType: .string))
+        XCTAssertEqual(transfer.sendPasteboardToPhone(), 1)
+        XCTAssertEqual(transfer.outgoingTransfers.count, 1)
+        XCTAssertTrue(transfer.outgoingTransfers.first?.fileName.hasSuffix(".txt") == true)
+    }
+
+    func testAllLucideCatalogIconsRasterizeNonEmptyVectorPixels() throws {
+        XCTAssertGreaterThanOrEqual(LucideIconCatalog.definitions.count, 240)
+        for name in LucideIconCatalog.definitions.keys.sorted() {
+            let raw = try XCTUnwrap(LucideIconCatalog.templateImage(name, size: 18))
+            XCTAssertEqual(raw.size, NSSize(width: 18, height: 18), name)
+            let image = Lucide.nsImage(name, size: 18, weight: .regular)
+            XCTAssertEqual(image.size, NSSize(width: 20.5, height: 20.5), name)
+            var rect = CGRect(x: 0, y: 0, width: 18, height: 18)
+            guard let cgImage = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else {
+                XCTFail("图标无法光栅化为 CGImage: \(name)")
+                continue
+            }
+            var pixels = [UInt8](repeating: 0, count: 18 * 18 * 4)
+            guard let ctx = CGContext(
+                data: &pixels,
+                width: 18,
+                height: 18,
+                bitsPerComponent: 8,
+                bytesPerRow: 18 * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                XCTFail("无法创建像素画布")
+                return
+            }
+            ctx.draw(cgImage, in: rect)
+            let nonTransparentCount = stride(from: 3, to: pixels.count, by: 4).filter { pixels[$0] > 8 }.count
+            XCTAssertGreaterThan(nonTransparentCount, 4, "图标像素为空白: \(name)")
+        }
+        for alias in ["square.grid.2x2", "iphone.radiowaves.left.and.right", "waveform.path.ecg", "gearshape", "xmark"] {
+            XCTAssertTrue(Lucide.contains(alias), "别名未生效: \(alias)")
+        }
     }
 }

@@ -216,7 +216,7 @@ final class TodoPriorityAndSortingTests: XCTestCase {
         XCTAssertEqual(desk.recent[6..<9].map(\.priority), [.low, .low, .low])
         XCTAssertEqual(desk.recent[9].priority, .none)
 
-        // 验证状态栏面板（工具箱与待办清单两个页签）在超过 10 条待办时内置可滚动区域。
+        // 验证状态栏面板（工具箱首页与独立待办视图）在超过 10 条待办时内置可滚动区域。
         let app = AppDelegate(organizer: desk)
         let suite = "shoubian.menu.todo.scroll." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -246,10 +246,15 @@ final class TodoPriorityAndSortingTests: XCTestCase {
             }
         }
 
-        for expanded in [false, true] {
-            menu.selectTasks(expanded)
+        for expandedTodo in [false, true] {
+            if expandedTodo {
+                menu.begin("搜索")
+                menu.begin("待办")
+            } else {
+                menu.selectTab(.toolbox)
+            }
             try await settle()
-            let inner = try XCTUnwrap(nestedScrollView(outer), "状态栏在 expanded=\(expanded) 时应出现内部滚动列表")
+            let inner = try XCTUnwrap(nestedScrollView(outer), "状态栏在 expandedTodo=\(expandedTodo) 时应出现内部滚动列表")
             let docHeight = try XCTUnwrap(inner.documentView).frame.height
             XCTAssertGreaterThan(docHeight, inner.contentSize.height + 20)
         }

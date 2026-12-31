@@ -25,8 +25,7 @@ struct ClipAppearanceSettings: View {
                                         .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
                                     Spacer(minLength: 4)
                                     if selected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 8.5, weight: .bold)).foregroundStyle(HandworkStyle.onAccent)
+                                        HandworkIcon("check", size: 8.5, weight: .bold).foregroundStyle(HandworkStyle.onAccent)
                                             .frame(width: 14, height: 14).background(HandworkStyle.accent, in: Circle())
                                             .accessibilityHidden(true)
                                     } else {
@@ -146,7 +145,7 @@ struct ClipAppearanceSettings: View {
                         .help("恢复展示条数、宽度与最大高度")
                 }
                 Button { controller.show() } label: {
-                    Label("试用面板", systemImage: "macwindow")
+                    HandworkLabel("试用面板", icon: "app-window-mac")
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle())
             }.padding(.horizontal, 16).padding(.vertical, 8)

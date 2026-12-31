@@ -478,7 +478,7 @@ struct DeskPill: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if let icon {
-                    Image(systemName: icon).font(.system(size: 10, weight: .medium)).accessibilityHidden(true)
+                    HandworkIcon(icon, size: 10.5, weight: .medium).accessibilityHidden(true)
                 }
                 Text(verbatim: title).lineLimit(1)
             }

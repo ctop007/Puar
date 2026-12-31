@@ -40,6 +40,8 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
     typealias Transfer = (String, @escaping () -> Void) -> Void
     var onTranslate: Transfer?
     var onTodo: Transfer?
+    /// 将剪贴板图片以悬浮贴图展示到目标屏幕，由 AppDelegate 随“截图与贴图”模块开关注入。
+    var onPinImage: ((CGImage, NSScreen?) -> Void)?
     var openPreferences: (() -> Void)?
     var openSnippetLibrary: (() -> Void)?
     @Published var showingSnippetLibrary = false
@@ -673,6 +675,59 @@ final class ClipboardController: NSObject, ObservableObject, NSWindowDelegate {
             return false
         }
         change = pasteboard.changeCount
+        return true
+    }
+
+    /// 从快捷剪贴板浮窗触发图片贴图：异步加载原图，完成后关闭浮窗并展示桌面贴图。
+    func pinFromPopup(_ item: ClipItem) {
+        guard item.isImage, onPinImage != nil else { return }
+        let session = generation
+        let sourceWindow = popup?.window
+        Task { [weak self] in
+            guard let self, self.generation == session else { return }
+            _ = await self.pinImage(item, from: sourceWindow, dismissPopup: true, expectedSession: session)
+        }
+    }
+
+    /// 将剪贴板中的图片记录（含本地历史与手机剪贴）解码并创建为桌面贴图。
+    @discardableResult
+    func pinImage(_ item: ClipItem, from sourceWindow: NSWindow? = nil, dismissPopup: Bool = false,
+                  expectedSession: UUID? = nil) async -> Bool {
+        guard item.isImage, !Task.isCancelled, !stopped, let onPinImage else { return false }
+        let targetScreen = sourceWindow?.screen
+            ?? popup?.window.screen
+            ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+            ?? NSScreen.main
+        let data = try? await imageData(for: item)
+        guard !Task.isCancelled, !stopped,
+              expectedSession == nil || generation == expectedSession else { return false }
+        guard let data else {
+            AppLog.error("Clipboard", "读取剪贴板图片用于贴图失败", metadata: ["id": item.id.uuidString])
+            NSSound.beep()
+            if dismissPopup, popup?.isVisible == true {
+                status = "未能读取图片，请重试。"
+                popup?.reload()
+            }
+            return false
+        }
+        let decoded = await Task.detached(priority: .userInitiated) {
+            PinCollection.decodeImage(data)
+        }.value
+        guard !Task.isCancelled, !stopped,
+              expectedSession == nil || generation == expectedSession else { return false }
+        guard let image = decoded else {
+            AppLog.error("Clipboard", "解析剪贴板图片用于贴图失败", metadata: ["id": item.id.uuidString])
+            NSSound.beep()
+            if dismissPopup, popup?.isVisible == true {
+                status = "无法解析这张图片。"
+                popup?.reload()
+            }
+            return false
+        }
+        if dismissPopup {
+            dismiss(returnFocus: true)
+        }
+        onPinImage(image, targetScreen)
         return true
     }
 

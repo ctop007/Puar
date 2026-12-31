@@ -8,7 +8,7 @@ enum WorkspaceCommand: Hashable, Identifiable {
     static let paletteActions: [Self] = [.tool(.capture), .tool(.regionOCR), .tool(.regionTranslation), .tool(.clipboard),
                                           .tool(.recording), .tool(.audioRecording), .settings]
     static let quickTools: [Self] = [.tool(.recording), .tool(.audioRecording), .tool(.pins),
-                                      .page(.cleaner), .page(.fanControl),
+                                      .page(.cleaner),
                                       .page(.brightness), .page(.windows), .page(.proxy), .page(.transfer)]
     static let settingsPages = PreferencePage.allCases.map { Self.settingsPage($0.rawValue) }
     static let destinations = WorkspaceDestination.allCases.map(Self.destination)
@@ -47,11 +47,11 @@ enum WorkspaceCommand: Hashable, Identifiable {
     var symbol: String {
         switch self {
         case .tool(let action): action.symbol
-        case .create(let kind): kind == .note ? "square.and.pencil" : "plus.circle"
+        case .create(let kind): kind == .note ? "square-pen" : "circle-plus"
         case .page(let page): page.symbol
         case .destination(let target): target.symbol
-        case .settings: "gearshape"
-        case .settingsPage(let page): PreferencePage(rawValue: page)?.symbol ?? "gearshape"
+        case .settings: "settings"
+        case .settingsPage(let page): PreferencePage(rawValue: page)?.symbol ?? "settings"
         }
     }
 
@@ -88,7 +88,6 @@ enum WorkspaceCommand: Hashable, Identifiable {
         case .page(.clipboard): title + " 历史记录 常用片段 剪贴板资料库"
         case .page(.brightness), .tool(.brightness): title + " 调节亮度 屏幕亮度 brightness"
         case .page(.cleaner), .tool(.cleaner): title + " 垃圾清理 系统清理 缓存清理 构建缓存 编译垃圾 flutter android ios web c++ cmake xcode deriveddata node_modules cleaner"
-        case .page(.fanControl), .tool(.fanControl): title + " 风扇控制 散热 温度 转速 安静模式 智能模式 狂暴模式 满速 性能释放 fan smc rpm"
         case .page(.transfer), .tool(.transfer): title + " 手机快传 传文件 局域网 扫码 视频 图片 下载目录 transfer drop"
         default: title
         }
@@ -228,14 +227,14 @@ struct WorkspaceCommandPalette: View {
 
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .medium))
+                HandworkIcon("search", size: 17, weight: .medium)
                     .foregroundStyle(HandworkStyle.inkAccent).accessibilityHidden(true)
                 PaletteSearchField(text: Binding(get: { query }, set: { query = $0; selected = nil }),
                                    focusRequest: focusRequest, move: move, submit: submit, cancel: dismiss)
                     .frame(height: 29)
                 if !query.isEmpty && !commands.isEmpty {
                     Button(action: clearSearch) {
-                        Image(systemName: "xmark.circle.fill").font(.system(size: 14))
+                        HandworkIcon("circle-x", size: 14)
                     }.buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                         .accessibilityLabel("清除搜索").help("清除搜索")
                 }
@@ -244,7 +243,7 @@ struct WorkspaceCommandPalette: View {
             }.padding(.horizontal, 17).frame(height: Self.searchHeight)
             HandworkDivider()
             if commands.isEmpty {
-                HandworkEmptyState(symbol: "magnifyingglass", title: "没有匹配的命令",
+                HandworkEmptyState(symbol: "search", title: "没有匹配的命令",
                                    actionTitle: "清除搜索", action: clearSearch)
                     .frame(height: min(136, fullHeight))
             } else {
@@ -299,6 +298,7 @@ struct WorkspaceCommandPalette: View {
                     }
                 }.padding(Self.inset).id(Self.listAnchor)
             }
+            .handworkSlimScrollbars()
             .onScrollGeometryChange(for: ScrollEdges.self) { geometry in
                 ScrollEdges(above: geometry.visibleRect.minY > 0.5,
                             below: geometry.visibleRect.maxY < geometry.contentSize.height - 0.5)
@@ -328,7 +328,7 @@ struct WorkspaceCommandPalette: View {
     private func row(_ command: WorkspaceCommand, highlighted: Bool) -> some View {
         Button { execute(command) } label: {
             HStack(spacing: 10) {
-                Image(systemName: command.symbol).frame(width: 18)
+                HandworkIcon(command.symbol, size: 14, weight: highlighted ? .semibold : .medium).frame(width: 18)
                     .foregroundStyle(highlighted ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                 Text(command.paletteTitle).font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
                 Spacer()

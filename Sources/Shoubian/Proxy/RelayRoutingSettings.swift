@@ -94,7 +94,7 @@ struct RelayRoutingSettings: View {
                 Button {
                     editor = RelayNodeGroup(id: UUID(), name: "", nodeIDs: [])
                 } label: {
-                    Label("新建节点组", systemImage: "plus")
+                    HandworkLabel("新建节点组", icon: "plus")
                 }
                 .buttonStyle(HandworkPrimaryButtonStyle())
                 .controlSize(.small)
@@ -143,8 +143,7 @@ struct RelayRoutingSettings: View {
                 Button {
                     if !isActive { model.selectGroup(group.id) }
                 } label: {
-                    Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 17, weight: .medium))
+                    HandworkIcon(isActive ? "circle-check-big" : "circle", size: 16, weight: .medium)
                         .foregroundStyle(isActive ? HandworkStyle.accent : (isHovered ? HandworkStyle.inkAccent : HandworkStyle.textTertiary))
                         .frame(width: 24, height: 24)
                         .contentShape(Circle())
@@ -190,8 +189,7 @@ struct RelayRoutingSettings: View {
                     } label: {
                         HStack(spacing: 3) {
                             Text(isExpanded ? "收起" : "查看")
-                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
+                            HandworkIcon(isExpanded ? "chevron-up" : "chevron-down", size: 10, weight: .semibold)
                         }
                     }
                     .buttonStyle(HandworkSecondaryButtonStyle())
@@ -201,7 +199,7 @@ struct RelayRoutingSettings: View {
                     Button {
                         openEditor(for: group)
                     } label: {
-                        Label("编辑", systemImage: "pencil")
+                        HandworkLabel("编辑", icon: "pencil", size: 12)
                     }
                     .buttonStyle(HandworkSecondaryButtonStyle())
                     .controlSize(.small)
@@ -212,7 +210,7 @@ struct RelayRoutingSettings: View {
                         Button {
                             deleting = group
                         } label: {
-                            Image(systemName: "trash")
+                            HandworkIcon("trash-2", size: 13)
                         }
                         .buttonStyle(HandworkGhostIconButtonStyle())
                         .controlSize(.small)
@@ -248,19 +246,19 @@ struct RelayRoutingSettings: View {
                     Button {
                         model.selectGroup(group.id)
                     } label: {
-                        Label("启用此节点组", systemImage: "checkmark.circle")
+                        HandworkLabel("启用此节点组", icon: "circle-check", size: 12)
                     }
                     .disabled(locked)
                 }
                 Button {
                     toggleExpanded(group.id)
                 } label: {
-                    Label(isExpanded ? "收起组内节点" : "查看组内节点", systemImage: isExpanded ? "chevron.up" : "list.bullet")
+                    HandworkLabel(isExpanded ? "收起组内节点" : "查看组内节点", icon: isExpanded ? "chevron-up" : "list", size: 12)
                 }
                 Button {
                     openEditor(for: group)
                 } label: {
-                    Label("编辑节点组…", systemImage: "pencil")
+                    HandworkLabel("编辑节点组…", icon: "pencil", size: 12)
                 }
                 .disabled(locked)
                 Button {
@@ -268,7 +266,7 @@ struct RelayRoutingSettings: View {
                         expandedGroupIDs.insert(copy.id)
                     }
                 } label: {
-                    Label("复制为新节点组", systemImage: "doc.on.doc")
+                    HandworkLabel("复制为新节点组", icon: "copy", size: 12)
                 }
                 .disabled(locked)
                 if model.library.groups.count > 1 {
@@ -276,7 +274,7 @@ struct RelayRoutingSettings: View {
                     Button(role: .destructive) {
                         deleting = group
                     } label: {
-                        Label("删除节点组", systemImage: "trash")
+                        HandworkLabel("删除节点组", icon: "trash-2", size: 12)
                     }
                     .disabled(locked)
                 }
@@ -343,7 +341,7 @@ struct RelayRoutingSettings: View {
                                 Text(model.probeTotal > 0 ? "测速 \(model.probeCompleted)/\(model.probeTotal)" : "停止测速")
                                     .monospacedDigit()
                             } else {
-                                Image(systemName: "gauge.with.dots.needle.50percent")
+                                HandworkIcon("gauge", size: 12)
                                 Text("全部测速")
                             }
                         }
@@ -357,7 +355,7 @@ struct RelayRoutingSettings: View {
                         expandedGroupIDs.insert(copy.id)
                     }
                 } label: {
-                    Label("复制组", systemImage: "doc.on.doc")
+                    HandworkLabel("复制组", icon: "copy", size: 12)
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle())
                 .controlSize(.small)
@@ -366,7 +364,7 @@ struct RelayRoutingSettings: View {
 
             if nodes.isEmpty {
                 HStack(spacing: 10) {
-                    Image(systemName: "tray")
+                    HandworkIcon("inbox", size: 15)
                         .foregroundStyle(HandworkStyle.textTertiary)
                     Text(group.matchPattern != nil ? "当前规则没有匹配到任何节点" : "这个节点组里还没有节点")
                         .font(HandworkStyle.caption)
@@ -428,10 +426,16 @@ struct RelayRoutingSettings: View {
                 .foregroundStyle(HandworkStyle.textTertiary)
                 .frame(width: 22, alignment: .trailing)
 
-            Image(systemName: isChosenNode ? "checkmark.circle.fill" : "circle.fill")
-                .font(.system(size: isChosenNode ? 12 : 5))
-                .foregroundStyle(isChosenNode ? HandworkStyle.accent : HandworkStyle.textTertiary.opacity(0.6))
-                .frame(width: 14)
+            if isChosenNode {
+                HandworkIcon("circle-check-big", size: 12.5, weight: .semibold)
+                    .foregroundStyle(HandworkStyle.accent)
+                    .frame(width: 14)
+            } else {
+                Circle()
+                    .fill(HandworkStyle.textTertiary.opacity(0.6))
+                    .frame(width: 5, height: 5)
+                    .frame(width: 14)
+            }
 
             Text(verbatim: node.name)
                 .font(HandworkStyle.bodyFont)
@@ -486,8 +490,7 @@ struct RelayRoutingSettings: View {
     private func quickRegionBar(_ suggestions: [(preset: RelayGroupQuickPreset, count: Int)]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .semibold))
+                HandworkIcon("sparkles", size: 11.5, weight: .semibold)
                     .foregroundStyle(HandworkStyle.inkAccent)
                 Text("一键按地区新建分组")
                     .font(HandworkStyle.caption.weight(.medium))
@@ -510,8 +513,7 @@ struct RelayRoutingSettings: View {
                             }
                         } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 10, weight: .bold))
+                                HandworkIcon("plus", size: 10.5, weight: .bold)
                                 Text(item.preset.defaultGroupName)
                                 Text("(\(item.count))")
                                     .foregroundStyle(HandworkStyle.textSecondary)
@@ -538,14 +540,14 @@ struct RelayRoutingSettings: View {
             PreferenceSwitch(
                 title: "测速后自动按延迟排序",
                 detail: "批量测速完成后，自动把延迟更低的节点排到前面。",
-                icon: "arrow.up.arrow.down",
+                icon: "arrow-up-down",
                 enabled: $model.autoSortByLatency
             )
             PreferenceRule()
             PreferenceSwitch(
                 title: "首选节点恢复后自动切回",
                 detail: "故障切换到备用节点后，当首选节点恢复可用时自动切回。",
-                icon: "arrow.uturn.backward.circle",
+                icon: "rotate-ccw",
                 enabled: $model.returnToPreferred
             )
             PreferenceRule()
@@ -561,7 +563,7 @@ struct RelayRoutingSettings: View {
             secondsRow(
                 title: "单节点测速超时",
                 detail: "单个节点超过该时长未响应即判定为超时。",
-                icon: "stopwatch",
+                icon: "clock",
                 value: $model.probeTimeout,
                 range: 1...30,
                 step: 1
@@ -813,8 +815,7 @@ struct RelayGroupEditor: View {
                             let name = node?.name ?? id
                             let isSelected = selected.contains(id)
                             HStack(spacing: 6) {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 12))
+                                HandworkIcon(isSelected ? "circle-check-big" : "circle", size: 12.5)
                                     .foregroundStyle(isSelected ? HandworkStyle.accent : HandworkStyle.textTertiary)
                                 Text(String(i + 1))
                                     .font(HandworkStyle.caption.monospacedDigit())
@@ -844,7 +845,7 @@ struct RelayGroupEditor: View {
                                             draft.nodeIDs = updated
                                             draft.preferredNodeID = id
                                         } label: {
-                                            Image(systemName: "arrow.up.to.line")
+                                            HandworkIcon("arrow-up-to-line", size: 12)
                                         }
                                         .help("移到最前（设为首选）")
                                     }
@@ -854,7 +855,7 @@ struct RelayGroupEditor: View {
                                         updated.swapAt(i, i - 1)
                                         draft.nodeIDs = updated
                                     } label: {
-                                        Image(systemName: "arrow.up")
+                                        HandworkIcon("arrow-up", size: 12)
                                     }
                                     .disabled(i == 0)
                                     .help("上移")
@@ -864,13 +865,13 @@ struct RelayGroupEditor: View {
                                         updated.swapAt(i, i + 1)
                                         draft.nodeIDs = updated
                                     } label: {
-                                        Image(systemName: "arrow.down")
+                                        HandworkIcon("arrow-down", size: 12)
                                     }
                                     .disabled(i >= ids.count - 1)
                                     .help("下移")
                                     if manual {
                                         Button { draft.nodeIDs.removeAll { $0 == id } } label: {
-                                            Label("移出" + name, systemImage: "xmark")
+                                            HandworkLabel("移出" + name, icon: "x", size: 12)
                                         }
                                         .labelStyle(.iconOnly)
                                         .help("移出节点")

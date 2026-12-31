@@ -87,24 +87,24 @@ struct TransferRecord: Codable, Equatable, Identifiable {
 
     var existsOnDisk: Bool { FileManager.default.fileExists(atPath: savedPath) }
 
-    /// 根据文件扩展名返回对应的系统图标。
+    /// 根据文件扩展名返回对应的统一矢量图标标识。
     var symbol: String {
         let ext = (fileName as NSString).pathExtension.lowercased()
         switch ext {
         case "mp4", "mov", "m4v", "mkv", "avi", "webm", "3gp":
-            return "film"
+            return "file-video"
         case "jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "bmp", "tiff":
-            return "photo"
+            return "image"
         case "mp3", "m4a", "wav", "aac", "flac", "ogg":
-            return "waveform"
+            return "file-audio"
         case "zip", "rar", "7z", "tar", "gz", "dmg":
-            return "doc.zipper"
+            return "file-archive"
         case "apk", "ipa", "app":
-            return "shippingbox"
+            return "package"
         case "pdf", "txt", "md", "log", "json", "xml", "csv":
-            return "doc.text"
+            return "file-text"
         default:
-            return "doc"
+            return "file"
         }
     }
 }

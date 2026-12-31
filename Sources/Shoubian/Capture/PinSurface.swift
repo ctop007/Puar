@@ -78,13 +78,12 @@ final class PinSurface: NSView {
         addSubview(outline)
         addSubview(capsule)
         for (button, symbol, name, action) in [
-            (closeButton, "xmark", "关闭贴图", #selector(closePin)),
+            (closeButton, "x", "关闭贴图", #selector(closePin)),
             (menuButton, "ellipsis", "贴图操作", #selector(openMenu))
         ] {
             button.isBordered = false; button.imagePosition = .imageOnly; button.refusesFirstResponder = true
             (button.cell as? NSButtonCell)?.highlightsBy = []
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
-            button.symbolConfiguration = .init(pointSize: 11, weight: .semibold)
+            button.image = Lucide.nsImage(symbol, size: 11.5, weight: .semibold, accessibilityDescription: name)
             button.contentTintColor = HandworkStyle.nsTextPrimary
             button.interactionTint = button === closeButton ? HandworkStyle.nsDanger : selectionColor
             button.setAccessibilityLabel(name); button.toolTip = name

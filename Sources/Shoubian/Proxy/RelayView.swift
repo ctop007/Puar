@@ -7,11 +7,11 @@ struct RelayView: View {
 
     private var queue: [String] { model.draftQueue ?? model.library.queue }
     private var pages: [HandworkSegmentedPicker<String>.Option] {
-        [.init(value: "连接", title: "连接", icon: "network"),
-         .init(value: "节点队列", title: "节点", icon: "list.number", count: queue.count),
-         .init(value: "规则", title: "规则", icon: "point.3.connected.trianglepath.dotted"),
-         .init(value: "订阅", title: "订阅", icon: "tray.and.arrow.down", count: model.library.sources.count),
-         .init(value: "日志", title: "日志", icon: "text.alignleft")]
+        [.init(value: "连接", title: "连接", icon: "globe"),
+         .init(value: "节点队列", title: "节点", icon: "list-ordered", count: queue.count),
+         .init(value: "规则", title: "规则", icon: "waypoints"),
+         .init(value: "订阅", title: "订阅", icon: "cloud-download", count: model.library.sources.count),
+         .init(value: "日志", title: "日志", icon: "align-left")]
     }
 
     var body: some View {
@@ -31,7 +31,7 @@ struct RelayView: View {
                 HandworkCard(padding: 12) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
+                            HandworkIcon("triangle-alert", size: 14, weight: .medium)
                                 .foregroundStyle(HandworkTone.warning.ink)
                             Text("本地订阅库未能打开")
                                 .font(HandworkStyle.rowTitle)
@@ -76,6 +76,7 @@ struct RelayView: View {
         .scenePadding(embedded ? [] : .all)
         .background(HandworkStyle.canvas).tint(HandworkStyle.accent)
         .foregroundStyle(HandworkStyle.textPrimary)
+        .handworkSlimScrollbars()
         .alert("备份并重建订阅库？", isPresented: $rebuilding) {
             Button("取消", role: .cancel) {}
             Button("备份并重建", role: .destructive) { model.resetUnreadableLibrary() }
@@ -214,7 +215,7 @@ private struct RelayConnectionPage: View {
                                 .accessibilityLabel((model.active ? "当前节点，" : "已选节点，") + node.name)
                             RelayProtocolBadge(kind: node.kind)
                             if let ms = shownLatency {
-                                HandworkBadge(text: "\(ms) ms", icon: "waveform.path.ecg",
+                                HandworkBadge(text: "\(ms) ms", icon: "activity",
                                               tone: ms < 120 ? .accent : (ms < 300 ? .warning : .danger))
                                     .monospacedDigit().accessibilityLabel("最近探测，\(ms) 毫秒")
                             }
@@ -254,8 +255,8 @@ private struct RelayConnectionPage: View {
     private var accessPicker: some View {
         HandworkSegmentedPicker(options: [
             .init(value: RelayAccess.local, title: RelayAccess.local.rawValue, icon: "terminal"),
-            .init(value: .system, title: RelayAccess.system.rawValue, icon: "macwindow"),
-            .init(value: .tun, title: RelayAccess.tun.rawValue, icon: "network")
+            .init(value: .system, title: RelayAccess.system.rawValue, icon: "app-window-mac"),
+            .init(value: .tun, title: RelayAccess.tun.rawValue, icon: "globe")
         ], selection: Binding(get: { model.access }, set: model.changeAccess), title: "接入方式")
         .disabled(model.starting || model.applying)
     }
@@ -289,9 +290,9 @@ private struct RelayConnectionPage: View {
 
     private var routePicker: some View {
         HandworkSegmentedPicker(options: [
-            .init(value: RelayRoute.rule, title: RelayRoute.rule.rawValue, icon: "list.bullet"),
+            .init(value: RelayRoute.rule, title: RelayRoute.rule.rawValue, icon: "list"),
             .init(value: .global, title: RelayRoute.global.rawValue, icon: "globe"),
-            .init(value: .direct, title: RelayRoute.direct.rawValue, icon: "arrow.up.right")
+            .init(value: .direct, title: RelayRoute.direct.rawValue, icon: "arrow-up-right")
         ], selection: Binding(get: { model.route }, set: model.changeRoute), title: "路由策略")
         .disabled(model.starting || model.applying)
     }
@@ -358,7 +359,7 @@ private struct RelayProbeButton: View {
 
     var body: some View {
         Button { Task { await model.probe() } } label: {
-            Label("重新探测", systemImage: "arrow.clockwise")
+            HandworkLabel("重新探测", icon: "refresh-cw", size: 13)
         }
         .labelStyle(.iconOnly).buttonStyle(HandworkGhostIconButtonStyle())
         .accessibilityLabel("重新探测").help(model.probing ? "正在探测" : "重新探测")
@@ -387,7 +388,7 @@ private struct RelayLogPage: View {
                         HandworkBadge(text: filtering ? "\(visible.count) / \(model.logs.count) 条" : "\(visible.count) 条")
                             .monospacedDigit().fixedSize()
                         Button(role: .destructive) { confirmingClear = true } label: {
-                            Label("清空日志", systemImage: "trash").labelStyle(.iconOnly)
+                            HandworkLabel("清空日志", icon: "trash-2", size: 13).labelStyle(.iconOnly)
                         }
                         .buttonStyle(HandworkGhostIconButtonStyle()).disabled(model.logs.isEmpty)
                         .help("清空全部连接日志").accessibilityLabel("清空日志")
@@ -407,7 +408,7 @@ private struct RelayLogPage: View {
                             let dir = AppLog.ensureLogDirectory()
                             NSWorkspace.shared.open(dir)
                         } label: {
-                            Label("打开日志目录", systemImage: "folder")
+                            HandworkLabel("打开日志目录", icon: "folder", size: 12)
                         }
                         .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
                         .help(AppLog.defaultUserLogDirectory.path)
@@ -415,7 +416,7 @@ private struct RelayLogPage: View {
                             Button {
                                 NSWorkspace.shared.open(AppLog.helperLogDirectory)
                             } label: {
-                                Label("服务日志", systemImage: "folder.badge.gearshape")
+                                HandworkLabel("服务日志", icon: "folder-cog", size: 12)
                             }
                             .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
                             .help("打开特权助手与 TUN 核心系统日志目录：/Library/Logs/Puar")
@@ -425,7 +426,7 @@ private struct RelayLogPage: View {
             }
             HandworkCard(padding: 0, elevated: true) {
                 if visible.isEmpty {
-                    HandworkEmptyState(symbol: model.logs.isEmpty ? "terminal" : "magnifyingglass",
+                    HandworkEmptyState(symbol: model.logs.isEmpty ? "terminal" : "search",
                                        title: model.logs.isEmpty ? "暂无连接日志" : "没有匹配的日志",
                                        actionTitle: filtering ? "清除筛选" : nil) {
                         search = ""
@@ -477,15 +478,24 @@ struct RelayStatusLight: View {
     let size: CGFloat
     let animates: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulsing = false
 
     var body: some View {
         ZStack {
             Circle().fill(tone.fill)
             Circle().strokeBorder(tone.ink.opacity(0.22)).padding(size * 0.12)
-            Image(systemName: "circle.fill").resizable().scaledToFit()
-                .foregroundStyle(tone.ink).frame(width: size * 0.38, height: size * 0.38)
-                .symbolEffect(.pulse, options: .repeating, isActive: animates && !reduceMotion)
-        }.frame(width: size, height: size).accessibilityHidden(true)
+            Circle().fill(tone.ink)
+                .frame(width: size * 0.38, height: size * 0.38)
+                .opacity(animates && pulsing && !reduceMotion ? 0.38 : 1)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+        .onAppear {
+            guard animates && !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                pulsing = true
+            }
+        }
     }
 }
 
@@ -501,8 +511,8 @@ private struct RelayCopyButton: View {
             if board.setString(text, forType: .string) { copiedAt = .now }
         } label: {
             ZStack {
-                Label(title, systemImage: "doc.on.doc").opacity(copiedAt == nil ? 1 : 0)
-                if copiedAt != nil { Label("已复制", systemImage: "checkmark") }
+                HandworkLabel(title, icon: "copy", size: 12.5).opacity(copiedAt == nil ? 1 : 0)
+                if copiedAt != nil { HandworkLabel("已复制", icon: "check", size: 12.5) }
             }
         }
         .buttonStyle(HandworkSecondaryButtonStyle()).disabled(text.isEmpty)

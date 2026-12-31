@@ -75,7 +75,7 @@ struct WorkspaceTransfer: View {
                 HandworkStyle.shape(14).fill(HandworkStyle.softAccent.opacity(0.95))
                     .overlay(HandworkStyle.shape(14).strokeBorder(HandworkStyle.accent, lineWidth: 2))
                     .overlay {
-                        Label("松开发到手机", systemImage: "paperplane.fill")
+                        HandworkLabel("松开发到手机", icon: "send", size: 17, weight: .semibold)
                             .font(HandworkStyle.sectionTitle).foregroundStyle(HandworkStyle.inkAccent)
                     }
                     .allowsHitTesting(false)
@@ -85,6 +85,7 @@ struct WorkspaceTransfer: View {
             model.enqueueOutgoingFiles(urls) > 0
         } isTargeted: { dropTargeted = $0 }
         .onAppear { model.refreshNetwork() }
+        .handworkSlimScrollbars()
         .alert(confirmation?.title ?? "", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), presenting: confirmation) { action in
@@ -129,7 +130,7 @@ struct WorkspaceTransfer: View {
 
                     if showSendButton {
                         Button { model.chooseFilesToSendToPhone() } label: {
-                            Label("发到手机…", systemImage: "paperplane")
+                            HandworkLabel("发到手机…", icon: "send", size: 12)
                         }
                         .buttonStyle(HandworkPrimaryButtonStyle())
                         .controlSize(.small)
@@ -153,21 +154,21 @@ struct WorkspaceTransfer: View {
 
                 if model.running {
                     HStack(spacing: 8) {
-                        Image(systemName: "link").foregroundStyle(HandworkStyle.inkAccent)
+                        HandworkIcon("link", size: 13).foregroundStyle(HandworkStyle.inkAccent)
                         if !model.localAddresses.isEmpty {
                             Text(verbatim: model.webAccessURL)
                                 .font(HandworkStyle.bodyFont.monospacedDigit())
                                 .textSelection(.enabled)
                                 .lineLimit(1)
                             Button { model.copyWebAccessURL() } label: {
-                                Image(systemName: "doc.on.doc")
+                                HandworkIcon("copy", size: 12.5)
                             }
                             .buttonStyle(HandworkGhostIconButtonStyle())
                             .accessibilityLabel("复制网页地址")
                             .help("复制网页地址")
                             Spacer(minLength: 2)
                             Button { model.openWebPreview() } label: {
-                                Image(systemName: "safari")
+                                HandworkIcon("compass", size: 13)
                             }
                             .buttonStyle(HandworkGhostIconButtonStyle())
                             .accessibilityLabel("在浏览器中打开快传")
@@ -177,7 +178,7 @@ struct WorkspaceTransfer: View {
                             Spacer(minLength: 2)
                         }
                         Button { model.refreshNetwork() } label: {
-                            Image(systemName: "arrow.clockwise")
+                            HandworkIcon("refresh-cw", size: 12.5)
                         }
                         .buttonStyle(HandworkGhostIconButtonStyle())
                         .accessibilityLabel("刷新局域网地址")
@@ -190,8 +191,7 @@ struct WorkspaceTransfer: View {
                 HandworkDivider()
 
                 HStack(spacing: 10) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 13, weight: .medium))
+                    HandworkIcon("folder", size: 13.5, weight: .medium)
                         .foregroundStyle(HandworkStyle.inkAccent)
                     Text("保存位置")
                         .font(HandworkStyle.caption)
@@ -228,7 +228,7 @@ struct WorkspaceTransfer: View {
                 HandworkSectionHeader(title: "扫码连接") {
                     if model.running && model.qrImage != nil {
                         Button { model.regenerateQRCode() } label: {
-                            Image(systemName: "arrow.triangle.2.circlepath")
+                            HandworkIcon("refresh-cw", size: 12.5)
                         }
                         .buttonStyle(HandworkGhostIconButtonStyle())
                         .controlSize(.small)
@@ -269,8 +269,7 @@ struct WorkspaceTransfer: View {
             } else if model.starting {
                 ProgressView().controlSize(.small).padding(.vertical, 24)
             } else {
-                Image(systemName: model.running ? "wifi.slash" : "qrcode.viewfinder")
-                    .font(.system(size: 36, weight: .regular))
+                HandworkIcon(model.running ? "wifi-off" : "qr-code", size: 34, weight: .regular)
                     .foregroundStyle(HandworkStyle.inkAccent)
                     .accessibilityHidden(true)
                 if model.running {
@@ -344,7 +343,7 @@ struct WorkspaceTransfer: View {
                             .textSelection(.enabled)
                         Spacer(minLength: 4)
                         Button { model.copyPasscode() } label: {
-                            Image(systemName: "doc.on.doc")
+                            HandworkIcon("copy", size: 12.5)
                         }
                         .buttonStyle(HandworkGhostIconButtonStyle())
                         .controlSize(.small)
@@ -355,7 +354,7 @@ struct WorkspaceTransfer: View {
                             passcodeDraft = model.passcode
                             editingPasscode = true
                         } label: {
-                            Image(systemName: "pencil")
+                            HandworkIcon("pencil", size: 12.5)
                         }
                         .buttonStyle(HandworkGhostIconButtonStyle())
                         .controlSize(.small)
@@ -363,7 +362,7 @@ struct WorkspaceTransfer: View {
                         .help("自定义连接密码")
 
                         Button { model.regeneratePasscode() } label: {
-                            Image(systemName: "dice")
+                            HandworkIcon("dices", size: 12.5)
                         }
                         .buttonStyle(HandworkGhostIconButtonStyle())
                         .controlSize(.small)
@@ -413,8 +412,7 @@ struct WorkspaceTransfer: View {
                         deviceNameDraft = model.deviceName
                         editingDeviceName = true
                     } label: {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 11))
+                        HandworkIcon("pencil", size: 11.5)
                     }
                     .buttonStyle(HandworkGhostIconButtonStyle())
                     .controlSize(.mini)
@@ -464,8 +462,7 @@ struct WorkspaceTransfer: View {
                         ForEach(model.trustedDevices) { device in
                             let displayName = device.displayName(among: model.trustedDevices)
                             HStack(spacing: 8) {
-                                Image(systemName: "iphone")
-                                    .font(.system(size: 13, weight: .medium))
+                                HandworkIcon("smartphone", size: 13.5, weight: .medium)
                                     .foregroundStyle(HandworkStyle.inkAccent)
                                     .frame(width: 24, height: 24)
                                     .background(HandworkStyle.softAccent, in: HandworkStyle.shape(HandworkStyle.Radius.small))
@@ -484,8 +481,7 @@ struct WorkspaceTransfer: View {
                                 Button {
                                     confirmation = .removeDevice(device, displayName)
                                 } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10, weight: .semibold))
+                                    HandworkIcon("x", size: 11, weight: .semibold)
                                 }
                                 .buttonStyle(HandworkGhostIconButtonStyle())
                                 .controlSize(.mini)
@@ -511,7 +507,7 @@ struct WorkspaceTransfer: View {
             if model.outgoingTransfers.isEmpty {
                 Button { model.chooseFilesToSendToPhone() } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "tray.and.arrow.up")
+                        HandworkIcon("upload", size: 14.5, weight: .medium)
                         Text("拖入或选择文件发到手机")
                     }
                     .font(HandworkStyle.bodyFont)
@@ -553,7 +549,7 @@ struct WorkspaceTransfer: View {
 
                 if model.records.isEmpty && model.activeTransfers.isEmpty {
                     HandworkEmptyState(
-                        symbol: "tray.and.arrow.down",
+                        symbol: "inbox",
                         title: "还没有收到文件"
                     )
                     .padding(.vertical, 16)
@@ -613,7 +609,7 @@ struct WorkspaceTransfer: View {
                 let online = model.activePhones.contains { $0.id == device.id }
                 let label = device.displayName(among: model.trustedDevices) + (online ? " · 在线" : "")
                 Button { model.chooseRecipient(device, for: items) } label: {
-                    if current == device.id { Label(label, systemImage: "checkmark") }
+                    if current == device.id { HandworkLabel(label, icon: "check", size: 12) }
                     else { Text(verbatim: label) }
                 }.disabled(current == device.id)
             }
@@ -633,8 +629,7 @@ struct WorkspaceTransfer: View {
     private func outgoingRow(_ item: OutgoingTransferItem) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Image(systemName: item.status == .delivered ? "checkmark.circle.fill" : "paperplane.fill")
-                    .font(.system(size: 13, weight: .medium))
+                HandworkIcon(item.status == .delivered ? "circle-check-big" : "send", size: 13.5, weight: .medium)
                     .foregroundStyle(HandworkStyle.inkAccent)
                     .frame(width: 28, height: 28)
                     .background(HandworkStyle.softAccent, in: HandworkStyle.shape(HandworkStyle.Radius.button))
@@ -670,8 +665,7 @@ struct WorkspaceTransfer: View {
                     if item.status == .sending { confirmation = .cancelTransfer(item) }
                     else { model.removeOutgoingItem(item) }
                 } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
+                    HandworkIcon("x", size: 11, weight: .semibold)
                 }
                 .buttonStyle(HandworkGhostIconButtonStyle())
                 .controlSize(.mini)
@@ -709,7 +703,7 @@ struct WorkspaceTransfer: View {
     private func activeTransferRow(_ task: ActiveTransfer) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: "arrow.down.circle.fill")
+                HandworkIcon("circle-arrow-down", size: 14, weight: .medium)
                     .foregroundStyle(HandworkStyle.inkAccent)
                 Text(verbatim: task.fileName)
                     .font(HandworkStyle.rowTitle)
@@ -736,8 +730,7 @@ struct WorkspaceTransfer: View {
 
     private func recordRow(_ record: TransferRecord) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: record.symbol)
-                .font(.system(size: 14, weight: .medium))
+            HandworkIcon(record.symbol, size: 14.5, weight: .medium)
                 .foregroundStyle(HandworkStyle.inkAccent)
                 .frame(width: 30, height: 30)
                 .background(HandworkStyle.softAccent, in: HandworkStyle.shape(HandworkStyle.Radius.button))
@@ -763,7 +756,7 @@ struct WorkspaceTransfer: View {
             Spacer(minLength: 6)
 
             Button { model.revealInFinder(record) } label: {
-                Image(systemName: "folder")
+                HandworkIcon("folder", size: 13)
             }
             .buttonStyle(HandworkGhostIconButtonStyle())
             .controlSize(.small)
@@ -771,7 +764,7 @@ struct WorkspaceTransfer: View {
             .help("在访达中显示")
 
             Button { model.openFile(record) } label: {
-                Image(systemName: "arrow.up.forward.square")
+                HandworkIcon("square-arrow-out-up-right", size: 13)
             }
             .buttonStyle(HandworkGhostIconButtonStyle())
             .controlSize(.small)

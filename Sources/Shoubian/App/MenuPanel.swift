@@ -36,6 +36,30 @@ private final class MenuEscapeKey {
     }
 }
 
+enum MenuTab: String, CaseIterable, Equatable {
+    case toolbox
+    case transfer
+    case proxy
+
+    /// 状态栏分段标签名称。
+    var title: String {
+        switch self {
+        case .toolbox: "工具箱"
+        case .transfer: "局域网快传"
+        case .proxy: "网络代理"
+        }
+    }
+
+    /// 状态栏分段标签对应的 Lucide 图标名。
+    var symbol: String {
+        switch self {
+        case .toolbox: "layout-grid"
+        case .transfer: "monitor-smartphone"
+        case .proxy: "globe"
+        }
+    }
+}
+
 @MainActor
 final class MenuPanel: NSObject, ObservableObject {
     @Published var query = "" {
@@ -45,7 +69,7 @@ final class MenuPanel: NSObject, ObservableObject {
     @Published var quick = ""
     @Published var searchIndex = 0
     @Published var editing: String?
-    @Published var collapsed = false
+    @Published var selectedTab: MenuTab = .toolbox
     @Published var error = ""
     weak var app: AppDelegate?
     var openMain: (() -> Void)?
@@ -64,6 +88,7 @@ final class MenuPanel: NSObject, ObservableObject {
     private var localEvents: Any?
     private(set) var prior: NSRunningApplication?
     private weak var button: NSStatusBarButton?
+    private weak var activeFilePanel: NSOpenPanel?
     private var observers = [NSObjectProtocol]()
     private let defaults: UserDefaults
 
@@ -83,7 +108,12 @@ final class MenuPanel: NSObject, ObservableObject {
         prior = NSWorkspace.shared.frontmostApplication
         openedForSearch = startInSearch
         editing = startInSearch ? "搜索" : nil
-        collapsed = defaults.bool(forKey: "menu.collapsed")
+        if let rawTab = defaults.string(forKey: "menu.selectedTab"),
+           let savedTab = MenuTab(rawValue: rawTab) {
+            selectedTab = savedTab
+        } else {
+            selectedTab = .toolbox
+        }
         let point = button.flatMap { b in b.window?.convertToScreen(b.convert(b.bounds,to:nil)) }
         let cursor = NSEvent.mouseLocation
         let screen = button?.window?.screen ?? NSScreen.screens.first { $0.frame.contains(cursor) } ?? NSScreen.main
@@ -96,13 +126,17 @@ final class MenuPanel: NSObject, ObservableObject {
             panel.makeKeyAndOrderFront(nil)
         } else {
             panel.orderFrontRegardless()
-            escapeKey.dismiss = { [weak self] in self?.escape() }
+            escapeKey.dismiss = { [weak self] in self?.handleEscapeKey() }
             escapeKey.start()
         }
         button?.highlight(true)
-        externalClick = NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown]) { [weak self] _ in self?.close(restore:false) }
+        externalClick = NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown]) { [weak self] _ in
+            guard let self, self.activeFilePanel == nil else { return }
+            self.close(restore:false)
+        }
         localEvents = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.rightMouseDown]) { [weak self] e in
             guard let self, let panel = self.panel, panel.isVisible else { return e }
+            if self.activeFilePanel != nil { return e }
             if e.type != .keyDown, !self.isOwnedWindow(e.window) { self.close(restore:false) }
             if e.type == .keyDown, e.keyCode == 53,
                e.window === panel || (e.window == nil && panel.isKeyWindow), !self.hasMarkedText {
@@ -119,11 +153,60 @@ final class MenuPanel: NSObject, ObservableObject {
         }
         observers.append(center.addObserver(forName:NSWorkspace.didActivateApplicationNotification,object:nil,queue:.main) { [weak self] note in
             MainActor.assumeIsolated {
-                guard let self, let next = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                guard let self, self.activeFilePanel == nil,
+                    let next = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                     next.processIdentifier != self.prior?.processIdentifier, next != .current else { return }
                 self.close(restore:false)
             }
         })
+    }
+
+    /// 直接打开或切换快捷面板到指定顶部分栏（例如访达右键快传时免开主界面直接展开快传栏）。
+    func openInTab(_ tab: MenuTab, button: NSStatusBarButton?, deskSource: OrganizerController? = nil) {
+        defaults.set(tab.rawValue, forKey: "menu.selectedTab")
+        if let panel, panel.isVisible {
+            editing = nil
+            previousEditors.removeAll()
+            selectTab(tab)
+            panel.orderFrontRegardless()
+            return
+        }
+        toggle(button, deskSource: deskSource, startInSearch: false)
+        if selectedTab != tab {
+            selectTab(tab)
+        }
+    }
+
+    /// 在不触发快捷面板失焦自动关闭的前提下弹出文件或目录选择器。
+    func presentOpenPanel(_ openPanel: NSOpenPanel, completion: @escaping ([URL]) -> Void) {
+        guard let panel, panel.isVisible else {
+            if openPanel.runModal() == .OK {
+                completion(openPanel.urls)
+            }
+            return
+        }
+        activeFilePanel = openPanel
+        escapeKey.stop()
+        openPanel.level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
+        NSApp.activate(ignoringOtherApps: true)
+        openPanel.begin { [weak self] response in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.activeFilePanel = nil
+                let selected = response == .OK ? openPanel.urls : []
+                if !selected.isEmpty {
+                    completion(selected)
+                }
+                if let livePanel = self.panel, livePanel.isVisible {
+                    livePanel.orderFrontRegardless()
+                    if self.editing == nil {
+                        self.escapeKey.dismiss = { [weak self] in self?.handleEscapeKey() }
+                        self.escapeKey.start()
+                    }
+                    self.fit()
+                }
+            }
+        }
     }
 
     @discardableResult
@@ -144,6 +227,7 @@ final class MenuPanel: NSObject, ObservableObject {
         scroll.drawsBackground = false; scroll.borderType = .noBorder; scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true; scroll.hasVerticalScroller = true
         scroll.documentView = content
+        HandworkSlimScrollInstaller.apply(to: scroll)
         panel.contentView = scroll
         self.panel = panel; self.scroll = scroll; host = content
         fit(resetScroll: true)
@@ -158,14 +242,14 @@ final class MenuPanel: NSObject, ObservableObject {
     }
     private func isOwnedWindow(_ window: NSWindow?) -> Bool {
         guard let window else { return true }
-        if window === panel || window === button?.window { return true }
+        if window === panel || window === button?.window || window === activeFilePanel { return true }
         var ancestor = window.parent
         while let current = ancestor {
-            if current === panel { return true }
+            if current === panel || current === activeFilePanel { return true }
             ancestor = current.parent
         }
         let name = NSStringFromClass(type(of: window))
-        return name.contains("Menu") || name.contains("Popover")
+        return name.contains("Menu") || name.contains("Popover") || name.contains("OpenPanel") || name.contains("SavePanel")
     }
 
     func searchRowCapacity(rowHeight: CGFloat) -> Int {
@@ -189,6 +273,7 @@ final class MenuPanel: NSObject, ObservableObject {
             host.frame = CGRect(x: 0, y: 0, width: width, height: ideal)
             if panel.frame != frame { panel.setFrame(frame, display: false) }
             scroll.layoutSubtreeIfNeeded()
+            HandworkSlimScrollInstaller.applyRecursively(in: scroll)
             if resetScroll { scrollToTop() }
             else { scroll.reflectScrolledClipView(scroll.contentView) }
         }
@@ -214,11 +299,18 @@ final class MenuPanel: NSObject, ObservableObject {
         searchIndex = min(max(0, searchIndex + delta), count - 1)
     }
 
-    func selectTasks(_ value: Bool) {
-        guard collapsed != value else { return }
-        collapsed = value
-        defaults.set(value, forKey: "menu.collapsed")
+    func selectTab(_ tab: MenuTab) {
+        guard selectedTab != tab else { return }
+        if selectedTab == .proxy && tab != .proxy {
+            nodeQuery = ""
+        }
+        selectedTab = tab
+        defaults.set(tab.rawValue, forKey: "menu.selectedTab")
         fit(resetScroll: true)
+    }
+
+    var isVisible: Bool {
+        panel?.isVisible == true
     }
 
     func showMain() {
@@ -228,7 +320,7 @@ final class MenuPanel: NSObject, ObservableObject {
 
     func handleEscapeKey() {
         guard !hasMarkedText else { return }
-        if editing == "网络代理", !nodeQuery.isEmpty {
+        if (editing == "网络代理" || (editing == nil && selectedTab == .proxy)), !nodeQuery.isEmpty {
             nodeQuery = ""
             return
         }
@@ -254,6 +346,10 @@ final class MenuPanel: NSObject, ObservableObject {
         if let localEvents { NSEvent.removeMonitor(localEvents) }; localEvents = nil
         for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         observers.removeAll()
+        if let activeFilePanel {
+            activeFilePanel.cancel(nil)
+            self.activeFilePanel = nil
+        }
         button?.highlight(false)
         button = nil
         if let panel {

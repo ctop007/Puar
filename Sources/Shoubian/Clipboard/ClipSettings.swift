@@ -21,6 +21,7 @@ struct ClipSettings: View {
             }
         }
         .tint(HandworkStyle.accent)
+        .handworkSlimScrollbars()
         .onAppear { excluded = controller.customExclusions.joined(separator: "\n") }
         .modifier(ObservePermissionChanges(window: hostWindow) { trusted = AXIsProcessTrusted() })
     }
@@ -81,7 +82,7 @@ struct ClipSettings: View {
                 PreferenceSwitch(
                     title: "启用手机剪贴板互通",
                     detail: "手机连接到同一局域网后，双向同步剪贴板并在快捷面板「手机」栏快速取用。",
-                    icon: "iphone.radiowaves.left.and.right",
+                    icon: "monitor-smartphone",
                     enabled: Binding(
                         get: { controller.phoneSyncConfig.enabled },
                         set: { value in controller.updatePhoneSyncConfig { $0.enabled = value } }
@@ -139,7 +140,7 @@ struct ClipSettings: View {
                 }
             }
             PreferenceCard("隐私") {
-                PreferenceRow("已识别的密码管理器") { HandworkBadge(text: "始终排除", icon: "lock.fill") }
+                PreferenceRow("已识别的密码管理器") { HandworkBadge(text: "始终排除", icon: "lock") }
                 PreferenceRule()
                 VStack(alignment: .leading, spacing: 9) {
                     Text("其他排除应用").font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
@@ -292,7 +293,7 @@ struct ClipEditor: View {
                                     ForEach(controller.snippetLibrary.groups) { folder in
                                         Button(folder.name) { draft.group = folder.name }
                                     }
-                                } label: { Image(systemName: "chevron.down") }
+                                } label: { HandworkIcon("chevron-down", size: 12) }
                                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                                 .accessibilityLabel("选择已有分组").help("选择已有分组").padding(.bottom, 7)
                             }

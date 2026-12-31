@@ -97,7 +97,7 @@ struct RelaySubscriptionPage: View {
                             .buttonStyle(HandworkSecondaryButtonStyle()).help("重新选择此订阅的配置文件")
                     }
                     Button(role: .destructive) { deletion = source } label: {
-                        Label("删除订阅", systemImage: "trash").labelStyle(.iconOnly)
+                        HandworkLabel("删除订阅", icon: "trash-2", size: 12.5).labelStyle(.iconOnly)
                     }
                     .buttonStyle(HandworkGhostIconButtonStyle()).help("删除订阅").accessibilityLabel("删除订阅")
                 }.disabled(busy)
@@ -138,7 +138,7 @@ struct RelaySubscriptionPage: View {
                         .onSubmit { if !busy { model.fetch() } }
                         if !model.address.isEmpty {
                             Button { model.address = "" } label: {
-                                Image(systemName: "xmark.circle.fill")
+                                HandworkIcon("circle-x", size: 12.5)
                                     .foregroundStyle(HandworkStyle.textTertiary)
                             }
                             .buttonStyle(.plain)
@@ -146,8 +146,7 @@ struct RelaySubscriptionPage: View {
                             .accessibilityLabel("清空订阅地址")
                         }
                         Button { maskAddress.toggle() } label: {
-                            Image(systemName: maskAddress ? "eye" : "eye.slash")
-                                .font(.system(size: 12))
+                            HandworkIcon(maskAddress ? "eye" : "eye-off", size: 12.5)
                                 .foregroundStyle(HandworkStyle.textSecondary)
                         }
                         .buttonStyle(.plain)

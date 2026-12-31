@@ -13,8 +13,7 @@ struct WorkspaceSearch: View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
         HStack(spacing: 3) {
             Button { focused = true } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12, weight: .semibold))
+                HandworkIcon("search", size: 12.5, weight: .semibold)
                     .foregroundStyle(focused ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                     .frame(width: 22, height: 26).contentShape(Rectangle())
             }
@@ -37,7 +36,7 @@ struct WorkspaceSearch: View {
                     query = ""
                     focused = true
                 } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 12))
+                    HandworkIcon("circle-x", size: 12.5)
                 }
                 .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.mini)
                 .accessibilityLabel("清除搜索").help("清除搜索")

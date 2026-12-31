@@ -218,7 +218,7 @@ struct DeskEditor: View {
 
     private func formatButton(_ title: String, symbol: String, shortcut: KeyEquivalent? = nil,
                               action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol) }
+        Button(action: action) { HandworkIcon(symbol, size: 13) }
             .keyboardShortcut(shortcut.map { KeyboardShortcut($0) })
             .accessibilityLabel(title)
             .help(shortcut.map { "\(title)（⌘\(String($0.character).uppercased())）" } ?? title)
@@ -264,12 +264,12 @@ struct DeskEditor: View {
                 }
             if mode != .preview {
                 HStack(spacing: 2) {
-                    formatButton("小标题", symbol: "h.square") { insert("## ", placeholder: "标题") }
+                    formatButton("小标题", symbol: "heading-2") { insert("## ", placeholder: "标题") }
                     formatButton("粗体", symbol: "bold", shortcut: "b") { insert("**", suffix: "**", placeholder: "文字") }
                     formatButton("斜体", symbol: "italic", shortcut: "i") { insert("*", suffix: "*", placeholder: "文字") }
-                    formatButton("列表", symbol: "list.bullet") { insert("- ", placeholder: "列表项") }
-                    formatButton("引用", symbol: "text.quote") { insert("> ", placeholder: "引用") }
-                    formatButton("行内代码", symbol: "chevron.left.forwardslash.chevron.right", shortcut: "e") {
+                    formatButton("列表", symbol: "list") { insert("- ", placeholder: "列表项") }
+                    formatButton("引用", symbol: "quote") { insert("> ", placeholder: "引用") }
+                    formatButton("行内代码", symbol: "code-xml", shortcut: "e") {
                         insert("`", suffix: "`", placeholder: "代码")
                     }
                     .contextMenu {
@@ -279,7 +279,7 @@ struct DeskEditor: View {
                     Menu {
                         Button("选择图片…", action: choosePicture)
                         Button("从剪贴板插入", action: pastePicture)
-                    } label: { Image(systemName: "photo.badge.plus") }
+                    } label: { HandworkIcon("image-plus", size: 13) }
                     .help("插入图片").accessibilityLabel("插入图片")
                 }
                 .fixedSize().frame(minHeight: 32)

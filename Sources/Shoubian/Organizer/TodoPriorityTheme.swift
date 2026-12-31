@@ -260,7 +260,7 @@ struct TodoPriorityMenuButton: View {
                 }
             } else if !compact {
                 HStack(spacing: 4) {
-                    Image(systemName: "flag").font(.system(size: 10, weight: .medium))
+                    HandworkIcon("flag", size: 10.5, weight: .medium)
                     Text("优先级").lineLimit(1)
                 }
                 .font(HandworkStyle.caption.weight(.medium))
@@ -273,8 +273,7 @@ struct TodoPriorityMenuButton: View {
                                            lineWidth: HandworkStyle.hairline(scale))
                 }
             } else {
-                Image(systemName: "flag")
-                    .font(.system(size: 10.5, weight: .medium))
+                HandworkIcon("flag", size: 11, weight: .medium)
                     .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
                     .frame(width: 20, height: 20)
                     .background(hovered ? HandworkStyle.softAccent : .clear, in: Circle())
@@ -332,8 +331,7 @@ struct TodoPriorityColorEditor: View {
                                     .lineLimit(1).layoutPriority(1)
                                 Spacer(minLength: 0)
                                 if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .bold))
+                                    HandworkIcon("check", size: 10, weight: .bold)
                                         .foregroundStyle(HandworkStyle.inkAccent)
                                 }
                             }

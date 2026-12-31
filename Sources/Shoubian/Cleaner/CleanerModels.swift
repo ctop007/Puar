@@ -36,14 +36,14 @@ enum SystemJunkCategory: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// 分类对应的系统图标名称。
+    /// 分类对应的统一矢量图标标识。
     var symbol: String {
         switch self {
-        case .appCaches: "internaldrive"
-        case .appLogs: "doc.text.magnifyingglass"
-        case .xcodeGlobal: "hammer.fill"
-        case .packageCaches: "shippingbox.fill"
-        case .trash: "trash"
+        case .appCaches: "hard-drive"
+        case .appLogs: "file-search"
+        case .xcodeGlobal: "hammer"
+        case .packageCaches: "package"
+        case .trash: "trash-2"
         }
     }
 
@@ -113,18 +113,18 @@ enum ProjectEcosystem: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    /// 生态对应的系统图标名称。
+    /// 生态对应的统一矢量图标标识。
     var symbol: String {
         switch self {
-        case .flutter: "square.stack.3d.up.fill"
+        case .flutter: "layers"
         case .android: "cpu"
-        case .ios: "swift"
+        case .ios: "bird"
         case .web: "globe"
-        case .cpp: "memorychip"
-        case .rust: "gearshape.2.fill"
-        case .python: "terminal.fill"
-        case .jvm: "cup.and.saucer.fill"
-        case .unity: "cube.fill"
+        case .cpp: "memory-stick"
+        case .rust: "cog"
+        case .python: "terminal"
+        case .jvm: "coffee"
+        case .unity: "box"
         }
     }
 
@@ -351,11 +351,11 @@ enum CleanExecutionMode: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// 执行方式对应的系统图标。
+    /// 执行方式对应的统一矢量图标标识。
     var symbol: String {
         switch self {
-        case .moveToTrash: "trash"
-        case .permanentDelete: "xmark.bin.fill"
+        case .moveToTrash: "trash-2"
+        case .permanentDelete: "trash"
         }
     }
 }
@@ -427,4 +427,107 @@ enum CleanerFormatting {
         let years = days / 365
         return "\(years) 年前活跃"
     }
+
+    /// 计算最后活跃时间距今的整天数（未知时间返回空）。
+    static func inactiveDays(for date: Date?, now: Date = Date()) -> Int? {
+        guard let date else { return nil }
+        return max(0, Int(now.timeIntervalSince(date) / 86_400))
+    }
+}
+
+// ── 本机磁盘卷容量快照与排序筛选模型 ──
+
+/// 本机主磁盘卷实时容量快照，用于在清理仪表盘展示清理前后可用空间变化。
+struct DiskVolumeSnapshot: Equatable, Sendable {
+    let volumeName: String
+    let totalBytes: Int64
+    let availableBytes: Int64
+
+    /// 当前已用空间字节数。
+    var usedBytes: Int64 {
+        max(0, totalBytes - availableBytes)
+    }
+
+    /// 当前已用比例（0 到 1）。
+    var usedRatio: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(1, max(0, Double(usedBytes) / Double(totalBytes)))
+    }
+
+    /// 读取指定目录所在磁盘卷的真实容量与可用空间；若目录尚不存在则回退读取根卷信息。
+    static func read(for url: URL = FileManager.default.homeDirectoryForCurrentUser) -> DiskVolumeSnapshot? {
+        let keys: Set<URLResourceKey> = [
+            .volumeNameKey,
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+        ]
+        let probeURL = FileManager.default.fileExists(atPath: url.path) ? url : URL(fileURLWithPath: "/", isDirectory: true)
+        guard let values = try? probeURL.resourceValues(forKeys: keys),
+              let total = values.volumeTotalCapacity, total > 0 else {
+            return nil
+        }
+        let available = values.volumeAvailableCapacityForImportantUsage
+            ?? values.volumeAvailableCapacity.map(Int64.init)
+            ?? 0
+        let name = values.volumeName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DiskVolumeSnapshot(
+            volumeName: (name?.isEmpty == false) ? name! : "系统磁盘",
+            totalBytes: Int64(total),
+            availableBytes: max(0, available)
+        )
+    }
+}
+
+/// 开发者项目构建缓存列表排序方式枚举。
+enum CleanerProjectSortOrder: String, CaseIterable, Identifiable, Sendable {
+    case sizeDescending
+    case oldestActivity
+    case nameAscending
+
+    var id: String { rawValue }
+
+    /// 中文排序选项标题。
+    var title: String {
+        switch self {
+        case .sizeDescending: "按占用体积"
+        case .oldestActivity: "按闲置时长"
+        case .nameAscending: "按项目名称"
+        }
+    }
+
+    /// 紧凑展示短标题。
+    var shortTitle: String {
+        switch self {
+        case .sizeDescending: "体积优先"
+        case .oldestActivity: "闲置优先"
+        case .nameAscending: "名称排序"
+        }
+    }
+
+    /// 对应统一矢量图标标识。
+    var symbol: String {
+        switch self {
+        case .sizeDescending: "arrow-down-wide-narrow"
+        case .oldestActivity: "history"
+        case .nameAscending: "arrow-down-az"
+        }
+    }
+}
+
+/// 空间清理智能快捷勾选策略枚举。
+enum CleanerSelectionPreset: Equatable, Sendable {
+    case recommended
+    case inactiveProjects7Days
+    case custom
+}
+
+/// 单个语言生态在当前扫描结果中的汇总统计信息。
+struct CleanerEcosystemSummary: Identifiable, Equatable, Sendable {
+    let ecosystem: ProjectEcosystem
+    let projectCount: Int
+    let totalBytes: Int64
+    let selectedBytes: Int64
+
+    var id: ProjectEcosystem { ecosystem }
 }

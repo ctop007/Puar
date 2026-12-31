@@ -27,7 +27,7 @@ final class WindowCommandFeedback {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         let area = screen.visibleFrame
         let content = NSHostingView(rootView: HStack(spacing: 7) {
-            Image(systemName: "macwindow").foregroundStyle(HandworkStyle.inkAccent)
+            HandworkIcon("app-window-mac", size: 14.5, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
             Text(verbatim: issue.rawValue).font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
         }
         .padding(.horizontal, 14).padding(.vertical, 9)

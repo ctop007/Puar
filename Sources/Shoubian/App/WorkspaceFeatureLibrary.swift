@@ -14,11 +14,11 @@ enum HistoryFilter: String, CaseIterable {
 
     var symbol: String {
         switch self {
-        case .all: "square.grid.2x2"
-        case .text: "text.alignleft"
+        case .all: "layout-grid"
+        case .text: "align-left"
         case .link: "link"
-        case .image: "photo"
-        case .color: "eyedropper"
+        case .image: "image"
+        case .color: "pipette"
         }
     }
 }
@@ -46,6 +46,8 @@ struct WorkspaceClipboard: View {
     @State private var detail: ClipItem?
     @State private var copied: (id: UUID, content: WorkspaceClipCopy)?
     @State private var copyFeedback: Task<Void, Never>?
+    @State private var pinnedID: UUID?
+    @State private var pinFeedback: Task<Void, Never>?
 
     var body: some View {
         let matches = controller.rows(snippets: snippets, phone: isPhoneSection, query: query.wrappedValue, group: snippetGroup)
@@ -65,7 +67,7 @@ struct WorkspaceClipboard: View {
                     if let first = visible.first { detail = first }
                 }.frame(minWidth: 102, maxWidth: 204)
                 if snippets {
-                    Button(action: newSnippet) { Label("新建片段", systemImage: "plus") }
+                    Button(action: newSnippet) { HandworkLabel("新建片段", icon: "plus") }
                         .buttonStyle(HandworkPrimaryButtonStyle()).keyboardShortcut("n").fixedSize()
                     SnippetTransferMenu(controller: controller)
                         .menuStyle(.button).buttonStyle(HandworkGhostIconButtonStyle())
@@ -75,7 +77,7 @@ struct WorkspaceClipboard: View {
                     Button("清空手机记录") { controller.clearPhoneClipHistory() }
                         .buttonStyle(HandworkDestructiveButtonStyle()).controlSize(.small)
                 }
-                Button(action: controller.showSettings) { Image(systemName: "slider.horizontal.3") }
+                Button(action: controller.showSettings) { HandworkIcon("sliders-horizontal", size: 13.5) }
                     .buttonStyle(HandworkGhostIconButtonStyle()).help("剪贴板设置").accessibilityLabel("剪贴板设置")
             }
             if !snippets && !isPhoneSection, controller.historyEnabled || !controller.history.isEmpty { historyStatus }
@@ -102,18 +104,24 @@ struct WorkspaceClipboard: View {
             if !controller.status.isEmpty { HandworkStatusBanner(tone: .danger, message: controller.status) }
         }
         .onAppear { controller.refresh(); controller.reloadPhoneClipboardState() }
-        .onDisappear { copyFeedback?.cancel(); copied = nil }
+        .onDisappear {
+            copyFeedback?.cancel(); copied = nil
+            pinFeedback?.cancel(); pinnedID = nil
+        }
         .sheet(item: $detail) { item in
             WorkspaceClipDetail(item: item, snippet: snippets, controller: controller,
                                 copied: copied?.id == item.id ? copied?.content : nil,
-                                copy: { copy(item, content: $0) }, close: { detail = nil })
+                                pinned: pinnedID == item.id,
+                                copy: { copy(item, content: $0) },
+                                pin: { pin(item) },
+                                close: { detail = nil })
         }
     }
 
     private var phoneSyncBanner: some View {
         HandworkCard(padding: 12) {
             HStack(spacing: 9) {
-                Image(systemName: "iphone.radiowaves.left.and.right").foregroundStyle(HandworkStyle.inkAccent)
+                HandworkIcon("monitor-smartphone", size: 14, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
                     .accessibilityHidden(true)
                 Text("手机剪贴板互通").font(HandworkStyle.rowTitle)
                 HandworkBadge(
@@ -148,7 +156,7 @@ struct WorkspaceClipboard: View {
     @ViewBuilder private var emptyPhoneHistory: some View {
         if !controller.phoneSyncConfig.enabled {
             HandworkEmptyState(
-                symbol: "iphone.slash",
+                symbol: "wifi-off",
                 title: "手机剪贴板互通已关闭",
                 detail: "开启后，手机与电脑处于同一局域网连接时可双向同步剪贴板与常用片段。",
                 actionTitle: "开启互通"
@@ -157,7 +165,7 @@ struct WorkspaceClipboard: View {
             }
         } else {
             HandworkEmptyState(
-                symbol: "iphone.radiowaves.left.and.right",
+                symbol: "monitor-smartphone",
                 title: "等待手机同步剪贴板",
                 detail: "开启「局域网快传」并连接手机 Puar 客户端后，手机复制的内容会自动出现在这里。"
             )
@@ -172,8 +180,10 @@ struct WorkspaceClipboard: View {
                 LazyVStack(spacing: 0) {
                     ForEach(items) { item in
                         WorkspaceClipRow(item: item, snippet: snippets, showGroup: snippetGroup == nil, controller: controller,
-                                         copied: copied?.id == item.id, open: { detail = item },
-                                         copy: { copy(item, content: $0) })
+                                         copied: copied?.id == item.id, pinned: pinnedID == item.id,
+                                         open: { detail = item },
+                                         copy: { copy(item, content: $0) },
+                                         pin: { pin(item) })
                         if item.id != items.last?.id { HandworkDivider().padding(.leading, 58) }
                     }
                 }.padding(6)
@@ -186,7 +196,7 @@ struct WorkspaceClipboard: View {
     private var historyStatus: some View {
         HandworkCard(padding: 12) {
             HStack(spacing: 9) {
-                Image(systemName: "clock.arrow.circlepath").foregroundStyle(HandworkStyle.inkAccent)
+                HandworkIcon("history", size: 14, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
                     .accessibilityHidden(true)
                 Text("记录剪贴板历史").font(HandworkStyle.rowTitle)
                 if !controller.historyEnabled { HandworkBadge(text: "未开启", dot: true) }
@@ -212,12 +222,12 @@ struct WorkspaceClipboard: View {
 
     @ViewBuilder private var emptyHistory: some View {
         if !controller.historyEnabled {
-            HandworkEmptyState(symbol: "list.clipboard", title: "剪贴板历史未开启",
+            HandworkEmptyState(symbol: "clipboard-list", title: "剪贴板历史未开启",
                                actionTitle: "开启历史记录", action: requestHistory)
         } else if controller.paused {
-            HandworkEmptyState(symbol: "pause.circle", title: "暂无剪贴记录")
+            HandworkEmptyState(symbol: "circle-pause", title: "暂无剪贴记录")
         } else {
-            HandworkEmptyState(symbol: "list.clipboard", title: "等待复制内容",
+            HandworkEmptyState(symbol: "clipboard-list", title: "等待复制内容",
                                detail: "复制文字、链接或图片后，会出现在这里。")
         }
     }
@@ -263,7 +273,7 @@ struct WorkspaceClipboard: View {
         let ink = selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary
         return Button(action: action) {
             HStack(spacing: 4) {
-                if let symbol { Image(systemName: symbol).font(.system(size: 11)).accessibilityHidden(true) }
+                if let symbol { HandworkIcon(symbol, size: 11.5).accessibilityHidden(true) }
                 Text(verbatim: title).font(.system(size: 12, weight: selected ? .semibold : .regular))
                 Text(String(count)).font(HandworkStyle.micro)
                     .foregroundStyle(count == 0 ? HandworkStyle.textTertiary : ink)
@@ -279,7 +289,7 @@ struct WorkspaceClipboard: View {
 
     @ViewBuilder private var emptyState: some View {
         if !query.wrappedValue.isEmpty || (!snippets && filter != .all) {
-            HandworkEmptyState(symbol: "magnifyingglass", title: "没有匹配的内容",
+            HandworkEmptyState(symbol: "search", title: "没有匹配的内容",
                                actionTitle: "重置筛选") {
                 query.wrappedValue = ""
                 if !snippets { filter = .all }
@@ -287,7 +297,7 @@ struct WorkspaceClipboard: View {
         } else if snippets, snippetGroup != nil {
             HandworkEmptyState(symbol: "folder", title: "这个分组还没有片段", actionTitle: "新建片段", action: newSnippet)
         } else {
-            HandworkEmptyState(symbol: snippets ? "bookmark" : "list.clipboard", title: snippets ? "暂无常用片段" : "暂无剪贴记录")
+            HandworkEmptyState(symbol: snippets ? "bookmark" : "clipboard-list", title: snippets ? "暂无常用片段" : "暂无剪贴记录")
         }
     }
 
@@ -306,6 +316,18 @@ struct WorkspaceClipboard: View {
             copied = nil
         }
     }
+
+    private func pin(_ item: ClipItem) {
+        pinFeedback?.cancel()
+        pinnedID = nil
+        let hostWindow = NSApp.keyWindow
+        pinFeedback = Task { @MainActor in
+            guard !Task.isCancelled, await controller.pinImage(item, from: hostWindow), !Task.isCancelled else { return }
+            pinnedID = item.id
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            pinnedID = nil
+        }
+    }
 }
 
 private struct WorkspaceClipRow: View {
@@ -314,8 +336,10 @@ private struct WorkspaceClipRow: View {
     let showGroup: Bool
     let controller: ClipboardController
     let copied: Bool
+    let pinned: Bool
     let open: () -> Void
     let copy: (WorkspaceClipCopy) -> Void
+    let pin: () -> Void
     @State private var hovered = false
     @Environment(\.displayScale) private var scale
 
@@ -331,7 +355,7 @@ private struct WorkspaceClipRow: View {
                         HStack(spacing: 6) {
                             if snippet {
                                 if showGroup, !item.group.isEmpty { HandworkBadge(text: item.group, tone: .accent) }
-                                if !item.snippetEnabled { Image(systemName: "eye.slash").accessibilityLabel("已在快捷面板隐藏") }
+                                if !item.snippetEnabled { HandworkIcon("eye-off", size: 12).accessibilityLabel("已在快捷面板隐藏") }
                                 if !item.preview.isEmpty { Text(verbatim: item.preview).lineLimit(1) }
                             } else {
                                 if case .color = kind { HandworkBadge(text: kind.title, tone: .accent) }
@@ -345,20 +369,29 @@ private struct WorkspaceClipRow: View {
             }.buttonStyle(.plain)
             if !snippet {
                 Button(role: .destructive, action: confirmRemoval) {
-                    Image(systemName: "trash").foregroundStyle(HandworkStyle.dangerInk)
+                    HandworkIcon("trash-2", size: 13).foregroundStyle(HandworkStyle.dangerInk)
                 }
                 .buttonStyle(HandworkGhostIconButtonStyle()).help("删除记录").accessibilityLabel("删除记录")
                 .disabled(!hovered).opacity(hovered ? 1 : 0).accessibilityHidden(!hovered)
             }
+            if item.isImage, controller.onPinImage != nil {
+                Button(action: pin) {
+                    HandworkIcon(pinned ? "check" : "pin", size: 13)
+                        .foregroundStyle(pinned ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
+                }
+                .buttonStyle(HandworkGhostIconButtonStyle())
+                .background(pinned ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(HandworkStyle.Radius.button))
+                .accessibilityLabel(pinned ? "已贴图" : "贴图到桌面").help(pinned ? "已贴图" : "贴图到桌面")
+            }
             Button { copy(.original) } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                HandworkIcon(copied ? "check" : "copy", size: 13)
                     .foregroundStyle(copied ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
             }
             .buttonStyle(HandworkGhostIconButtonStyle())
             .background(copied ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(HandworkStyle.Radius.button))
             .accessibilityLabel(copied ? "已复制" : "复制").help(copied ? "已复制" : "复制")
             Menu { actions } label: {
-                Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
+                HandworkIcon("ellipsis", size: 13.5).frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .accessibilityLabel("更多操作").help("更多操作")
@@ -383,7 +416,7 @@ private struct WorkspaceClipRow: View {
                     if let data = item.thumbnail, let image = ClipThumbnailCache.image(for: item.id, data: data) {
                         Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(2)
                     } else {
-                        Image(systemName: kind.symbol).font(.system(size: 15, weight: .medium))
+                        HandworkIcon(kind.symbol, size: 15, weight: .medium)
                             .foregroundStyle(Color(nsColor: kind.ink))
                     }
                 }
@@ -400,6 +433,9 @@ private struct WorkspaceClipRow: View {
     @ViewBuilder private var actions: some View {
         Button(item.isImage ? "查看图片" : "查看全文", action: open)
         Button("复制") { copy(.original) }
+        if item.isImage, controller.onPinImage != nil {
+            Button("贴图到桌面", action: pin)
+        }
         if !snippet, let text = item.singleLineText {
             Button("压缩为单行并复制") { copy(.text(text)) }
         }
@@ -461,7 +497,9 @@ private struct WorkspaceClipDetail: View {
     let snippet: Bool
     let controller: ClipboardController
     let copied: WorkspaceClipCopy?
+    let pinned: Bool
     let copy: (WorkspaceClipCopy) -> Void
+    let pin: () -> Void
     let close: () -> Void
     @State private var fullImage: NSImage?
 
@@ -479,8 +517,8 @@ private struct WorkspaceClipDetail: View {
                 }
             }
             HStack(spacing: 8) {
-                if !item.group.isEmpty { Label(item.group, systemImage: "folder") }
-                if !item.source.isEmpty { Label(item.source, systemImage: "app") }
+                if !item.group.isEmpty { HandworkLabel(item.group, icon: "folder", size: 12) }
+                if !item.source.isEmpty { HandworkLabel(item.source, icon: "app-window", size: 12) }
                 Text(item.date.formatted(date: .abbreviated, time: .shortened)).monospacedDigit()
             }.font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary).lineLimit(1)
             HandworkCard(padding: 0) {
@@ -509,9 +547,15 @@ private struct WorkspaceClipDetail: View {
             }
             HStack(spacing: 8) {
                 Button { copy(.original) } label: {
-                    Label(copied == .original ? "已复制" : copyTitle, systemImage: copied == .original ? "checkmark" : "doc.on.doc")
+                    HandworkLabel(copied == .original ? "已复制" : copyTitle, icon: copied == .original ? "check" : "copy")
                         .foregroundStyle(copied == .original ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
                 }.buttonStyle(HandworkSecondaryButtonStyle())
+                if item.isImage, controller.onPinImage != nil {
+                    Button(action: pin) {
+                        HandworkLabel(pinned ? "已贴图" : "贴图到桌面", icon: pinned ? "check" : "pin")
+                            .foregroundStyle(pinned ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
+                    }.buttonStyle(HandworkSecondaryButtonStyle())
+                }
                 if !snippet, !item.isImage {
                     if controller.hasSelectableFavoriteGroups {
                         Menu {
@@ -526,7 +570,7 @@ private struct WorkspaceClipDetail: View {
                                 controller.edit(nil, group: preferred, prefilledText: item.text)
                             }
                         } label: {
-                            Label("加入常用片段", systemImage: "bookmark")
+                            HandworkLabel("加入常用片段", icon: "bookmark")
                         }
                         .menuStyle(.button)
                         .buttonStyle(HandworkSecondaryButtonStyle())
@@ -535,7 +579,7 @@ private struct WorkspaceClipDetail: View {
                         Button {
                             controller.favorite(item)
                         } label: {
-                            Label("加入常用片段", systemImage: "bookmark")
+                            HandworkLabel("加入常用片段", icon: "bookmark")
                         }
                         .buttonStyle(HandworkSecondaryButtonStyle())
                     }
@@ -559,7 +603,7 @@ private struct WorkspaceClipDetail: View {
         return Button { copy(.text(value)) } label: {
             HStack(spacing: 5) {
                 Text(verbatim: value).font(.system(size: 12, weight: .medium, design: .monospaced)).lineLimit(1)
-                Image(systemName: didCopy ? "checkmark" : "doc.on.doc").font(.system(size: 11))
+                HandworkIcon(didCopy ? "check" : "copy", size: 11.5)
             }.foregroundStyle(didCopy ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
         }
         .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)

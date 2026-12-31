@@ -130,7 +130,7 @@ struct PermissionSettings: View {
                 action: openGuide
             )
             PreferenceCard {
-                row("屏幕与系统声音", icon: "display", grant: state.screenGrant, purpose: "截图、屏幕翻译、录屏与系统声音") {
+                row("屏幕与系统声音", icon: "monitor", grant: state.screenGrant, purpose: "截图、屏幕翻译、录屏与系统声音") {
                     PermissionState.requestAndOpenScreenCapture()
                 }
                 PreferenceRule()
@@ -150,7 +150,7 @@ struct PermissionSettings: View {
                 }
                 .disabled(requestingMicrophone)
                 PreferenceRule()
-                row("辅助功能", icon: "hand.raised", grant: state.accessibilityGrant, purpose: "划词翻译、排列窗口、定位插入点和直接粘贴") {
+                row("辅助功能", icon: "shield-check", grant: state.accessibilityGrant, purpose: "划词翻译、排列窗口、定位插入点和直接粘贴") {
                     requestedAccessibility = true
                     PermissionState.openAccessibilitySettings()
                 }
@@ -165,7 +165,7 @@ struct PermissionSettings: View {
                 PreferenceCard {
                     PreferenceSwitch(
                         title: "启动时提醒缺少的权限",
-                        icon: "checklist.checked",
+                        icon: "list-checks",
                         enabled: Binding(
                             get: { autoShowOnboarding },
                             set: {

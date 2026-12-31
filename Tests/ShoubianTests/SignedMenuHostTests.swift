@@ -410,8 +410,8 @@ final class SignedMenuHostTests: XCTestCase {
             try await close(w); try require(run.terminate(),"无法退出"); try await wait("未正常退出") { run.isTerminated }; try record("正式安装包核对版本、关闭并退出"); return
         }
         if !initial {
-            let tabbedPanel = find("待办清单") != nil
-            try await press(tabbedPanel ? "待办清单" : "展开或收起命令"); try require(find("屏幕贴图") == nil,"折叠后仍见命令")
+            let secondTabLabel = find("局域网快传") != nil ? "局域网快传" : (find("待办清单") != nil ? "待办清单" : nil)
+            try await press(secondTabLabel ?? "展开或收起命令"); try require(find("屏幕贴图") == nil,"切换后仍见命令")
             try await press("搜索命令")
             let edit = try XCTUnwrap(windows().compactMap { self.first($0) { self.value($0,kAXRoleAttribute) as? String == kAXTextFieldRole } }.first)
             _ = AXUIElementSetAttributeValue(edit,kAXFocusedAttribute as CFString,kCFBooleanTrue)
@@ -419,8 +419,8 @@ final class SignedMenuHostTests: XCTestCase {
             try await wait("未呈现无结果") { find("没有匹配的命令") != nil }; try await press("清除搜索")
             _ = AXUIElementSetAttributeValue(edit,kAXValueAttribute as CFString,"贴图" as CFString)
             try await wait("筛选结果错误") { find("屏幕贴图") != nil && find("网络代理") == nil }
-            try key(53); try await wait("搜索未退出") { find("快速记待办") != nil }; try await press(tabbedPanel ? "工具箱" : "展开或收起命令")
-            try record("收起命令 → 搜索无结果 → 清除 → 筛出贴图 → Esc → 展开")
+            try key(53); try await wait("搜索未退出") { find("工具箱") != nil || find("快速记待办") != nil }; try await press(secondTabLabel != nil ? "工具箱" : "展开或收起命令")
+            try record("切换分栏 → 搜索无结果 → 清除 → 筛出贴图 → Esc → 返回工具箱")
         }
         try await press("设置")
         var settings = try await window("Puar 设置")

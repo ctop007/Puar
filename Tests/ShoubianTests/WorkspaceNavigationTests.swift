@@ -95,8 +95,17 @@ final class WorkspaceNavigationTests: XCTestCase {
     func testQuickSetupRoutesWindowLayoutsWithoutAmbiguousTitles() {
         for target in WorkspaceDestination.allCases {
             let command = WorkspaceCommand.destination(target)
-            XCTAssertNotNil(NSImage(systemSymbolName: command.symbol, accessibilityDescription: nil), target.rawValue)
+            XCTAssertTrue(Lucide.contains(command.symbol), target.rawValue)
             XCTAssertEqual(MenuCommand.open(command).symbol, target.symbol)
+        }
+        for page in WorkspacePage.allCases {
+            XCTAssertTrue(Lucide.contains(page.symbol), page.rawValue)
+        }
+        for pref in PreferencePage.allCases {
+            XCTAssertTrue(Lucide.contains(pref.symbol), pref.rawValue)
+        }
+        for tab in MenuTab.allCases {
+            XCTAssertTrue(Lucide.contains(tab.symbol), tab.title)
         }
         let hotkeys = WorkspacePage.allCases.map(\.shortcutKey).filter { !$0.isEmpty }
         XCTAssertFalse(hotkeys.contains("0"), "⌘0 需保留给打开主界面")

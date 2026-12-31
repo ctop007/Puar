@@ -56,9 +56,9 @@ enum SyncClipKind: String, Codable, Equatable, Sendable {
 
     var symbol: String {
         switch self {
-        case .text: "doc.plaintext"
-        case .image: "photo"
-        case .video: "film"
+        case .text: "file-text"
+        case .image: "image"
+        case .video: "file-video"
         }
     }
 }

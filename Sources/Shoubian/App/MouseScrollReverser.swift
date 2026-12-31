@@ -300,7 +300,7 @@ struct MouseScrollSettingsCard: View {
             PreferenceSwitch(
                 title: "反转外接鼠标滚轮方向",
                 detail: "仅反转普通滚轮鼠标的滚动方向，保持触控板自然滚动不变；如同时开启其他滚轮反转软件请先关闭以免抵消。",
-                icon: "computermouse",
+                icon: "mouse",
                 enabled: $reverser.enabled
             )
             if reverser.enabled {

@@ -194,7 +194,7 @@ struct DeskView: View {
             }
         )
         .contextMenu {
-            Button("编辑…", systemImage: "pencil") { model.beginEditing(item) }
+            Button { model.beginEditing(item) } label: { HandworkLabel("编辑…", icon: "pencil", size: 12) }
             if item.kind == .note {
                 Button(item.pinned ? "取消置顶" : "置顶笔记") { model.updateRecord(item) { $0.pinned.toggle() } }
                 Button("导出这篇笔记…") { model.export(markdown: true, note: item) }
@@ -209,8 +209,10 @@ struct DeskView: View {
                     Button("自定义优先级颜色…") { showPriorityColors = true }
                     Divider()
                 }
-                Button(item.completed == nil ? "完成待办" : "恢复待办",
-                       systemImage: item.completed == nil ? "checkmark" : "arrow.uturn.backward") { model.complete(item.id) }
+                Button { model.complete(item.id) } label: {
+                    HandworkLabel(item.completed == nil ? "完成待办" : "恢复待办",
+                                  icon: item.completed == nil ? "check" : "undo-2", size: 12)
+                }
             }
             Button("删除…", role: .destructive) { model.delete(item) }
         }
@@ -232,10 +234,10 @@ struct DeskView: View {
                 Button("导入 Markdown 或 JSON…", action: model.importFile)
                 Button("导出 JSON") { model.export(markdown: false) }
                 Button("导出 Markdown") { model.export(markdown: true) }
-            } label: { Image(systemName: "square.and.arrow.up") }
+            } label: { HandworkIcon("upload", size: 13.5) }
             .menuStyle(.button).menuIndicator(.hidden).buttonStyle(HandworkGhostIconButtonStyle())
             .fixedSize().accessibilityLabel("导入与导出").help("导入与导出")
-            Button(action: newItem) { Label("新建", systemImage: "plus") }
+            Button(action: newItem) { HandworkLabel("新建", icon: "plus") }
                 .buttonStyle(HandworkPrimaryButtonStyle()).fixedSize()
                 .accessibilityLabel("新增").keyboardShortcut("n")
         }
@@ -277,8 +279,8 @@ struct DeskView: View {
             }.pickerStyle(.inline)
         } label: {
             ViewThatFits(in: .horizontal) {
-                Label("筛选", systemImage: "line.3.horizontal.decrease").fixedSize()
-                Image(systemName: "line.3.horizontal.decrease")
+                HandworkLabel("筛选", icon: "list-filter", size: 12.5).fixedSize()
+                HandworkIcon("list-filter", size: 13)
             }
             .font(HandworkStyle.caption).padding(.horizontal, 4)
             .foregroundStyle(filters.hasFilters ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
@@ -311,12 +313,12 @@ struct DeskView: View {
     private var quickEntry: some View {
         let shape = HandworkStyle.shape(HandworkStyle.Radius.field)
         return HStack(spacing: 6) {
-            Image(systemName: "plus").font(.system(size: 12, weight: .semibold))
+            HandworkIcon("plus", size: 12.5, weight: .semibold)
                 .foregroundStyle(HandworkStyle.inkAccent).accessibilityHidden(true)
             TextField("快速添加待办", text: $model.quickTodo)
                 .textFieldStyle(.plain).font(HandworkStyle.bodyFont)
                 .focused($adding).onSubmit(quickAdd).accessibilityHint("输入标题，按回车保存")
-            Button(action: quickAdd) { Image(systemName: "return") }
+            Button(action: quickAdd) { HandworkIcon("corner-down-left", size: 12) }
                 .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.mini)
                 .disabled(!model.hasQuickTodo)
                 .accessibilityLabel("添加待办").help("回车添加待办")
@@ -337,7 +339,7 @@ struct DeskView: View {
             if progress.total > 0 {
                 let cleared = progress.completed == progress.total
                 HandworkBadge(text: cleared ? "今日已清" : "今日 \(progress.completed)/\(progress.total)",
-                              icon: cleared ? "checkmark" : nil, tone: .accent)
+                              icon: cleared ? "check" : nil, tone: .accent)
                     .padding(.leading, 5).layoutPriority(1)
                     .accessibilityLabel("今日待办，共 \(progress.total) 项，已完成 \(progress.completed) 项")
             } else {
@@ -345,7 +347,7 @@ struct DeskView: View {
             }
             Spacer(minLength: 3)
             Button { showPriorityColors = true } label: {
-                Image(systemName: "paintpalette").font(.system(size: 11.5, weight: .medium))
+                HandworkIcon("palette", size: 12, weight: .medium)
             }
             .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
             .accessibilityLabel("自定义待办优先级颜色").help("自定义 1-3 档优先级颜色梯度")
@@ -419,17 +421,17 @@ struct DeskView: View {
     }
 
     private var emptyState: some View {
-        let symbol = model.section == "笔记" ? "book.pages" : "calendar"
+        let symbol = model.section == "笔记" ? "book-open-text" : "calendar"
         let isFiltered = !filters.query.isEmpty || filters.tag != nil || (model.section == "待办" && (filters.schedule != "全部时间" || filters.priority != nil))
         return Group {
             if isFiltered {
-                HandworkEmptyState(symbol: "magnifyingglass", title: model.section == "完成历史" ? "没有匹配的完成记录" : "没有匹配的记录",
+                HandworkEmptyState(symbol: "search", title: model.section == "完成历史" ? "没有匹配的完成记录" : "没有匹配的记录",
                                    actionTitle: "清除筛选") {
                     filters = DeskLibraryFilters()
                 }
             } else if model.section == "完成历史" {
                 let hasTodos = model.items.contains { $0.kind == .todo }
-                HandworkEmptyState(symbol: "checklist", title: "还没有完成记录", actionTitle: hasTodos ? "查看待办" : "添加待办") {
+                HandworkEmptyState(symbol: "list-todo", title: "还没有完成记录", actionTitle: hasTodos ? "查看待办" : "添加待办") {
                     if hasTodos { model.section = "待办" } else { newItem() }
                 }
             } else {
@@ -443,7 +445,7 @@ struct DeskView: View {
     private var statusBar: some View {
         let tone = model.notice?.tone ?? .accent
         return HStack(spacing: 8) {
-            Image(systemName: tone == .danger ? "exclamationmark.circle" : "checkmark.circle.fill")
+            HandworkIcon(tone == .danger ? "circle-alert" : "circle-check-big", size: 13.5, weight: .medium)
                 .foregroundStyle(tone.ink).accessibilityHidden(true)
             Text(verbatim: model.notice?.text ?? "待办已完成").font(HandworkStyle.caption)
                 .textSelection(.enabled).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
@@ -452,7 +454,7 @@ struct DeskView: View {
                     .keyboardShortcut(browsing ? KeyboardShortcut("z", modifiers: .command) : nil)
                     .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small).disabled(model.editingNote != nil)
             }
-            Button { model.message = ""; model.undoID = nil } label: { Image(systemName: "xmark") }
+            Button { model.message = ""; model.undoID = nil } label: { HandworkIcon("x", size: 11.5) }
                 .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small).accessibilityLabel("关闭")
         }
         .padding(.horizontal, 9).padding(.vertical, 4)
@@ -508,10 +510,12 @@ struct DeskView: View {
                                cancel: { model.pendingEdit = nil }, change: model.changeEditor, didSave: showSaved)
                         .frame(minWidth: item.kind == .note ? noteWidth : 430, idealWidth: item.kind == .note ? noteWidth : 500,
                                minHeight: 305, idealHeight: 400)
+                        .handworkSlimScrollbars()
                         .interactiveDismissDisabled()
                 }
             }
         }
+        .handworkSlimScrollbars()
     }
 }
 
@@ -567,8 +571,11 @@ private struct DeskListRow: View {
         HStack(alignment: .top, spacing: 0) {
             if item.kind == .todo {
                 Button(action: complete) {
-                    Image(systemName: item.completed != nil ? "checkmark.circle.fill" : (overCheck ? "checkmark.circle" : "circle"))
-                        .font(.system(size: 16, weight: palette == nil ? .medium : .semibold))
+                    HandworkIcon(
+                        item.completed != nil ? "circle-check-big" : (overCheck ? "circle-check" : "circle"),
+                        size: 15.5,
+                        weight: palette == nil ? .medium : .semibold
+                    )
                         .foregroundStyle(overCheck || item.completed != nil ? HandworkStyle.inkAccent : (palette?.fill ?? HandworkStyle.textSecondary))
                         .frame(width: 24, height: 24).contentShape(Circle())
                 }
@@ -583,7 +590,7 @@ private struct DeskListRow: View {
                     Text(verbatim: item.title).font(HandworkStyle.rowTitle).lineLimit(1)
                         .foregroundStyle(item.completed == nil ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
                     if item.pinned {
-                        Image(systemName: "pin.fill").font(.system(size: 9))
+                        HandworkIcon("pin", size: 10, weight: .medium)
                             .foregroundStyle(HandworkStyle.inkAccent).accessibilityLabel("已置顶")
                     }
                     Spacer(minLength: 0)
@@ -688,12 +695,12 @@ private struct DeskListRow: View {
                     ViewThatFits(in: .horizontal) {
                         if item.tags.count > 1 { tagSummary(limit: 2) }
                         tagSummary(limit: 1)
-                        Label("\(item.tags.count)", systemImage: "tag").fixedSize()
-                        Image(systemName: "tag")
+                        HandworkLabel("\(item.tags.count)", icon: "tag", size: 10.5).fixedSize()
+                        HandworkIcon("tag", size: 10.5)
                     }
                     .help(item.tags.joined(separator: "、"))
                 }
-                if !item.noteIDs.isEmpty { Label("\(item.noteIDs.count)", systemImage: "link").fixedSize() }
+                if !item.noteIDs.isEmpty { HandworkLabel("\(item.noteIDs.count)", icon: "link", size: 10.5).fixedSize() }
             }
             .font(HandworkStyle.micro).foregroundStyle(HandworkStyle.textSecondary)
         }

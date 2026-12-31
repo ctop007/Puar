@@ -503,6 +503,7 @@ struct TextTranslationView: View {
         }.padding(closeTitle == nil ? 0 : 12)
         .frame(minWidth: 420, minHeight: 320)
         .foregroundStyle(HandworkStyle.textPrimary).background(HandworkStyle.canvas).tint(HandworkStyle.accent)
+        .handworkSlimScrollbars()
         .onAppear { focusInput = editor.input.isEmpty }
         .onChange(of: model.output) { copyFeedback = nil }
         .task(id: copyFeedback) {
@@ -522,7 +523,7 @@ struct TextTranslationView: View {
                     editor.source = editor.effectiveTarget
                     editor.target = original
                 } label: {
-                    Image(systemName: "arrow.left.arrow.right").font(.system(size: 12, weight: .semibold))
+                    HandworkIcon("arrow-left-right", size: 12.5, weight: .semibold)
                         .foregroundStyle(HandworkStyle.inkAccent).frame(width: 28, height: 28)
                         .background(HandworkStyle.softAccent, in: Circle())
                         .overlay {
@@ -543,7 +544,7 @@ struct TextTranslationView: View {
                             Text("历史")
                             if !editor.history.isEmpty { HandworkBadge(text: String(editor.history.count), tone: .accent) }
                         }.fixedSize()
-                        Image(systemName: "clock.arrow.circlepath")
+                        HandworkIcon("history", size: 13)
                     }
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small).help("翻译历史")
@@ -551,13 +552,13 @@ struct TextTranslationView: View {
                 .popover(isPresented: $showsHistory, arrowEdge: .bottom) { TranslationHistoryPopover(editor: editor) }
                 Button { editor.pasteAndTranslate() } label: {
                     ViewThatFits(in: .horizontal) {
-                        Label("粘贴并翻译", systemImage: "clipboard").fixedSize()
-                        Image(systemName: "clipboard")
+                        HandworkLabel("粘贴并翻译", icon: "clipboard", size: 12).fixedSize()
+                        HandworkIcon("clipboard", size: 12.5)
                     }
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
                 .accessibilityLabel("粘贴并翻译").help("粘贴并翻译")
-                Button { editor.clear(); focusInput = true } label: { Image(systemName: "eraser") }
+                Button { editor.clear(); focusInput = true } label: { HandworkIcon("eraser", size: 12.5) }
                     .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                     .accessibilityLabel("清空").help("清空").disabled(editor.input.isEmpty && editor.notice.isEmpty && model.phase == .idle)
             }
@@ -604,12 +605,12 @@ struct TextTranslationView: View {
                         Button {
                             if case .copied = CaptureTextCopy.write(text, to: .general) { copyFeedback = id }
                             else { editor.notice = "复制失败，请重试。" }
-                        } label: { Image(systemName: copyFeedback == id ? "checkmark" : "doc.on.doc") }
+                        } label: { HandworkIcon(copyFeedback == id ? "check" : "copy", size: 12.5) }
                             .accessibilityLabel("复制译文").help("复制译文")
                         Button {
                             editor.useTranslationAsSource(blocks)
                             focusInput = true
-                        } label: { Image(systemName: "arrow.uturn.left") }
+                        } label: { HandworkIcon("corner-up-left", size: 12.5) }
                             .accessibilityLabel("设为原文").help("将译文设为原文")
                     }
                 }.buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
@@ -633,8 +634,8 @@ struct TextTranslationView: View {
                 backendMenu
                 Button(action: settings) {
                     ViewThatFits(in: .horizontal) {
-                        Label("翻译设置", systemImage: "slider.horizontal.3").fixedSize()
-                        Image(systemName: "slider.horizontal.3")
+                        HandworkLabel("翻译设置", icon: "sliders-horizontal", size: 12).fixedSize()
+                        HandworkIcon("sliders-horizontal", size: 12.5)
                     }
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
@@ -645,7 +646,7 @@ struct TextTranslationView: View {
                 } else {
                     Button(action: editor.run) {
                         HStack(spacing: 8) {
-                            Label("翻译", systemImage: "character.bubble")
+                            HandworkLabel("翻译", icon: "languages", size: 13)
                             translateKeycap
                         }
                     }
@@ -664,7 +665,7 @@ struct TextTranslationView: View {
             } label: {
                 let isAuto = selectedProvider == nil
                 let routing = aiStore.configuration.translationRouting.rawValue
-                Label("自动（按翻译设置 · \(routing)）", systemImage: isAuto ? "checkmark" : "sparkles")
+                HandworkLabel("自动（按翻译设置 · \(routing)）", icon: isAuto ? "check" : "sparkles", size: 12)
             }
             if !aiStore.configuration.providers.isEmpty {
                 Divider()
@@ -676,7 +677,7 @@ struct TextTranslationView: View {
                         editor.selectProvider(provider.id)
                     } label: {
                         if isSelected {
-                            Label(title, systemImage: "checkmark")
+                            HandworkLabel(title, icon: "check", size: 12)
                         } else {
                             Text(title)
                         }
@@ -687,16 +688,14 @@ struct TextTranslationView: View {
             Button("管理 AI 服务与模型…", action: settings)
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 11, weight: .medium))
+                HandworkIcon("cpu", size: 11.5, weight: .medium)
                     .foregroundStyle(selectedProvider == nil ? HandworkStyle.textSecondary : HandworkStyle.inkAccent)
                 Text(backendButtonLabel)
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: 190, alignment: .leading)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                HandworkIcon("chevron-down", size: 9.5, weight: .semibold)
                     .foregroundStyle(HandworkStyle.textSecondary)
             }
             .padding(.horizontal, 9)
@@ -742,7 +741,7 @@ private struct TranslationHistoryPopover: View {
             .padding(12)
             HandworkDivider()
             if editor.history.isEmpty {
-                HandworkEmptyState(symbol: "clock.arrow.circlepath", title: "暂无翻译记录")
+                HandworkEmptyState(symbol: "history", title: "暂无翻译记录")
                     .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -791,9 +790,9 @@ private struct TranslationHistoryRow: View {
         .overlay(alignment: .trailing) {
             Button { copyFeedback = CaptureTextCopy.write(item.output, to: .general) } label: {
                 switch copyFeedback {
-                case nil: Label("复制译文", systemImage: "doc.on.doc")
-                case .copied: Label("已复制", systemImage: "checkmark").foregroundStyle(HandworkStyle.inkAccent)
-                default: Label("复制失败", systemImage: "exclamationmark.circle").foregroundStyle(HandworkStyle.dangerInk)
+                case nil: HandworkLabel("复制译文", icon: "copy", size: 12)
+                case .copied: HandworkLabel("已复制", icon: "check", size: 12).foregroundStyle(HandworkStyle.inkAccent)
+                default: HandworkLabel("复制失败", icon: "circle-alert", size: 12).foregroundStyle(HandworkStyle.dangerInk)
                 }
             }
             .labelStyle(.iconOnly).buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
@@ -820,7 +819,7 @@ struct TranslationLanguageMenu: View {
         } label: {
             HStack(spacing: 5) {
                 Text(selection == .automatic ? automatic : selection.name).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9))
+                HandworkIcon("chevron-down", size: 9.5)
             }
         }
         .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
@@ -850,7 +849,7 @@ struct TranslationLanguageList: View {
         let current = highlighted.flatMap { matches.contains($0) ? $0 : nil } ?? matches.first
         return VStack(spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(HandworkStyle.textSecondary)
+                HandworkIcon("search", size: 12.5).foregroundStyle(HandworkStyle.textSecondary)
                 TextField("中文、英文或语言代码", text: $query)
                     .textFieldStyle(.plain).focused($searching)
                     .onSubmit { if let current { choose(current) } }
@@ -858,7 +857,7 @@ struct TranslationLanguageList: View {
                     .onKeyPress(.downArrow) { move(1, in: matches, from: current) }
                 if !query.isEmpty {
                     Button { query = ""; searching = true } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(HandworkStyle.textSecondary)
+                        HandworkIcon("circle-x", size: 12.5).foregroundStyle(HandworkStyle.textSecondary)
                     }.buttonStyle(.plain).accessibilityLabel("清空搜索")
                 }
             }
@@ -870,7 +869,7 @@ struct TranslationLanguageList: View {
                         ForEach(matches) { language in
                             Button { choose(language) } label: {
                                 HStack(spacing: 6) {
-                                    Image(systemName: "checkmark").opacity(language == selection ? 1 : 0)
+                                    HandworkIcon("check", size: 12).opacity(language == selection ? 1 : 0)
                                         .foregroundStyle(HandworkStyle.inkAccent)
                                     Text(language == .automatic ? automatic : language.name).layoutPriority(1)
                                     Spacer()

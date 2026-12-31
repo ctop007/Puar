@@ -15,26 +15,26 @@ enum RegionAction: String {
         switch self {
         case .annotate: return "square"
         case .oval: return "circle"
-        case .stamp: return "face.smiling"
-        case .arrow: return "arrow.up.right"
+        case .stamp: return "smile"
+        case .arrow: return "arrow-up-right"
         case .pen: return "pencil"
         case .highlighter: return "highlighter"
-        case .redact: return "checkerboard.rectangle"
-        case .text: return "t.square"
-        case .counter: return "1.circle"
-        case .select: return "cursorarrow"
-        case .translate: return "translate"
-        case .extract: return "text.viewfinder"
-        case .scrollCapture: return "rectangle.expand.vertical"
-        case .redraw: return "viewfinder"
-        case .undo: return "arrow.uturn.backward"
-        case .redo: return "arrow.uturn.forward"
-        case .save: return "square.and.arrow.down"
+        case .redact: return "grid-2x2"
+        case .text: return "type"
+        case .counter: return "list-ordered"
+        case .select: return "mouse-pointer"
+        case .translate: return "languages"
+        case .extract: return "scan-text"
+        case .scrollCapture: return "unfold-vertical"
+        case .redraw: return "scan"
+        case .undo: return "undo-2"
+        case .redo: return "redo-2"
+        case .save: return "download"
         case .pin: return "pin"
         case .record: return "video"
-        case .share: return "arrowshape.turn.up.right"
-        case .cancel: return "xmark"
-        case .copy, .finishAnnotation: return "checkmark"
+        case .share: return "forward"
+        case .cancel: return "x"
+        case .copy, .finishAnnotation: return "check"
         }
     }
     var tool: AnnotationTool? {
@@ -333,8 +333,7 @@ final class RegionToolButton: CaptureIconButton {
         self.target = target; self.action = action
         title = item.rawValue
         identifier = NSUserInterfaceItemIdentifier(item.rawValue)
-        image = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)
-        symbolConfiguration = .init(pointSize: 13.5, weight: isCompletion ? .semibold : .medium)
+        image = Lucide.nsImage(item.symbol, size: 14, weight: isCompletion ? .semibold : .medium)
         imagePosition = .imageOnly
         isBordered = false; refusesFirstResponder = true
         (cell as? NSButtonCell)?.highlightsBy = []

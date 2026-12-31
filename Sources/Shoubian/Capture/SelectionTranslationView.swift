@@ -20,15 +20,15 @@ struct SelectionResultView: View {
             HStack(spacing: 0) {
                 if issue == nil || state.pinned {
                     Button { state.pinned.toggle() } label: {
-                        Image(systemName: state.pinned ? "pin.fill" : "pin")
-                            .rotationEffect(.degrees(32))
+                        HandworkIcon("pin", size: 12.5, weight: state.pinned ? .semibold : .regular)
+                            .rotationEffect(.degrees(state.pinned ? 0 : 32))
                     }
                     .buttonStyle(ReaderIconStyle(selected: state.pinned))
                     .accessibilityLabel(state.pinned ? "取消固定" : "固定翻译框")
                     .help(state.pinned ? "取消固定" : "固定翻译框")
                 }
                 Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture())
-                Button(action: close) { Image(systemName: "xmark") }
+                Button(action: close) { HandworkIcon("x", size: 12.5, weight: .medium) }
                     .buttonStyle(ReaderIconStyle()).accessibilityLabel("关闭").help("关闭")
             }.padding(.horizontal, 10).frame(height: toolbarHeight)
 
@@ -59,6 +59,7 @@ struct SelectionResultView: View {
         }
         .foregroundStyle(HandworkStyle.textPrimary)
         .background(HandworkStyle.surfaceElevated)
+        .handworkSlimScrollbars()
     }
 
     private var languageBar: some View {
@@ -68,7 +69,7 @@ struct SelectionResultView: View {
                 speech.stop()
                 editor.useTranslationAsSource()
                 editor.run()
-            } label: { Image(systemName: "arrow.left.arrow.right") }
+            } label: { HandworkIcon("arrow-left-right", size: 12.5, weight: .medium) }
                 .buttonStyle(ReaderIconStyle())
                 .disabled(model.output.isEmpty || editor.effectiveSource == .automatic)
                 .accessibilityLabel("交换原文和译文").help("交换原文与译文并重新翻译")
@@ -86,7 +87,7 @@ struct SelectionResultView: View {
         return Button { state.chooser = chooser } label: {
             HStack(spacing: 6) {
                 Text(label).font(.system(size: 12.5, weight: .medium))
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                HandworkIcon("chevron-down", size: 9.5, weight: .semibold).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, minHeight: 28).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityLabel(source ? "原文语言" : "译文语言").accessibilityValue(label)
@@ -136,7 +137,7 @@ struct SelectionResultView: View {
 
     private func serviceName(_ name: String) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: "character.bubble.fill").font(.system(size: 13)).foregroundStyle(HandworkStyle.inkAccent)
+            HandworkIcon("languages", size: 13.5, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
             Text(verbatim: name).font(.system(size: 12.5, weight: .semibold))
         }
     }
@@ -160,13 +161,13 @@ struct SelectionResultView: View {
             HStack(spacing: 2) {
                 let playing = speech.speaking == "source"
                 Button { speech.toggle(editor.input, language: language, section: "source") } label: {
-                    Image(systemName: playing ? "stop.fill" : "speaker.wave.2")
+                    HandworkIcon(playing ? "square" : "volume-2", size: 12.5)
                 }
                 .buttonStyle(ReaderIconStyle(selected: playing))
                 .disabled(editor.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .accessibilityLabel(playing ? "停止朗读原文" : "朗读原文").help(playing ? "停止朗读" : "朗读原文")
 
-                Button { state.chooser = .voice("source") } label: { Image(systemName: "chevron.down") }
+                Button { state.chooser = .voice("source") } label: { HandworkIcon("chevron-down", size: 9.5) }
                     .buttonStyle(ReaderIconStyle(small: true))
                     .accessibilityLabel("切换原文声音").help("切换朗读声音")
                     .popover(isPresented: showing(.voice("source"))) {
@@ -189,8 +190,7 @@ struct SelectionResultView: View {
                 Spacer(minLength: 0)
                 Button(action: retranslate) {
                     HStack(spacing: 4) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10.5, weight: .semibold))
+                        HandworkIcon("refresh-cw", size: 10.5, weight: .semibold)
                         Text("重新翻译")
                             .font(.system(size: 11.5, weight: .medium))
                     }
@@ -219,12 +219,12 @@ struct SelectionResultView: View {
                 let role = title == nil ? "原文" : "译文"
                 let playing = speech.speaking == section
                 Button { speech.toggle(text, language: language, section: section) } label: {
-                    Image(systemName: playing ? "stop.fill" : "speaker.wave.2")
+                    HandworkIcon(playing ? "square" : "volume-2", size: 12.5)
                 }
                 .buttonStyle(ReaderIconStyle(selected: playing))
                 .accessibilityLabel((playing ? "停止朗读" : "朗读") + role).help(playing ? "停止朗读" : "朗读" + role)
 
-                Button { state.chooser = .voice(section) } label: { Image(systemName: "chevron.down") }
+                Button { state.chooser = .voice(section) } label: { HandworkIcon("chevron-down", size: 9.5) }
                     .buttonStyle(ReaderIconStyle(small: true))
                     .accessibilityLabel("切换" + role + "声音").help("切换朗读声音")
                     .popover(isPresented: showing(.voice(section))) {
@@ -332,11 +332,13 @@ private struct SelectionSourceTextView: NSViewRepresentable {
         textView.applyTypography(rtl: language.isRightToLeft)
 
         scroll.documentView = textView
+        HandworkSlimScrollInstaller.apply(to: scroll)
         return scroll
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
+        HandworkSlimScrollInstaller.apply(to: scrollView)
         guard let textView = scrollView.documentView as? SelectionEditableTextView else { return }
         let rtl = language.isRightToLeft
         let direction: NSWritingDirection = rtl ? .rightToLeft : .leftToRight
@@ -507,9 +509,9 @@ private struct ReaderCopyButton: View {
     var body: some View {
         Button { feedback = CaptureTextCopy.write(text, to: board) } label: {
             switch feedback {
-            case .copied: Image(systemName: "checkmark")
-            case nil: Image(systemName: "doc.on.doc")
-            default: Image(systemName: "exclamationmark.circle")
+            case .copied: HandworkIcon("check", size: 12.5)
+            case nil: HandworkIcon("copy", size: 12.5)
+            default: HandworkIcon("circle-alert", size: 12.5)
             }
         }
         .buttonStyle(ReaderIconStyle(selected: (feedback?.count ?? 0) > 0))
@@ -556,7 +558,7 @@ private struct SelectionVoiceList: View {
     private func row(_ name: String, detail: String?, checked: Bool, choose: @escaping () -> Void) -> some View {
         Button(action: choose) {
             HStack(spacing: 6) {
-                Image(systemName: "checkmark").font(.caption).opacity(checked ? 1 : 0)
+                HandworkIcon("check", size: 11.5).opacity(checked ? 1 : 0)
                 Text(verbatim: name).lineLimit(1)
                 Spacer()
                 if let detail { Text(verbatim: detail).font(.caption).foregroundStyle(.secondary) }

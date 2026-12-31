@@ -21,7 +21,7 @@ struct SnippetRowDrop: ViewModifier {
     func body(content: Content) -> some View {
         if let group = item.snippetGroupID {
             content
-                .draggable(SnippetReference(kind: .snippet, id: item.id)) { Image(systemName: "bookmark") }
+                .draggable(SnippetReference(kind: .snippet, id: item.id)) { HandworkIcon("bookmark", size: 14) }
                 .dropDestination(for: SnippetReference.self) { refs, _ in
                     guard let ref = refs.first, ref.kind == .snippet else { return false }
                     controller.changeSnippets { try $0.place(ref.id, in: .snippets(in: group), at: item.id) }
@@ -50,7 +50,7 @@ struct SnippetTransferMenu: View {
             Divider()
             Button("导出全部片段…", action: chooseExport)
         } label: {
-            Label("导入导出", systemImage: "arrow.up.arrow.down")
+            HandworkLabel("导入导出", icon: "arrow-up-down")
         }
         .fixedSize().disabled(working)
         .alert(item: $notice) { notice in
@@ -122,7 +122,7 @@ struct SnippetSidebar: View {
             HStack(spacing: 4) {
                 Text("分组").font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textSecondary)
                 Spacer()
-                Button { form = GroupForm() } label: { Image(systemName: "plus") }
+                Button { form = GroupForm() } label: { HandworkIcon("plus", size: 13) }
                     .buttonStyle(HandworkGhostIconButtonStyle()).accessibilityLabel("新建分组").help("新建分组")
                 Menu {
                     Button("按名称排列分组") { controller.changeSnippets { try $0.sortByName(.groups) } }
@@ -131,18 +131,18 @@ struct SnippetSidebar: View {
                         Divider()
                         actions(for: group)
                     }
-                } label: { Image(systemName: "ellipsis").frame(width: 20, height: 22) }
+                } label: { HandworkIcon("ellipsis", size: 13).frame(width: 20, height: 22) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel("分组选项").help("分组选项")
             }.padding(.horizontal, 7)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    row("全部片段", symbol: "square.grid.2x2", count: controller.snippets.count, id: nil)
+                    row("全部片段", symbol: "layout-grid", count: controller.snippets.count, id: nil)
                     ForEach(groups) { group in
-                        row(group.name, symbol: group.enabled ? "folder" : "eye.slash",
+                        row(group.name, symbol: group.enabled ? "folder" : "eye-off",
                             count: counts[group.id, default: 0], id: group.id)
                             .contextMenu { actions(for: group) }
-                            .draggable(SnippetReference(kind: .group, id: group.id)) { Image(systemName: "folder") }
+                            .draggable(SnippetReference(kind: .group, id: group.id)) { HandworkIcon("folder", size: 14) }
                             .dropDestination(for: SnippetReference.self) { refs, _ in
                                 guard let ref = refs.first else { return false }
                                 controller.changeSnippets { store in
@@ -189,7 +189,7 @@ struct SnippetSidebar: View {
         let selected = selection == id
         return Button { selection = id } label: {
             HStack(spacing: 6) {
-                Image(systemName: symbol).frame(width: 15)
+                HandworkIcon(symbol, size: 13).frame(width: 15)
                 Text(verbatim: name).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 1)
                 Text(String(count)).font(HandworkStyle.micro).monospacedDigit()

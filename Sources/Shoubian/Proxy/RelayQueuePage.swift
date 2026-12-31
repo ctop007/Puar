@@ -88,7 +88,7 @@ struct RelayQueuePage: View {
             reachableOnly = false
             search = ""
         }
-        .sheet(item: $editor) { RelayGroupEditor(model: model, draft: $0) }
+        .sheet(item: $editor) { RelayGroupEditor(model: model, draft: $0).handworkSlimScrollbars() }
         .alert("删除「" + (deletingGroup?.name ?? "") + "」？",
                isPresented: Binding(get: { deletingGroup != nil }, set: { if !$0 { deletingGroup = nil } })) {
             Button("取消", role: .cancel) {}
@@ -225,7 +225,7 @@ struct RelayQueuePage: View {
                     Button("删除「" + current.name + "」", role: .destructive) { deletingGroup = current }
                 }
             } label: {
-                Image(systemName: "slider.horizontal.3")
+                HandworkIcon("sliders-horizontal", size: 13.5)
                     .frame(width: 24, height: 24)
             }
             .menuStyle(.borderlessButton).fixedSize()
@@ -246,7 +246,7 @@ struct RelayQueuePage: View {
                 HStack(spacing: 5) {
                     Group {
                         if model.probingAll { ProgressView().controlSize(.mini) }
-                        else { Image(systemName: "gauge.with.dots.needle.50percent") }
+                        else { HandworkIcon("gauge", size: 13) }
                     }.frame(width: 14, height: 14).accessibilityHidden(true)
                     if model.probingAll, model.probeTotal > 0 {
                         Text("测速 \(model.probeCompleted)/\(model.probeTotal)").monospacedDigit()
@@ -263,7 +263,7 @@ struct RelayQueuePage: View {
                 .menuStyle(.borderlessButton).fixedSize()
 
             if manual {
-                Button { adding.toggle() } label: { Label("加入", systemImage: "plus") }
+                Button { adding.toggle() } label: { HandworkLabel("加入", icon: "plus", size: 12) }
                     .labelStyle(.titleAndIcon).buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
                     .disabled(!canAddNodes || locked)
                     .popover(isPresented: $adding) {
@@ -289,7 +289,7 @@ struct RelayQueuePage: View {
                 .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
             } else {
                 Button { model.organizingQueue = true } label: {
-                    Label("整理", systemImage: "arrow.up.arrow.down.circle")
+                    HandworkLabel("整理", icon: "arrow-up-down", size: 12)
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
                 .disabled(queue.isEmpty || locked)
@@ -299,7 +299,7 @@ struct RelayQueuePage: View {
     }
 
     @ViewBuilder private func sortMenu(_ order: RelayQueueOrder) -> some View {
-        let label = Label("延迟排序", systemImage: "arrow.up.arrow.down")
+        let label = HandworkLabel("延迟排序", icon: "arrow-up-down", size: 12)
         let automatic = Toggle("测速后自动按延迟排序", isOn: $model.autoSortByLatency)
         if !locked && order.visible.contains(where: { model.nodeLatencies[$0]?.milliseconds != nil }) {
             let title = order.visible == order.queue ? "按延迟从低到高排序" : "仅对筛选结果按延迟排序"
@@ -340,15 +340,14 @@ struct RelayQueuePage: View {
             } label: {
                 HStack(spacing: 8) {
                     if editing {
-                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        HandworkIcon(checked ? "square-check-big" : "square", size: 14)
                             .foregroundStyle(checked ? HandworkStyle.accent : HandworkStyle.textSecondary)
                     }
                     Group {
                         if !editing && live {
                             RelayStatusLight(tone: .accent, size: 18, animates: true)
                         } else if !editing && chosen {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 15, weight: .semibold)).foregroundStyle(HandworkStyle.accent)
+                            HandworkIcon("circle-check-big", size: 14.5, weight: .semibold).foregroundStyle(HandworkStyle.accent)
                         } else {
                             Text(String(index + 1)).font(HandworkStyle.micro.monospacedDigit())
                                 .foregroundStyle(HandworkStyle.textSecondary)
@@ -377,14 +376,14 @@ struct RelayQueuePage: View {
             if editing {
                 HStack(spacing: 2) {
                     Button { update(order, with: RelayPriorityMove.up.apply(to: order.visible, selected: [node.id])) } label: {
-                        Label("上移", systemImage: "arrow.up")
+                        HandworkLabel("上移", icon: "arrow-up", size: 12)
                     }.disabled(offset == 0).help("上移")
                     Button { update(order, with: RelayPriorityMove.down.apply(to: order.visible, selected: [node.id])) } label: {
-                        Label("下移", systemImage: "arrow.down")
+                        HandworkLabel("下移", icon: "arrow-down", size: 12)
                     }.disabled(offset == order.visible.count - 1).help("下移")
                     if manual {
                         Button { update(order, with: order.visible.filter { $0 != node.id }) } label: {
-                            Label("移出节点", systemImage: "xmark")
+                            HandworkLabel("移出节点", icon: "x", size: 12)
                         }.help("移出节点")
                     }
                 }
@@ -399,11 +398,11 @@ struct RelayQueuePage: View {
         .contextMenu {
             if !editing {
                 Button { model.selectNode(node.id) } label: {
-                    Label(model.active ? "立即切换至此节点" : "设为首选节点", systemImage: "checkmark.circle")
+                    HandworkLabel(model.active ? "立即切换至此节点" : "设为首选节点", icon: "circle-check", size: 12)
                 }.disabled(locked)
             }
             Button { Task { await model.probeNode(node.id) } } label: {
-                Label("单独测速", systemImage: "gauge.with.dots.needle.50percent")
+                HandworkLabel("单独测速", icon: "gauge", size: 12)
             }
             .disabled(locked || model.probingAll)
             if offset > 0 || manual { Divider() }
@@ -411,14 +410,14 @@ struct RelayQueuePage: View {
                 Button {
                     update(order, with: [node.id] + order.visible.filter { $0 != node.id })
                 } label: {
-                    Label(order.visible == order.queue ? "移到最前" : "移到筛选结果首位", systemImage: "arrow.up.to.line")
+                    HandworkLabel(order.visible == order.queue ? "移到最前" : "移到筛选结果首位", icon: "arrow-up-to-line", size: 12)
                 }.disabled(locked)
             }
             if manual {
                 Button(role: .destructive) {
                     update(order, with: order.visible.filter { $0 != node.id })
                 } label: {
-                    Label("移出当前组", systemImage: "minus.circle")
+                    HandworkLabel("移出当前组", icon: "circle-minus", size: 12)
                 }.disabled(locked)
             }
         }

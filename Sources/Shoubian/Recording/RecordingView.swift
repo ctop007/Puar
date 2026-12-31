@@ -43,7 +43,7 @@ struct RecordingView: View {
                     ProgressView().controlSize(.small)
                     Text(model.selectedDraft?.mode == .audio ? "正在保存录音…" : "正在保存录屏…")
                         .font(HandworkStyle.bodyFont)
-                    icon("隐藏保存进度", "chevron.down", action: model.hide)
+                    icon("隐藏保存进度", "chevron-down", action: model.hide)
                 }
                 .padding(.horizontal, 12).frame(height: 42)
             case .saved:
@@ -74,12 +74,12 @@ struct RecordingView: View {
     private var setup: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                modeIcon(audio ? "waveform" : "video.fill")
+                modeIcon(audio ? "audio-lines" : "video")
                 Text(audio ? "录音" : "录屏").font(HandworkStyle.sectionTitle)
                 if !audio { scopeMenu }
                 Spacer(minLength: 4)
-                if !audio { icon("重新框选", "viewfinder", action: model.selectRegion) }
-                icon("取消", "xmark", action: model.hide)
+                if !audio { icon("重新框选", "scan", action: model.selectRegion) }
+                icon("取消", "x", action: model.hide)
             }
             HStack(spacing: 8) {
                 optionGroup {
@@ -87,7 +87,7 @@ struct RecordingView: View {
                         optionLabel("麦克风", "mic")
                         Spacer(minLength: 0)
                         if model.microphone {
-                            icon(model.previewing ? "结束试音" : "试音", model.previewing ? "stop.circle" : "waveform.circle",
+                            icon(model.previewing ? "结束试音" : "试音", model.previewing ? "circle-stop" : "audio-lines",
                                  action: model.preview)
                                 .disabled(model.selectedMicrophoneMissing)
                         }
@@ -96,15 +96,15 @@ struct RecordingView: View {
                     microphoneMenu
                     if model.previewing { microphoneLevel }
                     HandworkDivider()
-                    soundToggle("系统声音", "speaker.wave.2", $model.systemSound)
+                    soundToggle("系统声音", "volume-2", $model.systemSound)
                     if audio { countdown }
                 }
                 if !audio {
                     optionGroup {
                         countdown
                         HandworkDivider()
-                        soundToggle("显示光标", "cursorarrow", $model.showCursor)
-                        soundToggle("点击效果", "cursorarrow.click.2", $model.showClicks)
+                        soundToggle("显示光标", "mouse-pointer", $model.showCursor)
+                        soundToggle("点击效果", "mouse-pointer-click", $model.showClicks)
                     }
                     .frame(width: 133)
                 }
@@ -143,7 +143,7 @@ struct RecordingView: View {
                     .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
                 }
             } else if needsSource {
-                HandworkStatusBanner(tone: .warning, icon: "mic.slash", message: "请至少选择一个音源。")
+                HandworkStatusBanner(tone: .warning, icon: "mic-off", message: "请至少选择一个音源。")
             }
             if model.selectedMicrophoneMissing || needsSource {
                 Button("使用系统默认麦克风") { model.chooseMicrophone("") }
@@ -152,7 +152,7 @@ struct RecordingView: View {
             if !model.defaultSaveFolder.isEmpty {
                 Label {
                     Text(verbatim: model.saveFolderLabel).lineLimit(1).truncationMode(.middle)
-                } icon: { Image(systemName: "folder") }
+                } icon: { HandworkIcon("folder", size: 11.5) }
                 .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
                 .help("自动保存到 " + model.saveFolderLabel)
                 .accessibilityLabel("自动保存到 " + model.saveFolderLabel)
@@ -170,7 +170,7 @@ struct RecordingView: View {
     }
 
     private func modeIcon(_ symbol: String) -> some View {
-        Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+        HandworkIcon(symbol, size: 13.5, weight: .semibold)
             .foregroundStyle(HandworkStyle.inkAccent)
             .frame(width: 28, height: 28)
             .background(HandworkStyle.softAccent, in: HandworkStyle.shape(HandworkStyle.Radius.button))
@@ -206,7 +206,7 @@ struct RecordingView: View {
         } label: {
             HStack(spacing: 5) {
                 Text(model.mode.rawValue)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                HandworkIcon("chevron-down", size: 9, weight: .semibold)
             }
             .font(.system(size: 11.5, weight: .medium)).foregroundStyle(HandworkStyle.inkAccent)
             .padding(.horizontal, 8).frame(height: 22)
@@ -227,7 +227,7 @@ struct RecordingView: View {
             HStack(spacing: 4) {
                 Text(inputName).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 2)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+                HandworkIcon("chevrons-up-down", size: 9, weight: .semibold)
             }
             .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textPrimary)
             .padding(.horizontal, 7).frame(height: 22)
@@ -264,7 +264,7 @@ struct RecordingView: View {
             } label: {
                 HStack(spacing: 3) {
                     Text(model.countdownSeconds == 0 ? "无" : "\(model.countdownSeconds) 秒").monospacedDigit()
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                    HandworkIcon("chevron-down", size: 9, weight: .semibold)
                 }
                 .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.inkAccent)
             }
@@ -276,7 +276,7 @@ struct RecordingView: View {
 
     private func optionLabel(_ title: String, _ symbol: String) -> some View {
         HStack(spacing: 5) {
-            Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(HandworkStyle.textSecondary)
+            HandworkIcon(symbol, size: 11.5).foregroundStyle(HandworkStyle.textSecondary)
                 .frame(width: 14).accessibilityHidden(true)
             Text(title).font(.system(size: 12, weight: .medium)).fixedSize()
         }
@@ -289,7 +289,7 @@ struct RecordingView: View {
 
     private func icon(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+            HandworkIcon(symbol, size: 12, weight: .semibold)
                 .frame(width: 21, height: 21).contentShape(Rectangle())
         }
         .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
@@ -300,15 +300,14 @@ struct RecordingView: View {
         HStack(spacing: 9) {
             ZStack {
                 Circle().fill(RecordingPalette.red.opacity(0.18)).frame(width: 18, height: 18)
-                Image(systemName: "waveform")
-                    .font(.system(size: 9, weight: .bold)).foregroundStyle(RecordingPalette.red)
+                HandworkIcon("audio-lines", size: 9.5, weight: .bold).foregroundStyle(RecordingPalette.red)
             }
             Text("即将开始录音").font(HandworkStyle.bodyFont)
             Text("\(model.remaining) 秒")
                 .font(.system(size: 14, weight: .semibold, design: .rounded)).monospacedDigit()
                 .foregroundStyle(HandworkStyle.inkAccent)
             HandworkDivider(vertical: true).frame(height: 16)
-            icon("取消录音", "xmark", action: model.hide)
+            icon("取消录音", "x", action: model.hide)
         }
         .padding(.horizontal, 12).frame(height: 40)
     }
@@ -319,9 +318,11 @@ struct RecordingView: View {
         return HStack(spacing: 9) {
             ZStack {
                 Circle().fill(indicator.opacity(0.16)).frame(width: 16, height: 16)
-                Image(systemName: running ? "circle.fill" : "pause.fill")
-                    .font(.system(size: 8, weight: .bold)).foregroundStyle(indicator)
-                    .symbolEffect(.pulse, options: .repeating, isActive: running && !reduceMotion)
+                if running {
+                    Circle().fill(indicator).frame(width: 7, height: 7)
+                } else {
+                    HandworkIcon("pause", size: 8.5, weight: .bold).foregroundStyle(indicator)
+                }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(running ? (audio ? "录音中" : "录屏中") : (model.isPaused ? "已暂停" : "正在暂停"))
@@ -331,10 +332,10 @@ struct RecordingView: View {
                 RecordingWaveform(samples: model.waveform, paused: !running)
             }
             HandworkDivider(vertical: true).frame(height: 17)
-            icon(model.isPaused ? "继续" : "暂停", model.isPaused ? "play.fill" : "pause.fill", action: model.pauseOrResume)
+            icon(model.isPaused ? "继续" : "暂停", model.isPaused ? "play" : "pause", action: model.pauseOrResume)
                 .disabled(model.stage == .pausing)
             RecordingButton(title: "停止并保存", stop: true, action: model.stop)
-            icon("隐藏控制条", "chevron.down", action: model.hide)
+            icon("隐藏控制条", "chevron-down", action: model.hide)
         }
         .padding(.horizontal, 11).frame(height: 42)
     }
@@ -343,7 +344,7 @@ struct RecordingView: View {
         if let item = model.selectedDraft {
             VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 9) {
-                    modeIcon(item.mode == .audio ? "waveform" : "film.stack")
+                    modeIcon(item.mode == .audio ? "audio-lines" : "film")
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.mode == .audio ? "未保存的录音" : "未保存的录屏").font(HandworkStyle.sectionTitle)
                         Text(item.created.formatted(date: .abbreviated, time: .standard))
@@ -369,7 +370,7 @@ struct RecordingView: View {
         let partial = result.skipped > 0 || !result.missingAudio.isEmpty
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
-                Image(systemName: partial ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                HandworkIcon(partial ? "circle-alert" : "circle-check-big", size: 14.5, weight: .medium)
                     .foregroundStyle(partial ? HandworkStyle.warningInk : HandworkStyle.inkAccent)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {

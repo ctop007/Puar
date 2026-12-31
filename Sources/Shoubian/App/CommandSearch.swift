@@ -104,16 +104,16 @@ enum WorkspaceDestination: String, CaseIterable {
 
     var symbol: String {
         switch self {
-        case .snippets: "text.quote"
-        case .clipboardHistory: "clock.arrow.circlepath"
-        case .phoneClipboard: "iphone.radiowaves.left.and.right"
-        case .notes: "note.text"
-        case .todos: "checklist"
-        case .completed: "checkmark.circle"
-        case .nodes: "list.number"
-        case .rules: "arrow.triangle.branch"
-        case .sources: "tray.and.arrow.down"
-        case .logs: "doc.text.magnifyingglass"
+        case .snippets: "bookmark"
+        case .clipboardHistory: "history"
+        case .phoneClipboard: "monitor-smartphone"
+        case .notes: "notebook-text"
+        case .todos: "list-todo"
+        case .completed: "circle-check"
+        case .nodes: "list-ordered"
+        case .rules: "git-branch"
+        case .sources: "cloud-download"
+        case .logs: "file-search"
         case .projectBuildCaches: "hammer"
         }
     }

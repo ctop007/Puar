@@ -4,7 +4,7 @@ import SwiftUI
 enum WorkspacePage: String, CaseIterable, Identifiable {
     case home = "工作台", capture = "截图与贴图", translation = "翻译", recording = "录屏与录音"
     case clipboard = "剪贴板", organizer = "待办与笔记", windows = "窗口管理"
-    case brightness = "显示器亮度", cleaner = "空间清理", fanControl = "风扇与散热", proxy = "网络代理", transfer = "局域网快传"
+    case brightness = "显示器亮度", cleaner = "空间清理", proxy = "网络代理", transfer = "局域网快传"
     var id: Self { self }
 
     var shortcutKey: String {
@@ -23,7 +23,7 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .home: .overview
         case .capture, .translation, .recording: .creation
         case .clipboard, .organizer: .organization
-        case .windows, .brightness, .cleaner, .fanControl, .proxy, .transfer: .system
+        case .windows, .brightness, .cleaner, .proxy, .transfer: .system
         }
     }
 
@@ -38,7 +38,6 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .windows: .window(.left)
         case .brightness: .brightness
         case .cleaner: .cleaner
-        case .fanControl: .fanControl
         case .proxy: .proxy
         case .transfer: .transfer
         }
@@ -46,18 +45,17 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .home: "square.grid.2x2"
-        case .capture: "viewfinder"
-        case .translation: "character.bubble"
-        case .clipboard: "list.clipboard"
-        case .organizer: "list.bullet.rectangle"
-        case .recording: "waveform"
-        case .windows: "rectangle.split.2x1"
-        case .brightness: "sun.max"
+        case .home: "layout-grid"
+        case .capture: "scan"
+        case .translation: "languages"
+        case .clipboard: "clipboard-list"
+        case .organizer: "list-todo"
+        case .recording: "video"
+        case .windows: "columns-2"
+        case .brightness: "sun"
         case .cleaner: "sparkles"
-        case .fanControl: "wind"
-        case .proxy: "network"
-        case .transfer: "iphone.radiowaves.left.and.right"
+        case .proxy: "globe"
+        case .transfer: "monitor-smartphone"
         }
     }
 
@@ -72,7 +70,6 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
         case .windows: "排列窗口，调整贴靠与拖动方式"
         case .brightness: "分别调节每一台显示器的亮度"
         case .cleaner: "安全清理系统缓存与多语言项目构建垃圾"
-        case .fanControl: "监控芯片温度与转速，智能或满速释放性能"
         case .proxy: "管理连接、节点与订阅"
         case .transfer: "手机扫码或局域网发现，高速传文件到下载目录"
         }
@@ -96,7 +93,9 @@ struct WorkspaceView: View {
                                            actionTitle: "启用模块") { app.changeModule(action.module, on: true) }
                             .frame(maxHeight: .infinity)
                     } else {
-                        pageContent.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        pageContent
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .handworkSlimScrollbars()
                     }
                 }
                 .frame(maxWidth: app.workspacePage == .home ? 1080 : .infinity)
@@ -114,6 +113,7 @@ struct WorkspaceView: View {
         }
         .background(HandworkStyle.canvas.ignoresSafeArea())
         .tint(HandworkStyle.accent)
+        .handworkSlimScrollbars()
         .onDisappear { restoreFocus = nil; pendingCommand = nil; app.workspacePalettePresented = false }
     }
 
@@ -189,7 +189,6 @@ struct WorkspaceView: View {
             WorkspaceRecording(model: app.workspaceRecorder) { app.beginRecording(audio: $0, fromWorkspace: true) }
         case .brightness: ScrollView { BrightnessView(model: app.brightness) }
         case .cleaner: WorkspaceCleanerView(model: app.cleaner)
-        case .fanControl: WorkspaceFanControlView(fanManager: app.fanControl, metrics: app.systemMetrics)
         case .windows:
             WindowWorkspaceView(manager: app.windows, keys: app.shortcuts) { command in
                 if let command { app.showShortcutSettings(for: .window(command)) }
@@ -223,7 +222,6 @@ private struct WorkspaceSidebar: View {
     @ObservedObject var pins: PinCollection
     @ObservedObject var clipboard: ClipboardController
     @ObservedObject var organizer: OrganizerController
-    @ObservedObject private var fanControl = FanControlManager.shared
     @ObservedObject private var updater = AppUpdater.shared
     let showCommands: () -> Void
     @Environment(\.displayScale) private var scale
@@ -264,7 +262,7 @@ private struct WorkspaceSidebar: View {
 
             Button(action: showCommands) {
                 HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .semibold))
+                    HandworkIcon("search", size: 12.5, weight: .semibold)
                     Text("搜索命令").font(HandworkStyle.bodyFont)
                     Spacer(minLength: 2)
                     HandworkKeycap(text: "⌘K")
@@ -303,7 +301,7 @@ private struct WorkspaceSidebar: View {
             HandworkDivider().padding(.horizontal, 5).padding(.vertical, compact ? 4 : 7)
             Button { app.showSettings() } label: {
                 HStack(spacing: 9) {
-                    Image(systemName: "gearshape").frame(width: 19)
+                    HandworkIcon("settings", size: 14, weight: .medium).frame(width: 19)
                     Text("设置")
                     Spacer(minLength: 2)
                     HandworkKeycap(text: "⌘,")
@@ -319,19 +317,18 @@ private struct WorkspaceSidebar: View {
         let status: (symbol: String, title: String, badge: String, ready: Bool) = {
             switch updater.state {
             case .downloading(_, let progress, _, let total):
-                return ("arrow.down.circle", "正在下载更新", total > 0 ? "\(Int(progress * 100))%" : "…", false)
+                return ("circle-arrow-down", "正在下载更新", total > 0 ? "\(Int(progress * 100))%" : "…", false)
             case .readyToInstall(_, let file):
-                return ("arrow.up.circle.fill", "新版本已就绪", file.pathExtension.lowercased() == "dmg" ? "安装" : "重启", true)
+                return ("circle-arrow-up", "新版本已就绪", file.pathExtension.lowercased() == "dmg" ? "安装" : "重启", true)
             default:
-                return ("arrow.up.circle", "新版本 \(release.tagName)", "更新", false)
+                return ("circle-arrow-up", "新版本 \(release.tagName)", "更新", false)
             }
         }()
         return Button {
             app.showSettings(page: "关于")
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: status.symbol)
-                    .font(.system(size: 12, weight: .semibold))
+                HandworkIcon(status.symbol, size: 12.5, weight: .semibold)
                     .foregroundStyle(status.ready ? HandworkStyle.onAccent : HandworkStyle.inkAccent)
                     .accessibilityHidden(true)
                 Text(verbatim: status.title)
@@ -379,11 +376,11 @@ private struct WorkspaceSidebar: View {
                 let proxy = page == .proxy ? ProxyActivity(app) : nil
                 Button { app.navigate(to: page) } label: {
                     HStack(spacing: 7) {
-                        Image(systemName: page.symbol).frame(width: 18).accessibilityHidden(true)
+                        HandworkIcon(page.symbol, size: 14, weight: selected ? .semibold : .medium).frame(width: 18).accessibilityHidden(true)
                         Text(page.rawValue).lineLimit(1).layoutPriority(1)
                         Spacer(minLength: 0)
                         if !enabled {
-                            Image(systemName: "nosign").font(.system(size: 10, weight: .medium))
+                            HandworkIcon("ban", size: 10.5, weight: .medium)
                                 .foregroundStyle(HandworkStyle.textSecondary).accessibilityHidden(true)
                         } else if page == .recording, app.recordActive {
                             WorkspaceRecordingDot(paused: app.recordPaused)
@@ -415,8 +412,6 @@ private struct WorkspaceSidebar: View {
         case .organizer where app.enabled(.todo):
             let count = organizer.items.count { $0.kind == .todo && $0.completed == nil }
             return count > 0 ? String(count) : ""
-        case .fanControl where app.enabled(.fanControl) && fanControl.mode != .quiet:
-            return fanControl.mode.shortTitle
         default: return ""
         }
     }
@@ -425,13 +420,27 @@ private struct WorkspaceSidebar: View {
 struct WorkspaceRecordingDot: View {
     let paused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulsing = false
 
     var body: some View {
-        Image(systemName: paused ? "pause.fill" : "circle.fill")
-            .font(.system(size: 8, weight: .semibold))
-            .foregroundStyle(paused ? HandworkStyle.warning : HandworkStyle.danger)
-            .symbolEffect(.pulse, options: .repeating, isActive: !paused && !reduceMotion)
-            .frame(width: 14, height: 14)
-            .accessibilityHidden(true)
+        Group {
+            if paused {
+                HandworkIcon("pause", size: 8.5, weight: .bold)
+            } else {
+                Circle()
+                    .fill(HandworkStyle.danger)
+                    .frame(width: 7, height: 7)
+                    .opacity(pulsing && !reduceMotion ? 0.38 : 1)
+            }
+        }
+        .foregroundStyle(paused ? HandworkStyle.warning : HandworkStyle.danger)
+        .frame(width: 14, height: 14)
+        .accessibilityHidden(true)
+        .onAppear {
+            guard !paused && !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                pulsing = true
+            }
+        }
     }
 }

@@ -11,7 +11,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let windows = WindowManager()
     let mouseScroll = MouseScrollReverser()
     let systemMetrics = SystemMetricsController.shared
-    let fanControl = FanControlManager.shared
     private(set) lazy var cleaner = CleanerController.shared
     private var ignoresFrontApp = false
     let organizer: OrganizerController
@@ -152,7 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             syncSelectionTranslationIcon()
         }
     }
-    let modules = ["快捷剪贴板","截图与贴图","本机翻译","待办与笔记","录屏与录音","空间清理","风扇与散热","网络代理","窗口管理","显示器亮度","局域网快传"]
+    let modules = ["快捷剪贴板","截图与贴图","本机翻译","待办与笔记","录屏与录音","空间清理","网络代理","窗口管理","显示器亮度","局域网快传"]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let id = Bundle.main.bundleIdentifier, NSRunningApplication.runningApplications(withBundleIdentifier:id).contains(where: {
@@ -167,13 +166,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                "arch": SettingsDiagnostics.architecture,
                                "bundle": Bundle.main.bundlePath,
                                "logDir": AppLog.defaultUserLogDirectory.path])
-        disabled = Set(prefs.stringArray(forKey:"modules.disabled") ?? [])
+        disabled = Set(prefs.stringArray(forKey:"modules.disabled") ?? []).intersection(modules)
+        prefs.removeObject(forKey: "monitor.fan.smartMinimumBoostPercent")
+        prefs.removeObject(forKey: "key.fanControl")
         appearance = prefs.string(forKey:"appearance") ?? "跟随系统"; applyAppearance()
+        HandworkSlimScrollInstaller.startWindowMonitoring()
         menuTitle = prefs.bool(forKey:"menu.title")
         let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
         status = item
         item.button?.target = self; item.button?.action = #selector(toggleMenu); item.button?.setAccessibilityLabel(PuarBrand.name)
-        wireSystemMetricsAndFanControl()
+        wireSystemMetrics()
         refreshItem()
         makeMainMenu()
         menu.app = self
@@ -367,7 +369,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         AppLog.info("System", "系统进入休眠", metadata: ["relayActive": String(relayActive)])
         existingTransfer?.setDiscoveryPaused(true)
         systemMetrics.setSystemSleeping(true)
-        fanControl.shutdownRestoreSystemAuto()
     }
     @objc private func systemDidWake(_ note: Notification) {
         AppLog.info("System", "系统已唤醒", metadata: ["relayActive": String(relayActive)])
@@ -404,10 +405,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .recording, .audioRecording: handleRecordingShortcut(audio: action == .audioRecording)
         case .brightness: showWorkspace(.brightness)
         case .cleaner: showWorkspace(.cleaner)
-        case .fanControl: showWorkspace(.fanControl)
         case .proxy:
             showWorkspace(.proxy)
         case .transfer:
+            showTransferPanelOrWorkspace()
+        }
+    }
+
+    /// 优先在状态栏第二栏展开局域网快传面板，仅当主界面已处于打开状态或状态栏不可见时才打开工作台。
+    func showTransferPanelOrWorkspace() {
+        awaitingFirstActivation = false
+        if workspaceWindow?.isVisible == true {
+            showWorkspace(.transfer)
+            return
+        }
+        if let status, status.isVisible, let button = status.button {
+            menu.openInTab(.transfer, button: button)
+        } else {
             showWorkspace(.transfer)
         }
     }
@@ -424,6 +438,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         clip.onTodo = enabled(.todo) ? { [weak self] text, done in
             guard let self else { done(); return }
             self.organizer.draft(text,returnToCaller:done)
+        } : nil
+        clip.onPinImage = enabled(.pins) ? { [weak self] image, screen in
+            self?.capture.pins.pin(image: image, on: screen)
         } : nil
     }
     func changeModule(_ name: String, on: Bool) {
@@ -454,9 +471,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if name == "局域网快传", !on {
             existingTransfer?.stop()
-        }
-        if name == "风扇与散热", !on {
-            fanControl.selectMode(.quiet)
         }
         AppLog.info("App", "模块状态变更", metadata: ["module": name, "enabled": String(on)])
         settingMessage = ""
@@ -506,41 +520,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if recordLabel != label { recordLabel = label }
         refreshItem()
     }
-    private func wireSystemMetricsAndFanControl() {
+    private func wireSystemMetrics() {
         systemMetrics.onSnapshotChanged = { [weak self] _ in
             self?.refreshItem()
-        }
-        systemMetrics.$liveMetrics
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] live in
-                guard let self, !Self.isRunningTests else { return }
-                if live.cpuTemperatureCelsius != nil || !live.fans.isEmpty {
-                    self.fanControl.ingestMetrics(temperature: live.cpuTemperatureCelsius, fans: live.fans)
-                }
-            }
-            .store(in: &relaySubscriptions)
-
-        var cachedFanSupport: (ready: Bool, timestamp: TimeInterval)?
-        fanControl.isPrivilegedHelperReady = {
-            let now = ProcessInfo.processInfo.systemUptime
-            if let cached = cachedFanSupport, now - cached.timestamp < (cached.ready ? 5.0 : 1.5) {
-                return cached.ready
-            }
-            let ready = RelayHelperClient.shared.supportsFanControl(timeout: 0.4)
-            cachedFanSupport = (ready, now)
-            return ready
-        }
-        fanControl.installPrivilegedHelper = {
-            try await RelayHelperClient.shared.install(from: RelayHelperClient.bundledHelperURL())
-            cachedFanSupport = nil
-        }
-        fanControl.privilegedExecutor = { command in
-            try await Task.detached(priority: .userInitiated) {
-                _ = try RelayHelperClient.shared.setFanControl(
-                    manual: command.manual,
-                    targetRPMByIndex: command.targetRPMByIndex
-                )
-            }.value
         }
     }
 
@@ -598,16 +580,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         present(workspaceWindow)
     }
 
-    /// 处理访达右键「快传到手机」：已连接在线手机时直接发送，未连接时自动弹出连接手机页面。
+    /// 处理访达右键「快传到手机」：已连接在线手机时直接发送，未连接时优先展开状态栏快传面板方便扫码或点选连接。
     func handleFinderSendToPhone(_ urls: [URL]) {
         if !enabled(.transfer) {
             changeModule(ToolAction.transfer.module, on: true)
         }
         let controller = workspaceTransfer
         let added = controller.enqueueOutgoingFiles(urls)
-        // 如果当前没有活跃连接的手机，或未能识别可发文件，自动弹出快传连接页面方便用户扫码或点选连接。
+        // 如果当前没有活跃连接的手机，或未能识别可发文件，优先展开状态栏快传面板而无需强制打开软件主体。
         if !controller.lastBatchAssigned || added == 0 {
-            showWorkspace(.transfer)
+            showTransferPanelOrWorkspace()
         }
     }
 
@@ -762,6 +744,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             _ = NSApp.setActivationPolicy(.regular)
         }
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        if let contentView = window?.contentView {
+            HandworkSlimScrollInstaller.applyRecursively(in: contentView)
+        }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         if wasAccessory {
@@ -875,7 +860,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         windows.restoreOnDrag = true
         mouseScroll.reset()
         clip.resetInteractionPreferences()
-        prefs.removeObject(forKey:"capture.translation.target"); prefs.removeObject(forKey:"menu.collapsed")
+        prefs.removeObject(forKey:"capture.translation.target"); prefs.removeObject(forKey:"menu.collapsed"); prefs.removeObject(forKey:"menu.selectedTab")
         settingMessage = keysReset ? "已恢复默认偏好。" : "有默认组合键已被占用，快捷键保留原设置。"
     }
     private func canLeaveQuickTodos() -> Bool {
@@ -987,7 +972,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         mouseScroll.shutdown()
         brightnessController?.stop()
         DisplayColorTable.shared.restoreAll()
-        fanControl.shutdownRestoreSystemAuto()
         shortcuts.shutdown(); menu.close(restore:false); clip.shutdown(); capture.shutdown(); relay?.shutdown(); existingTransfer?.shutdown()
         SystemRelay.invalidateCachedAuthorization()
         AppLog.flush()

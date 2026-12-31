@@ -99,7 +99,7 @@ struct AccentChooser: View {
                 } label: {
                     Circle().fill(Color(nsColor: AccentPalette.color(preset.rgb)))
                         .frame(width: 18, height: 18)
-                        .overlay { if selected { Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.white) } }
+                        .overlay { if selected { HandworkIcon("check", size: 10, weight: .bold).foregroundStyle(.white) } }
                         .padding(2)
                         .overlay { Circle().strokeBorder(selected ? HandworkStyle.inkAccent : .clear, lineWidth: 1) }
                 }

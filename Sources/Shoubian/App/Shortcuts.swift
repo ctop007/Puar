@@ -2,9 +2,9 @@ import AppKit
 import Carbon
 
 enum ToolAction: Hashable, CaseIterable, Identifiable {
-    case menu, clipboard, capture, regionTranslation, regionOCR, translate, pins, todo, notes, recording, audioRecording, proxy, brightness, transfer, cleaner, fanControl
+    case menu, clipboard, capture, regionTranslation, regionOCR, translate, pins, todo, notes, recording, audioRecording, proxy, brightness, transfer, cleaner
     case selectionTranslation, window(WindowCommand)
-    static let tools: [Self] = [.menu, .clipboard, .capture, .regionTranslation, .regionOCR, .selectionTranslation, .translate, .pins, .todo, .notes, .recording, .audioRecording, .proxy, .brightness, .transfer, .cleaner, .fanControl]
+    static let tools: [Self] = [.menu, .clipboard, .capture, .regionTranslation, .regionOCR, .selectionTranslation, .translate, .pins, .todo, .notes, .recording, .audioRecording, .proxy, .brightness, .transfer, .cleaner]
     static let allCases = tools + WindowCommand.allCases.map(Self.window)
     var rawValue: String {
         switch self {
@@ -24,7 +24,6 @@ enum ToolAction: Hashable, CaseIterable, Identifiable {
         case .proxy: return "proxy"
         case .transfer: return "transfer"
         case .cleaner: return "cleaner"
-        case .fanControl: return "fanControl"
         case .window(let command): return "window." + command.rawValue
         }
     }
@@ -38,20 +37,28 @@ enum ToolAction: Hashable, CaseIterable, Identifiable {
         case .menu: return "打开 Puar"; case .clipboard: return "快捷剪贴板"; case .capture: return "区域截图"
         case .regionTranslation: return "截图翻译"; case .translate: return "剪贴板翻译"; case .pins: return "屏幕贴图"
         case .todo: return "待办"; case .notes: return "笔记"; case .recording: return "录屏"; case .audioRecording: return "录音"; case .proxy: return "网络代理"; case .transfer: return "局域网快传"
-        case .cleaner: return "空间清理"; case .fanControl: return "风扇与散热"
+        case .cleaner: return "空间清理"
         }
     }
     var symbol: String {
         switch self {
-        case .brightness: return "sun.max"
-        case .window: return "rectangle.split.2x1"
-        case .menu: return "sidebar.left"; case .clipboard: return "list.clipboard"; case .capture: return "viewfinder"
-        case .regionTranslation: return "translate"
-        case .selectionTranslation: return "text.cursor"
-        case .regionOCR: return "text.viewfinder"
-        case .translate: return "character.book.closed"; case .pins: return "pin"
-        case .todo: return "checklist"; case .notes: return "note.text"; case .recording: return "video"; case .audioRecording: return "waveform"; case .proxy: return "network"; case .transfer: return "iphone.radiowaves.left.and.right"
-        case .cleaner: return "sparkles"; case .fanControl: return "wind"
+        case .brightness: return "sun"
+        case .window: return "columns-2"
+        case .menu: return "panel-left"
+        case .clipboard: return "clipboard-list"
+        case .capture: return "scan"
+        case .regionTranslation: return "languages"
+        case .selectionTranslation: return "text-cursor-input"
+        case .regionOCR: return "scan-text"
+        case .translate: return "clipboard-type"
+        case .pins: return "pin"
+        case .todo: return "list-todo"
+        case .notes: return "notebook-text"
+        case .recording: return "video"
+        case .audioRecording: return "audio-lines"
+        case .proxy: return "globe"
+        case .transfer: return "monitor-smartphone"
+        case .cleaner: return "sparkles"
         }
     }
     var module: String {
@@ -61,7 +68,7 @@ enum ToolAction: Hashable, CaseIterable, Identifiable {
         case .menu: return "通用"; case .clipboard: return "快捷剪贴板"
         case .capture, .regionOCR, .pins: return "截图与贴图"
         case .regionTranslation, .selectionTranslation, .translate: return "本机翻译"; case .todo,.notes: return "待办与笔记"; case .recording,.audioRecording: return "录屏与录音"; case .proxy: return "网络代理"; case .transfer: return "局域网快传"
-        case .cleaner: return "空间清理"; case .fanControl: return "风扇与散热"
+        case .cleaner: return "空间清理"
         }
     }
     var initial: KeyChord? {

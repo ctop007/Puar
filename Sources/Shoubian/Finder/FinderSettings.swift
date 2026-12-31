@@ -135,7 +135,7 @@ struct FinderSettings: View {
         VStack(alignment: .leading, spacing: 14) {
             PreferenceCard {
                 PreferenceRow("访达扩展", detail: model.systemEnabled ? nil : "请在系统设置中启用「Puar 右键助手」",
-                              icon: "macwindow") {
+                              icon: "app-window-mac") {
                     if model.systemEnabled { HandworkBadge(text: "已启用", tone: .accent, dot: true) }
                     Button("管理扩展…") { FIFinderSyncController.showExtensionManagementInterface() }
                         .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
@@ -169,13 +169,13 @@ struct FinderSettings: View {
             VStack(spacing: 0) {
                 PreferenceSwitch(title: "拷贝路径", icon: "link", enabled: model.flag(\.copyPaths))
                 PreferenceRule()
-                PreferenceSwitch(title: "复制文件名", icon: "doc.on.doc", enabled: model.flag(\.copyNames))
+                PreferenceSwitch(title: "复制文件名", icon: "files", enabled: model.flag(\.copyNames))
                 PreferenceRule()
-                PreferenceSwitch(title: "指定软件打开", icon: "macwindow", enabled: model.flag(\.openWith))
+                PreferenceSwitch(title: "指定软件打开", icon: "app-window-mac", enabled: model.flag(\.openWith))
                 PreferenceRule()
-                PreferenceSwitch(title: "新建文件", icon: "document.badge.plus", enabled: model.flag(\.newFile))
+                PreferenceSwitch(title: "新建文件", icon: "file-plus", enabled: model.flag(\.newFile))
                 PreferenceRule()
-                PreferenceSwitch(title: "快传到手机", icon: "iphone.radiowaves.left.and.right", enabled: model.flag(\.sendToPhone))
+                PreferenceSwitch(title: "快传到手机", icon: "monitor-smartphone", enabled: model.flag(\.sendToPhone))
             }.disabled(!model.preferences.enabled)
         }
     }
@@ -236,7 +236,7 @@ struct FinderSettings: View {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 24, height: 24)
                     .accessibilityHidden(true)
             } else {
-                Image(systemName: "questionmark.app.dashed").frame(width: 24).foregroundStyle(HandworkStyle.warningInk)
+                HandworkIcon("circle-help", size: 16).frame(width: 24).foregroundStyle(HandworkStyle.warningInk)
                     .accessibilityHidden(true)
             }
             Text(verbatim: app.name).font(HandworkStyle.rowTitle).lineLimit(1).truncationMode(.middle)
@@ -259,7 +259,7 @@ struct FinderSettings: View {
                 }
                 Button("从列表移除", role: .destructive) { model.remove(app.id) }
             } label: {
-                Image(systemName: "ellipsis").frame(width: 24, height: 24).contentShape(Rectangle())
+                HandworkIcon("ellipsis", size: 13.5).frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
             .help("排序或移除").accessibilityLabel("\(app.name) 的更多操作")

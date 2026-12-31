@@ -573,8 +573,10 @@ final class ClipboardTests: XCTestCase {
         controller.setPreference(ClipSnippetFilterStyle.sideIcons.rawValue, key: ClipPref.snippetFilterStyle)
         XCTAssertEqual(controller.snippetFilterStyle, .sideIcons)
         XCTAssertEqual(SnippetGroupIcon.symbol(for: "AI相关"), "sparkles")
-        XCTAssertEqual(SnippetGroupIcon.symbol(for: "密码相关"), "key.fill")
-        XCTAssertEqual(SnippetGroupIcon.symbol(for: "服务器命令相关"), "terminal.fill")
+        XCTAssertEqual(SnippetGroupIcon.symbol(for: "密码相关"), "key-round")
+        XCTAssertEqual(SnippetGroupIcon.symbol(for: "服务器命令相关"), "terminal")
+        XCTAssertTrue(Lucide.contains(SnippetGroupIcon.symbol(for: "密码相关")))
+        XCTAssertTrue(Lucide.contains(SnippetGroupIcon.symbol(for: "服务器命令相关")))
 
         // 验证纤细滚动条安装器将滚动视图设为悬浮无轨细条。
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))

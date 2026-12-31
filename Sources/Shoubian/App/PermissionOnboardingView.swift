@@ -54,9 +54,9 @@ enum PermissionGuideStep: Int, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .accessibility: "hand.raised.fill"
-        case .screenCapture: "display"
-        case .microphone: "mic.fill"
+        case .accessibility: "shield-check"
+        case .screenCapture: "monitor"
+        case .microphone: "mic"
         }
     }
 
@@ -172,6 +172,7 @@ struct PermissionOnboardingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(HandworkStyle.canvas.ignoresSafeArea())
         .tint(HandworkStyle.accent)
+        .handworkSlimScrollbars()
         .onAppear { login.refresh() }
         .onDisappear { autoAdvanceTask?.cancel() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -231,8 +232,7 @@ struct PermissionOnboardingView: View {
                                     .fill(granted ? HandworkStyle.accent : (selected ? HandworkStyle.softAccent : HandworkStyle.canvas))
                                     .frame(width: 20, height: 20)
                                 if granted {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 10, weight: .bold))
+                                    HandworkIcon("check", size: 10, weight: .bold)
                                         .foregroundStyle(HandworkStyle.onAccent)
                                 } else {
                                     Text("\(step.rawValue + 1)")
@@ -275,8 +275,7 @@ struct PermissionOnboardingView: View {
                     ZStack {
                         HandworkStyle.shape(12)
                             .fill(granted ? HandworkStyle.softAccent : HandworkStyle.warningSoft)
-                        Image(systemName: granted ? "checkmark.shield.fill" : step.icon)
-                            .font(.system(size: 20, weight: .semibold))
+                        HandworkIcon(granted ? "shield-check" : step.icon, size: 20, weight: .semibold)
                             .foregroundStyle(granted ? HandworkStyle.inkAccent : HandworkStyle.warningInk)
                     }
                     .frame(width: 44, height: 44)
@@ -324,7 +323,7 @@ struct PermissionOnboardingView: View {
                                 autoAdvanceTask?.cancel()
                                 currentStep = next
                             } label: {
-                                Label("继续设置\(next.shortTitle)", systemImage: "arrow.right")
+                                HandworkLabel("继续设置\(next.shortTitle)", icon: "arrow-right")
                             }
                             .buttonStyle(HandworkPrimaryButtonStyle())
                         }
@@ -332,7 +331,7 @@ struct PermissionOnboardingView: View {
                         Button {
                             triggerPermission(for: step)
                         } label: {
-                            Label(primaryButtonTitle(for: step), systemImage: step == .microphone && state.microphone == .notDetermined ? "checkmark.circle" : "gearshape")
+                            HandworkLabel(primaryButtonTitle(for: step), icon: step == .microphone && state.microphone == .notDetermined ? "circle-check" : "settings")
                         }
                         .buttonStyle(HandworkPrimaryButtonStyle())
                         .disabled(step == .microphone && (requestingMicrophone || grant == .restricted))
@@ -367,8 +366,7 @@ struct PermissionOnboardingView: View {
                     Circle()
                         .fill(HandworkStyle.softAccent)
                         .frame(width: 60, height: 60)
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 30, weight: .semibold))
+                    HandworkIcon("badge-check", size: 28, weight: .semibold)
                         .foregroundStyle(HandworkStyle.inkAccent)
                 }
                 Text("系统权限已就绪")
@@ -392,7 +390,7 @@ struct PermissionOnboardingView: View {
                     detail: login.requiresApproval
                         ? "已登记登录项，需在系统「登录项与扩展」中允许"
                         : "登录后在菜单栏启动",
-                    icon: "power.circle"
+                    icon: "power"
                 ) {
                     if login.requiresApproval {
                         Button("去允许") { login.openSystemLoginItems() }

@@ -23,7 +23,8 @@ final class PinCollection: ObservableObject {
         self.library = library ?? LocalStorageSummary.pinsDirectory
     }
 
-    func add(_ snapshot: RegionSnapshot) {
+    @discardableResult
+    func add(_ snapshot: RegionSnapshot) -> PinnedImage {
         let pin = PinnedImage(snapshot, index: next, defaults: defaults)
         next += 1
         pin.collection = self
@@ -31,6 +32,57 @@ final class PinCollection: ObservableObject {
         pin.closed = { [weak self, weak pin] in self?.pins.removeAll { $0 === pin }; self?.refresh() }
         pins.append(pin)
         pin.reveal()
+        return pin
+    }
+
+    /// 将单张位图直接创建为悬浮贴图，居中显示在目标显示器上；超出可视区时等比缩放到屏内并保留原始 1:1 尺寸基准。
+    @discardableResult
+    func pin(image: CGImage, on screen: NSScreen? = nil) -> PinnedImage? {
+        guard let targetScreen = screen
+            ?? NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+            ?? NSScreen.main else { return nil }
+        let scale = max(1, targetScreen.backingScaleFactor)
+        let actualSize = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        let visible = targetScreen.visibleFrame
+        let existingCount = pins.filter { !$0.hidden && !$0.collapsed && $0.screenID == targetScreen.captureDisplayID }.count
+        let offset = CGFloat(existingCount % 8) * 16
+        let rawFrame = CGRect(
+            x: visible.midX - actualSize.width / 2 + offset,
+            y: visible.midY - actualSize.height / 2 - offset,
+            width: actualSize.width,
+            height: actualSize.height
+        )
+        let pin = add(RegionSnapshot(image: image, frame: rawFrame))
+        let maxW = max(160, visible.width * 0.82)
+        let maxH = max(160, visible.height * 0.82)
+        if pin.imageFrame.width > maxW || pin.imageFrame.height > maxH {
+            let factor = min(maxW / pin.imageFrame.width, maxH / pin.imageFrame.height)
+            pin.zoom(by: factor)
+        }
+        return pin
+    }
+
+    /// 将图片原始字节解码为已应用方向信息的 CGImage，供剪贴板图片贴图复用。
+    nonisolated static func decodeImage(_ data: Data) -> CGImage? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let orientation = properties?[kCGImagePropertyOrientation] as? Int ?? 1
+        if orientation != 1,
+           let w = properties?[kCGImagePropertyPixelWidth] as? Int,
+           let h = properties?[kCGImagePropertyPixelHeight] as? Int,
+           w > 0, h > 0,
+           let transformed = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: max(w, h),
+               kCGImageSourceShouldCacheImmediately: true
+           ] as CFDictionary) {
+            return transformed
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 
     func copy(_ pin: PinnedImage) -> Bool {
@@ -189,7 +241,7 @@ final class PinCollection: ObservableObject {
             strip.hidesOnDeactivate = false; strip.isReleasedWhenClosed = false
             strip.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary]
             strip.contentView = NSHostingView(rootView:Button { hidden.forEach { $0.reveal() } } label: {
-                Label("\(hidden.count)", systemImage:"pin.fill")
+                HandworkLabel("\(hidden.count)", icon: "pin", size: 12)
             }.help("展开折叠的贴图"))
             strip.setFrame(r,display:true); strip.orderFrontRegardless(); strips.append(strip)
         }
@@ -203,7 +255,7 @@ struct PinManager: View {
     var body: some View {
         VStack(spacing: 0) {
             if collection.pins.isEmpty {
-                HandworkEmptyState(symbol: "pin", title: "暂无贴图", detail: "框选截图后选择“贴图”。")
+                HandworkEmptyState(symbol: "pin", title: "暂无贴图", detail: "框选截图或从剪贴板图片中选择“贴图到桌面”。")
                     .frame(maxHeight: .infinity)
             } else {
                 GeometryReader { geometry in
@@ -222,7 +274,7 @@ struct PinManager: View {
             HandworkDivider()
             HStack(spacing: 7) {
                 Button { collection.openImages(from: owner(), inLibrary: true) } label: {
-                    Label("打开贴图库…", systemImage: "folder")
+                    HandworkLabel("打开贴图库…", icon: "folder")
                 }.buttonStyle(HandworkSecondaryButtonStyle())
                 Spacer(minLength: 0)
                 if !collection.pins.isEmpty {
@@ -237,6 +289,7 @@ struct PinManager: View {
         }
         .frame(minWidth: 340, minHeight: 185)
         .foregroundStyle(HandworkStyle.textPrimary).tint(HandworkStyle.accent)
+        .handworkSlimScrollbars()
     }
 }
 
@@ -319,10 +372,10 @@ private struct PinGalleryCard: View {
             HStack(spacing: 5) {
                 Text(verbatim: item.pin.name).font(HandworkStyle.cardTitle).monospacedDigit().lineLimit(1)
                 Spacer(minLength: 0)
-                if item.writing { HandworkBadge(text: "保存中", icon: "arrow.down.circle") }
-                else if item.editing { HandworkBadge(text: "标注中", icon: "pencil.tip") }
-                else if item.hidden { HandworkBadge(text: "已隐藏", icon: "eye.slash") }
-                else if item.collapsed { HandworkBadge(text: "已折叠", icon: "rectangle.compress.vertical", tone: .warning) }
+                if item.writing { HandworkBadge(text: "保存中", icon: "circle-arrow-down") }
+                else if item.editing { HandworkBadge(text: "标注中", icon: "pen-tool") }
+                else if item.hidden { HandworkBadge(text: "已隐藏", icon: "eye-off") }
+                else if item.collapsed { HandworkBadge(text: "已折叠", icon: "fold-vertical", tone: .warning) }
             }
             HStack(spacing: 4) {
                 HandworkBadge(text: item.pixels)
@@ -339,8 +392,8 @@ private struct PinGalleryCard: View {
             HStack(spacing: 3) {
                 Button(action: item.pin.annotate) {
                     ViewThatFits(in: .horizontal) {
-                        Label(item.editTitle, systemImage: "pencil.tip").fixedSize()
-                        Image(systemName: "pencil.tip")
+                        HandworkLabel(item.editTitle, icon: "pen-tool", size: 12).fixedSize()
+                        HandworkIcon("pen-tool", size: 12.5)
                     }
                 }
                 .buttonStyle(HandworkSecondaryButtonStyle()).accessibilityLabel(item.editTitle).help(item.editTitle)
@@ -352,7 +405,7 @@ private struct PinGalleryCard: View {
                 Button {
                     copyFeedback = copy() ? UUID() : nil
                 } label: {
-                    Image(systemName: copyFeedback == nil ? "doc.on.doc" : "checkmark")
+                    HandworkIcon(copyFeedback == nil ? "copy" : "check", size: 12.5)
                         .foregroundStyle(copyFeedback == nil ? HandworkStyle.textSecondary : HandworkStyle.inkAccent)
                 }
                 .buttonStyle(HandworkGhostIconButtonStyle())
@@ -362,7 +415,7 @@ private struct PinGalleryCard: View {
                 .help(item.editing ? "完成标注后可复制图片" : (copyFeedback == nil ? "复制图片" : "已复制"))
                 .accessibilityLabel("复制图片").accessibilityValue(copyFeedback == nil ? "" : "已复制")
                 Button(role: .destructive, action: item.pin.requestClose) {
-                    Image(systemName: "xmark").foregroundStyle(HandworkStyle.dangerInk)
+                    HandworkIcon("x", size: 12.5).foregroundStyle(HandworkStyle.dangerInk)
                 }
                 .buttonStyle(HandworkGhostIconButtonStyle())
                 .disabled(item.writing)
@@ -386,7 +439,7 @@ private struct PinGalleryCard: View {
             if recognizing {
                 ProgressView().controlSize(.mini)
             } else {
-                Image(systemName: extracted ? "checkmark" : "text.viewfinder")
+                HandworkIcon(extracted ? "check" : "scan-text", size: 12.5)
                     .foregroundStyle(extracted ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
             }
         }

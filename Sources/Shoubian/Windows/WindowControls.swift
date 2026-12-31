@@ -63,7 +63,7 @@ struct WindowOptions: View {
                             Button(app.localizedName ?? app.bundleIdentifier ?? "") { manager.ignore(app) }
                         }
                     } label: {
-                        Label("添加应用", systemImage: "plus").labelStyle(.titleAndIcon)
+                        HandworkLabel("添加应用", icon: "plus", size: 12).labelStyle(.titleAndIcon)
                     }
                     .menuStyle(.borderlessButton).fixedSize()
                     .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.inkAccent)
@@ -72,7 +72,7 @@ struct WindowOptions: View {
                 ForEach(manager.ignored.sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending },
                         id: \.key) { entry in
                     HStack(spacing: 8) {
-                        Image(systemName: "app.dashed").accessibilityHidden(true)
+                        HandworkIcon("square-dashed", size: 13.5).accessibilityHidden(true)
                         Text(verbatim: entry.value).lineLimit(1).truncationMode(.middle).help(entry.value)
                         Spacer()
                         Button("取消忽略") { manager.include(entry.key) }
@@ -224,11 +224,11 @@ private struct WindowLayoutTile: View {
             }
             .overlay(alignment: .topTrailing) {
                 if error != nil {
-                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(HandworkStyle.warningInk)
-                        .font(HandworkStyle.micro).padding(4)
+                    HandworkIcon("circle-alert", size: 11).foregroundStyle(HandworkStyle.warningInk)
+                        .padding(4)
                 } else if active && !compact {
-                    Image(systemName: chord == nil ? "plus" : "pencil").foregroundStyle(HandworkStyle.inkAccent)
-                        .font(HandworkStyle.micro).padding(5)
+                    HandworkIcon(chord == nil ? "plus" : "pencil", size: 10.5).foregroundStyle(HandworkStyle.inkAccent)
+                        .padding(5)
                 }
             }
             .contentShape(shape)
@@ -254,7 +254,7 @@ struct WindowCommandMenu: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Button(action: model.escape) {
-                    Label("窗口管理", systemImage: "chevron.left")
+                    HandworkLabel("窗口管理", icon: "chevron-left", size: 12.5, weight: .semibold)
                 }
                 .buttonStyle(.plain).accessibilityLabel(model.backLabel).fixedSize()
                 Spacer(minLength: 0)
@@ -331,7 +331,7 @@ private struct WindowLayoutGlyph: View {
                 }
             }
             func symbol(_ name: String, in rect: CGRect, color: Color) {
-                var image = context.resolve(Image(systemName: name))
+                var image = context.resolve(Lucide.image(name, size: max(8, min(rect.width, rect.height)), weight: .semibold, exactCanvas: true))
                 image.shading = .color(color)
                 context.draw(image, in: rect)
             }
@@ -343,14 +343,14 @@ private struct WindowLayoutGlyph: View {
                 pane(left, active: !toRight)
                 pane(right, active: toRight)
                 let target = toRight ? right : left
-                symbol(toRight ? "arrow.right" : "arrow.left", in: target.insetBy(dx: width * 0.18, dy: target.height * 0.2),
+                symbol(toRight ? "arrow-right" : "arrow-left", in: target.insetBy(dx: width * 0.18, dy: target.height * 0.2),
                        color: HandworkStyle.onAccent)
             } else if command == .restore {
                 let rear = CGRect(x: area.minX, y: area.minY, width: area.width * 0.77, height: area.height * 0.76)
                 pane(rear)
                 let front = rear.offsetBy(dx: area.width - rear.width, dy: area.height - rear.height)
                 pane(front, active: true)
-                symbol("arrow.uturn.backward", in: front.insetBy(dx: front.width * 0.24, dy: front.height * 0.18),
+                symbol("undo-2", in: front.insetBy(dx: front.width * 0.24, dy: front.height * 0.18),
                        color: HandworkStyle.onAccent)
             } else {
                 pane(area)

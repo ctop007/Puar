@@ -9,13 +9,12 @@ package enum FinderMenu {
     private static var symbolCache = [String: NSImage]()
 
     private static func menuSymbol(_ name: String, appearance: NSAppearance) -> NSImage? {
+        let canonical = LucideIconCatalog.canonicalName(for: name)
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let cacheKey = "\(name)|\(isDark ? "dark" : "light")"
+        let cacheKey = "\(canonical)|\(isDark ? "dark" : "light")"
         if let cached = symbolCache[cacheKey] { return cached }
         return autoreleasepool {
-            let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
-            guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(config) else { return nil }
+            guard let symbol = LucideIconCatalog.templateImage(canonical, size: 15.5, weight: .regular) else { return nil }
             // 访达跨进程接收菜单后可能直接显示位图。每次打开菜单时按当前外观写入前景色。
             let canvasSize = NSSize(width: 16, height: 16)
             let scale = 2
@@ -37,17 +36,7 @@ package enum FinderMenu {
             appearance.performAsCurrentDrawingAppearance {
                 NSGraphicsContext.current = context
                 context.imageInterpolation = .high
-                let sourceSize = symbol.size
-                let maxSide = max(sourceSize.width, sourceSize.height, 1)
-                let targetSide: CGFloat = 15
-                let factor = min(1, targetSide / maxSide)
-                let drawSize = NSSize(width: sourceSize.width * factor, height: sourceSize.height * factor)
-                let drawRect = NSRect(
-                    x: (canvasSize.width - drawSize.width) / 2,
-                    y: (canvasSize.height - drawSize.height) / 2,
-                    width: drawSize.width,
-                    height: drawSize.height
-                )
+                let drawRect = NSRect(x: 0.25, y: 0.25, width: 15.5, height: 15.5)
                 symbol.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1)
                 NSColor.labelColor.setFill()
                 NSRect(origin: .zero, size: canvasSize).fill(using: .sourceIn)
@@ -82,9 +71,9 @@ package enum FinderMenu {
             return entry.submenu!
         }
         if preferences.copyPaths { add("拷贝路径", "link", .copyPaths, to: menu) }
-        if preferences.copyNames { add("复制文件名", "document.on.document", .copyNames, to: menu) }
+        if preferences.copyNames { add("复制文件名", "files", .copyNames, to: menu) }
         if preferences.sendToPhone, !selection.isContainer {
-            add("快传到手机", "iphone.radiowaves.left.and.right", .perform(.sendToPhone), to: menu)
+            add("快传到手机", "monitor-smartphone", .perform(.sendToPhone), to: menu)
         }
         if preferences.openWith {
             func addApp(_ app: FinderApplication, to parent: NSMenu) {
@@ -99,18 +88,18 @@ package enum FinderMenu {
             for app in preferences.applications where app.pinned { addApp(app, to: menu) }
             let other = preferences.applications.filter { !$0.pinned }
             if other.isEmpty {
-                add("指定软件打开…", "macwindow", .perform(.chooseApplication), to: menu)
+                add("指定软件打开…", "app-window-mac", .perform(.chooseApplication), to: menu)
             } else {
-                let apps = submenu("指定软件打开", "macwindow")
+                let apps = submenu("指定软件打开", "app-window-mac")
                 for app in other { addApp(app, to: apps) }
                 apps.addItem(.separator())
                 add("其他软件…", "ellipsis", .perform(.chooseApplication), to: apps)
             }
         }
         if preferences.newFile, !preferences.templates.isEmpty, selection.creationDirectory != nil {
-            let files = submenu("新建文件", "document.badge.plus")
+            let files = submenu("新建文件", "file-plus")
             for type in FinderFileTemplate.allCases where preferences.templates.contains(type) {
-                add("\(type.title) (.\(type.rawValue))", "document", .perform(.create(type)), to: files)
+                add("\(type.title) (.\(type.rawValue))", "file-text", .perform(.create(type)), to: files)
             }
         }
         return menu.items.isEmpty ? nil : menu

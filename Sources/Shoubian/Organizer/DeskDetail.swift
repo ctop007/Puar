@@ -73,20 +73,20 @@ struct DeskDetail: View {
                 .help(record.title).textSelection(.enabled).accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 2) {
-                Button { model.beginEditing(record) } label: { Image(systemName: "pencil") }
+                Button { model.beginEditing(record) } label: { HandworkIcon("pencil", size: 13) }
                     .help("编辑（选中列表项后按回车）").accessibilityLabel("编辑")
                 if record.kind == .note {
                     Button(action: copyMarkdown) {
-                        Image(systemName: copiedAt == nil ? "doc.on.doc" : "checkmark")
+                        HandworkIcon(copiedAt == nil ? "copy" : "check", size: 13)
                             .foregroundStyle(copiedAt == nil ? HandworkStyle.textSecondary : HandworkStyle.inkAccent)
                     }
                     .help(copiedAt == nil ? "复制全文 Markdown" : "已复制全文")
                     .accessibilityLabel("复制 Markdown").accessibilityValue(copiedAt == nil ? "" : "已复制")
-                    Button { model.export(markdown: true, note: record) } label: { Image(systemName: "square.and.arrow.up") }
+                    Button { model.export(markdown: true, note: record) } label: { HandworkIcon("upload", size: 13) }
                         .help("导出这篇笔记为 Markdown").accessibilityLabel("导出这篇笔记")
                 }
                 Button(role: .destructive) { model.delete(record) } label: {
-                    Image(systemName: "trash").foregroundStyle(HandworkStyle.dangerInk)
+                    HandworkIcon("trash-2", size: 13).foregroundStyle(HandworkStyle.dangerInk)
                         .frame(width: 24, height: 24)
                         .background(deleteHovered ? HandworkStyle.dangerSoft : .clear,
                                     in: HandworkStyle.shape(HandworkStyle.Radius.button))
@@ -108,7 +108,7 @@ struct DeskDetail: View {
             if record.kind == .todo {
                 if record.completed != nil {
                     DeskDetailDate(date: dateBinding(\.completed), isCompletion: true)
-                    DeskPill(title: "恢复待办", icon: "arrow.uturn.backward") { model.complete(record.id) }
+                    DeskPill(title: "恢复待办", icon: "undo-2") { model.complete(record.id) }
                 }
                 if record.completed == nil || record.scheduled != nil {
                     DeskDetailDate(date: dateBinding(\.scheduled))
@@ -130,7 +130,7 @@ struct DeskDetail: View {
                 }
             } else {
                 let updated = record.updated.formatted(.dateTime.month().day().hour().minute())
-                HandworkBadge(text: updated, icon: "clock.arrow.circlepath")
+                HandworkBadge(text: updated, icon: "history")
                     .frame(minHeight: 23)
                     .help("更新时间：" + record.updated.formatted(date: .long, time: .shortened))
                     .accessibilityLabel("更新时间，" + updated)
@@ -152,7 +152,7 @@ struct DeskDetail: View {
                     linkDraft = record.noteIDs
                     newTitle = ""
                     showLinks = true
-                } label: { Image(systemName: "plus") }
+                } label: { HandworkIcon("plus", size: 12.5) }
                 .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                 .accessibilityLabel("添加关联笔记").help("添加关联笔记")
                 .popover(isPresented: $showLinks) { linkControls }
@@ -175,14 +175,14 @@ struct DeskDetail: View {
     }
 
     private func chevron(_ id: UUID) -> some View {
-        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+        HandworkIcon("chevron-right", size: 10.5, weight: .semibold)
             .foregroundStyle(HandworkStyle.textSecondary).rotationEffect(.degrees(expanded.contains(id) ? 90 : 0))
             .accessibilityHidden(true)
     }
 
     private func linkTitle(_ title: String, icon: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: icon).font(.system(size: 13, weight: .medium))
+            HandworkIcon(icon, size: 13, weight: .medium)
                 .foregroundStyle(HandworkStyle.inkAccent).frame(width: 24, height: 24)
                 .background(HandworkStyle.softAccent, in: HandworkStyle.shape(HandworkStyle.Radius.small))
                 .accessibilityHidden(true)
@@ -198,13 +198,13 @@ struct DeskDetail: View {
                     Button { toggle(note.id) } label: {
                         HStack(spacing: 6) {
                             chevron(note.id)
-                            linkTitle(note.title, icon: "doc.text")
+                            linkTitle(note.title, icon: "file-text")
                         }.contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityLabel(note.title)
                     .accessibilityValue(expanded.contains(note.id) ? "已展开" : "已折叠")
                     if expanded.contains(note.id) {
-                        DeskPill(title: "打开笔记", icon: "arrow.up.right", accented: true) { open(note) }
+                        DeskPill(title: "打开笔记", icon: "arrow-up-right", accented: true) { open(note) }
                             .fixedSize().transition(.opacity)
                     }
                 }
@@ -222,8 +222,8 @@ struct DeskDetail: View {
                 HStack(spacing: 8) {
                     Button { open(task) } label: {
                         HStack(spacing: 6) {
-                            linkTitle(task.title, icon: task.completed == nil ? "circle" : "checkmark.circle.fill")
-                            Image(systemName: "arrow.up.right").font(HandworkStyle.caption)
+                            linkTitle(task.title, icon: task.completed == nil ? "circle" : "circle-check-big")
+                            HandworkIcon("arrow-up-right", size: 11.5)
                                 .foregroundStyle(HandworkStyle.textSecondary).accessibilityHidden(true)
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel(task.title)

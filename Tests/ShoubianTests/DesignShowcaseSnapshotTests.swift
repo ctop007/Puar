@@ -235,9 +235,9 @@ final class DesignShowcaseSnapshotTests: XCTestCase {
         XCTAssertTrue(app.navigate(to: .home))
         try await captureWorkspace("command-palette", ready: openCommandPalette)
 
-        for (name, tasks) in [("tools", false), ("tasks", true)] {
-            menu.selectTasks(tasks)
-            if tasks {
+        for (name, tab) in [("tools", MenuTab.toolbox), ("transfer", MenuTab.transfer)] {
+            menu.selectTab(tab)
+            if tab == .toolbox {
                 let id = try XCTUnwrap(desk.recent.last?.id)
                 desk.complete(id)
                 XCTAssertEqual(desk.undoID, id)

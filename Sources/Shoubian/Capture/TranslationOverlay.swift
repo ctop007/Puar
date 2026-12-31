@@ -102,9 +102,11 @@ private struct TranslatedScroll: NSViewRepresentable {
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         scroll.documentView = document
+        HandworkSlimScrollInstaller.apply(to: scroll)
         return scroll
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        HandworkSlimScrollInstaller.apply(to: scroll)
         document.display(blocks, in: size, original: original, previewing: previewing, rtl: rtl)
     }
 }
@@ -177,7 +179,7 @@ struct TranslationOverlay: View {
             if model.phase == .working || model.phase == .recognizing {
                 TranslationSpinner()
             } else {
-                Image(systemName: "exclamationmark.circle").foregroundStyle(HandworkStyle.warning).accessibilityHidden(true)
+                HandworkIcon("circle-alert", size: 13).foregroundStyle(HandworkStyle.warning).accessibilityHidden(true)
             }
             Text(verbatim: statusMessage).multilineTextAlignment(.center)
         }
@@ -196,7 +198,7 @@ struct TranslationOverlay: View {
     private var copyPill: some View {
         let succeeded = desktop.copyNotice == "已复制"
         let tint = succeeded ? HandworkStyle.accent : HandworkStyle.danger
-        return Label(desktop.copyNotice, systemImage: succeeded ? "checkmark" : "exclamationmark.circle")
+        return HandworkLabel(desktop.copyNotice, icon: succeeded ? "check" : "circle-alert", size: 11, weight: .semibold)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(succeeded ? HandworkStyle.inkAccent : HandworkStyle.dangerInk)
             .padding(.horizontal, 9).padding(.vertical, 4)
@@ -209,7 +211,7 @@ struct TranslationOverlay: View {
 
 struct TranslationToolbar: View {
     // 原生菜单按钮会直接朗读图像描述。
-    private static let moreIcon = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "更多操作") ?? NSImage()
+    private static let moreIcon = Lucide.nsImage("ellipsis", size: 13.5, weight: .medium, accessibilityDescription: "更多操作")
     @ObservedObject var desktop: DesktopTranslation
     @ObservedObject var model: TranslationModel
     let copyAll: () -> Void
@@ -224,15 +226,14 @@ struct TranslationToolbar: View {
         HStack(spacing: 3) {
             HStack(spacing: 1) {
                 languagePicker("原文语言", selection: $desktop.source, automatic: "自动识别")
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 9, weight: .medium)).foregroundStyle(HandworkStyle.textSecondary)
+                HandworkIcon("arrow-right", size: 9.5, weight: .medium).foregroundStyle(HandworkStyle.textSecondary)
                     .accessibilityHidden(true)
                 languagePicker("目标语言", selection: $desktop.target, automatic: "自动选择")
             }
             .background(HandworkStyle.surfaceElevated, in: HandworkStyle.shape(7))
             HandworkDivider(vertical: true).frame(height: 15).padding(.horizontal, 2)
             Button { desktop.showsOriginal.toggle() } label: {
-                Label(desktop.showsOriginal ? "显示译文" : "显示原图", systemImage: desktop.showsOriginal ? "text.alignleft" : "photo")
+                HandworkLabel(desktop.showsOriginal ? "显示译文" : "显示原图", icon: desktop.showsOriginal ? "align-left" : "image", size: 12)
                     .foregroundStyle(desktop.showsOriginal ? HandworkStyle.inkAccent : HandworkStyle.textPrimary)
                     .padding(.horizontal, 7)
             }
@@ -240,11 +241,11 @@ struct TranslationToolbar: View {
                         in: HandworkStyle.shape(HandworkStyle.Radius.button))
             .disabled(desktop.original.isEmpty)
             let copyingOriginal = desktop.showsOriginal || desktop.isPreviewingRecognizedText
-            Button(action: copyAll) { Image(systemName: "doc.on.doc") }
+            Button(action: copyAll) { HandworkIcon("copy", size: 12.5) }
                 .disabled(desktop.visibleBlocks.isEmpty)
                 .accessibilityLabel(copyingOriginal ? "复制原文" : "复制译文")
                 .help(copyingOriginal ? "复制全部原文" : "复制全部译文")
-            Button(action: desktop.retry) { Image(systemName: "arrow.clockwise") }
+            Button(action: desktop.retry) { HandworkIcon("refresh-cw", size: 12.5) }
                 .disabled(model.phase == .recognizing || model.phase == .working)
                 .accessibilityLabel("重试").help("重新翻译")
             Menu {
@@ -273,7 +274,7 @@ struct TranslationToolbar: View {
                     TranslationSettings(close: { settingsOpen = false }).frame(width: 430, height: 370)
                 }
             Button(action: close) {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                HandworkIcon("x", size: 11.5, weight: .semibold)
                     .foregroundStyle(closeHovered ? HandworkStyle.dangerInk : HandworkStyle.textSecondary)
                     .frame(width: 24, height: 24)
                     .background(closeHovered ? HandworkStyle.dangerSoft : .clear, in: HandworkStyle.shape(8))

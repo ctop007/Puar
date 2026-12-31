@@ -19,7 +19,7 @@ enum ClipSnippetFilterStyle: String, CaseIterable {
     }
 }
 
-/// 为片段分组的侧边图标栏提供语义清晰的 SF Symbol 图标映射。
+/// 为片段分组的侧边图标栏提供语义清晰的统一 Lucide 图标映射。
 enum SnippetGroupIcon {
     static func symbol(for name: String) -> String {
         let lower = name.lowercased()
@@ -27,27 +27,27 @@ enum SnippetGroupIcon {
             return "sparkles"
         }
         if lower.contains("密码") || lower.contains("账号") || lower.contains("key") || lower.contains("token") || lower.contains("密钥") {
-            return "key.fill"
+            return "key-round"
         }
         if lower.contains("服务器") || lower.contains("命令") || lower.contains("终端") || lower.contains("脚本") || lower.contains("shell") || lower.contains("ssh") {
-            return "terminal.fill"
+            return "terminal"
         }
         if lower.contains("常用") || lower.contains("收藏") || lower.contains("置顶") {
-            return "star.fill"
+            return "star"
         }
         if lower.contains("flutter") || lower.contains("代码") || lower.contains("开发") || lower.contains("swift") || lower.contains("包") || lower.contains("安卓") || lower.contains("ios") {
-            return "chevron.left.forwardslash.chevron.right"
+            return "code-xml"
         }
         if lower.contains("个人") || lower.contains("私") || lower.contains("我的") {
-            return "person.fill"
+            return "user"
         }
         if lower.contains("科技") || lower.contains("公司") || lower.contains("工作") || lower.contains("项目") || lower.contains("团队") {
-            return "building.2.fill"
+            return "building-2"
         }
         if lower.contains("链接") || lower.contains("网址") || lower.contains("url") {
             return "link"
         }
-        return "folder.fill"
+        return "folder"
     }
 }
 

@@ -45,8 +45,7 @@ struct RelayNodePicker: View {
                     ForEach(visible) { node in
                         let isSelected = selection.selected.contains(node.id)
                         HStack(spacing: 6) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 13))
+                            HandworkIcon(isSelected ? "circle-check-big" : "circle", size: 13)
                                 .foregroundStyle(isSelected ? HandworkStyle.accent : HandworkStyle.textTertiary)
                             Text(verbatim: node.name)
                                 .font(HandworkStyle.bodyFont)
@@ -61,7 +60,7 @@ struct RelayNodePicker: View {
                                     .foregroundStyle(ms < 120 ? HandworkStyle.inkAccent : (ms < 300 ? HandworkStyle.warningInk : HandworkStyle.dangerInk))
                                     .fixedSize()
                             }
-                            Button { add([node.id]) } label: { Label("加入" + node.name, systemImage: "plus") }
+                            Button { add([node.id]) } label: { HandworkLabel("加入" + node.name, icon: "plus", size: 12) }
                                 .labelStyle(.iconOnly).buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small).help("加入节点")
                         }
                         .padding(.horizontal, 8).padding(.vertical, 5)
@@ -147,7 +146,7 @@ struct RelayPriorityTools: View {
             moveButton(.up)
             moveButton(.down)
             if allowsRemoval {
-                Button { ids.removeAll(where: selected.contains) } label: { Label("移出所选", systemImage: "minus.circle") }
+                Button { ids.removeAll(where: selected.contains) } label: { HandworkLabel("移出所选", icon: "circle-minus", size: 12) }
                     .help("移出所选").disabled(selected.isEmpty)
                 if showsClear {
                     Spacer(minLength: 0)
@@ -160,7 +159,7 @@ struct RelayPriorityTools: View {
     private func moveButton(_ move: RelayPriorityMove) -> some View {
         let next = move.apply(to: ids, selected: selected)
         let title = move == .up ? "上移" : "下移"
-        return Button { ids = next } label: { Label(title, systemImage: move == .up ? "arrow.up" : "arrow.down") }
+        return Button { ids = next } label: { HandworkLabel(title, icon: move == .up ? "arrow-up" : "arrow-down", size: 12) }
             .keyboardShortcut(move == .up ? .upArrow : .downArrow, modifiers: .option)
             .help(title).disabled(next == ids)
     }

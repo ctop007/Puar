@@ -58,6 +58,7 @@ struct ClipShelf: View {
                 }
             }
         }
+        .handworkSlimScrollbars()
     }
 
     private func cards(width: CGFloat, height: CGFloat) -> some View {
@@ -144,8 +145,7 @@ private struct ClipShelfCard: View {
 
     private func header(_ kind: ClipContentKind) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: kind.symbol)
-                .font(.system(size: 12, weight: .medium))
+            HandworkIcon(kind.symbol, size: 12.5, weight: .medium)
                 .accessibilityHidden(true)
             Text(verbatim: kind.title).font(.system(size: 11.5, weight: .semibold))
             Spacer(minLength: 4)
@@ -154,7 +154,7 @@ private struct ClipShelfCard: View {
                     if let sourceIcon, !hovered {
                         Image(nsImage: sourceIcon).resizable().scaledToFit().frame(width: 23, height: 23)
                     } else {
-                        Image(systemName: "ellipsis").font(.system(size: 12, weight: .semibold))
+                        HandworkIcon("ellipsis", size: 12.5, weight: .semibold)
                             .frame(width: 22, height: 19)
                             .background(Color(nsColor: ClipPalette.card).opacity(0.78), in: RoundedRectangle(cornerRadius: 6))
                     }

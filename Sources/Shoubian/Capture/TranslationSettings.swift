@@ -21,12 +21,13 @@ struct TranslationSettings: View {
                 }.padding(14)
             } else { fields }
         }
+        .handworkSlimScrollbars()
         .sheet(isPresented: $servicesOpen) {
             VStack(alignment: .leading) {
                 Text("AI 服务").font(.title2.weight(.semibold))
                 ScrollView { AIServiceSettings() }
                 HStack { Spacer(); Button("完成") { servicesOpen = false } }
-            }.padding(18).frame(width: 490, height: 400)
+            }.padding(18).frame(width: 490, height: 400).handworkSlimScrollbars()
         }
     }
 
@@ -59,7 +60,7 @@ struct TranslationSettings: View {
                 HStack(spacing: 10) {
                     Button {
                         if let manageServices { manageServices() } else { servicesOpen = true }
-                    } label: { Label("管理 AI 服务", systemImage: "slider.horizontal.3") }
+                    } label: { HandworkLabel("管理 AI 服务", icon: "sliders-horizontal") }
                         .buttonStyle(HandworkSecondaryButtonStyle())
                     if store.configuration.translationQueue.isEmpty {
                         Text(store.configuration.providers.isEmpty ? "请先添加服务" : "请至少启用一个服务")

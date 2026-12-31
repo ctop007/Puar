@@ -691,7 +691,7 @@ final class CaptureController: NSObject {
         let content = NSHostingView(rootView: Group {
             if savedFile != nil || recognizedText != nil {
                 HStack(spacing: 10) {
-                    Image(systemName: symbol ?? "checkmark.circle.fill").foregroundStyle(HandworkStyle.inkAccent)
+                    HandworkIcon(symbol ?? "circle-check-big", size: 14.5, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(text).font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.textPrimary)
@@ -723,7 +723,7 @@ final class CaptureController: NSObject {
                         lineWidth: HandworkStyle.hairline(screen.backingScaleFactor)).allowsHitTesting(false)
                 }
             } else if let symbol {
-                Label(text, systemImage: symbol)
+                HandworkLabel(text, icon: symbol, size: 13.5)
                     .font(HandworkStyle.rowTitle).foregroundStyle(HandworkStyle.inkAccent)
                     .padding(.horizontal, 16).padding(.vertical, 9)
                     .background(HandworkStyle.softAccent, in: Capsule())

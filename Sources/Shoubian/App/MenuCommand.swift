@@ -21,7 +21,7 @@ enum MenuCommand: Hashable {
         }
     }
 
-    var symbol: String { self == .workspace ? "macwindow" : command.symbol }
+    var symbol: String { self == .workspace ? "app-window-mac" : command.symbol }
 
     func rank(in search: CommandSearch, shortcut: String? = nil) -> Int? {
         if self == .quickTask || self == .workspace {

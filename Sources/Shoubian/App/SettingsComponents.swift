@@ -54,8 +54,7 @@ struct PreferenceRow<Control: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .medium))
+                HandworkIcon(icon, size: 13.5, weight: .medium)
                     .foregroundStyle(HandworkStyle.inkAccent)
                     .frame(width: 27, height: 27)
                     .background(HandworkStyle.softAccent, in: HandworkStyle.shape(HandworkStyle.Radius.button))
@@ -102,17 +101,17 @@ struct LocalStorageOverview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            usageRow("待办与笔记库", icon: "note.text", usage: summary?.organizer)
+            usageRow("待办与笔记库", icon: "notebook-text", usage: summary?.organizer)
             PreferenceRule()
-            usageRow("剪贴板历史库", icon: "list.clipboard", usage: summary?.clipboard)
+            usageRow("剪贴板历史库", icon: "clipboard-list", usage: summary?.clipboard)
             PreferenceRule()
-            usageRow("屏幕贴图库", icon: "photo.on.rectangle", usage: summary?.pins)
+            usageRow("屏幕贴图库", icon: "images", usage: summary?.pins)
                 .help(LocalStorageSummary.pinsDirectory.path)
             PreferenceRule()
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     Button { Task { await openDirectory() } } label: {
-                        Label("在访达中打开数据目录", systemImage: "folder")
+                        HandworkLabel("在访达中打开数据目录", icon: "folder", size: 12)
                     }
                     Spacer(minLength: 0)
                     Button { refreshID += 1 } label: {
@@ -120,7 +119,7 @@ struct LocalStorageOverview: View {
                             Text("刷新")
                         } icon: {
                             if isRefreshing { ProgressView().controlSize(.mini) }
-                            else { Image(systemName: "arrow.clockwise") }
+                            else { HandworkIcon("refresh-cw", size: 12) }
                         }
                     }
                     .disabled(isRefreshing)

@@ -2,20 +2,16 @@ import Darwin
 import Foundation
 import IOKit
 
-// ── AppleSMC 内核选择器与指令常量 ──
+// ── AppleSMC 内核选择器与只读指令常量 ──
 
 /// AppleSMC 用户态客户端内核方法选择器。
 let kSMCHandleYPCEvent: UInt32 = 2
 /// 读取指定 SMC 键值。
 let kSMCReadKey: UInt8 = 5
-/// 写入指定 SMC 键值（需 root 权限）。
-let kSMCWriteKey: UInt8 = 6
-/// 按索引查询 SMC 键名。
-let kSMCGetKeyFromIndex: UInt8 = 8
 /// 查询指定 SMC 键的数据长度与数据类型描述。
 let kSMCGetKeyInfo: UInt8 = 9
 
-/// AppleSMC 交互与硬件温控错误定义。
+/// AppleSMC 只读传感器查询错误定义。
 enum AppleSMCError: LocalizedError, Equatable, Sendable {
     case serviceNotFound
     case connectionFailed(kern_return_t)
@@ -23,9 +19,6 @@ enum AppleSMCError: LocalizedError, Equatable, Sendable {
     case smcError(result: UInt8, key: String)
     case keyNotFound(String)
     case unsupportedDataType(key: String, dataType: String)
-    case encodingFailed(key: String, dataType: String)
-    case noFansAvailable
-    case privilegeRequired
 
     var errorDescription: String? {
         switch self {
@@ -41,12 +34,6 @@ enum AppleSMCError: LocalizedError, Equatable, Sendable {
             return "当前机型不存在 SMC 键 \(key)。"
         case let .unsupportedDataType(key, dataType):
             return "SMC 键 \(key) 的数据类型 \(dataType) 暂不支持。"
-        case let .encodingFailed(key, dataType):
-            return "无法为 SMC 键 \(key) 编码 \(dataType) 类型数据。"
-        case .noFansAvailable:
-            return "当前 Mac 采用无风扇被动散热架构，无可调速风扇。"
-        case .privilegeRequired:
-            return "写入风扇转速需要管理员特权服务支持。"
         }
     }
 }
@@ -119,24 +106,7 @@ struct SMCKeyData: Sendable {
         }
     }
 
-    /// 将字节数组写入 32 字节固定缓冲区。
-    mutating func setBytes(_ source: [UInt8]) {
-        bytes = (
-            0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0
-        )
-        let count = min(source.count, 32)
-        guard count > 0 else { return }
-        withUnsafeMutableBytes(of: &bytes) { dst in
-            for idx in 0..<count {
-                dst[idx] = source[idx]
-            }
-        }
-    }
-
-    // ── FourCC 与 SMC 数据类型编解码 ──
+    // ── FourCC 与 SMC 只读数值解码 ──
 
     /// 将 4 字符 SMC 键名或类型名转换为大端 32 位无符号整数。
     static func fourCC(_ text: String) -> UInt32 {
@@ -246,102 +216,6 @@ struct SMCKeyData: Sendable {
         default:
             return nil
         }
-    }
-
-    /// 将目标浮点值按指定 SMC 数据类型编码为原始字节序列。
-    static func encodeNumericValue(
-        _ value: Double,
-        dataType: UInt32,
-        dataSize: UInt32,
-        preferBigEndianFloat: Bool = false
-    ) -> [UInt8]? {
-        guard value.isFinite else { return nil }
-
-        switch dataType {
-        case typeFLT:
-            guard dataSize >= 4 else { return nil }
-            let bits = Float(value).bitPattern
-            if preferBigEndianFloat {
-                return [
-                    UInt8((bits >> 24) & 0xFF),
-                    UInt8((bits >> 16) & 0xFF),
-                    UInt8((bits >> 8) & 0xFF),
-                    UInt8(bits & 0xFF)
-                ]
-            } else {
-                return [
-                    UInt8(bits & 0xFF),
-                    UInt8((bits >> 8) & 0xFF),
-                    UInt8((bits >> 16) & 0xFF),
-                    UInt8((bits >> 24) & 0xFF)
-                ]
-            }
-
-        case typeFPE2:
-            guard dataSize >= 2 else { return nil }
-            let scaled = max(0.0, min(Double(UInt16.max), (value * 4.0).rounded()))
-            let raw = UInt16(scaled)
-            return [UInt8((raw >> 8) & 0xFF), UInt8(raw & 0xFF)]
-
-        case typeSP78:
-            guard dataSize >= 2 else { return nil }
-            let scaled = max(Double(Int16.min), min(Double(Int16.max), (value * 256.0).rounded()))
-            let raw = UInt16(bitPattern: Int16(scaled))
-            return [UInt8((raw >> 8) & 0xFF), UInt8(raw & 0xFF)]
-
-        case typeUI8, typeFLAG:
-            guard dataSize >= 1 else { return nil }
-            let clamped = max(0.0, min(Double(UInt8.max), value.rounded()))
-            return [UInt8(clamped)]
-
-        case typeUI16:
-            guard dataSize >= 2 else { return nil }
-            let clamped = max(0.0, min(Double(UInt16.max), value.rounded()))
-            let raw = UInt16(clamped)
-            return [UInt8((raw >> 8) & 0xFF), UInt8(raw & 0xFF)]
-
-        case typeUI32:
-            guard dataSize >= 4 else { return nil }
-            let clamped = max(0.0, min(Double(UInt32.max), value.rounded()))
-            let raw = UInt32(clamped)
-            return [
-                UInt8((raw >> 24) & 0xFF),
-                UInt8((raw >> 16) & 0xFF),
-                UInt8((raw >> 8) & 0xFF),
-                UInt8(raw & 0xFF)
-            ]
-
-        default:
-            return nil
-        }
-    }
-}
-
-/// SMC 风扇目标应用结果：在 M3/M4 等机型上首次写入 `Ftst=1` 后需等待 `thermalmonitord` 周期性让出 Mode 3 独占锁。
-enum SMCFanApplyStatus: Equatable, Sendable {
-    /// 已全部写入 `F*Md=1` 及目标转速 `F*Tg`。
-    case applied
-    /// 已成功写入 `Ftst=1` 请求解锁，正等待 `thermalmonitord` 释放 Mode 3 独占锁（通常需 2~8 秒）。
-    case awaitingThermalYield
-}
-/// 单颗散热风扇的硬件实时状态快照。
-struct FanHardwareUnit: Equatable, Identifiable, Codable, Sendable {
-    let index: Int
-    var id: Int { index }
-    let currentRPM: Int
-    let minRPM: Int
-    let maxRPM: Int
-    let manualMode: Bool
-
-    /// 当前转速相对于硬件最高转速的归一化负载比例（`0.0...1.0`）。
-    var loadRatio: Double {
-        guard maxRPM > 0 else { return 0 }
-        return min(1.0, max(0.0, Double(currentRPM) / Double(maxRPM)))
-    }
-
-    /// 当前转速占最高安全转速的整数百分比（`0...100`）。
-    var speedPercent: Int {
-        Int((loadRatio * 100.0).rounded())
     }
 }
 
@@ -481,7 +355,7 @@ private final class IOHIDTemperatureBridge {
     }
 }
 
-// ── AppleSMC 原生内核通信客户端 ──
+// ── AppleSMC 原生只读传感器通信客户端 ──
 
 /// Mac 处理器代际分类（用于隔离不同代际 Apple Silicon 互不兼容的 SMC 温度键映射）。
 enum AppleCPUThermalGeneration: Equatable, Sendable {
@@ -495,7 +369,7 @@ enum AppleCPUThermalGeneration: Equatable, Sendable {
     case otherAppleSilicon
 }
 
-/// 纯原生 IOKit `AppleSMC` 硬件传感器读取与风扇温控原语封装，零外部子进程开销。
+/// 纯原生 IOKit `AppleSMC` 只读硬件传感器（温度与风扇实时转速）查询客户端，供状态栏监控按需调用。
 final class AppleSMC: @unchecked Sendable {
     static let shared = AppleSMC()
 
@@ -601,9 +475,9 @@ final class AppleSMC: @unchecked Sendable {
         lock.unlock()
     }
 
-    // ── 公开只读硬件查询接口（无需 root） ──
+    // ── 公开只读硬件查询接口（无需 root，仅状态栏勾选时按需读取） ──
 
-    /// 读取代表当前 CPU 核心热负载的温度（单位：°C，过滤保留 `15.0...125.0` 有效范围）。
+    /// 读取代表当前 CPU 核心热负载的温度（单位：°C，过滤保留 `20.0 < T < 110.0` 有效范围）。
     func readCPUTemperature() -> Double? {
         lock.lock()
         defer { lock.unlock() }
@@ -614,66 +488,36 @@ final class AppleSMC: @unchecked Sendable {
         return hidBridge.readRepresentativeCPUTemperature()
     }
 
-    /// 读取本机全部硬件散热风扇的实时转速与边界信息；无风扇机型（如 MacBook Air）返回 `[]`。
-    func readFans() -> [FanHardwareUnit] {
-        lock.lock()
-        defer { lock.unlock() }
-        return (try? readFansLocked()) ?? []
-    }
-
-    /// 快速判断本机是否配备物理散热风扇。
-    func hasFans() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if let cachedFanCount {
-            return cachedFanCount > 0
-        }
-        guard let countVal = try? readNumericValueLocked(forKey: "FNum") else {
-            return false
-        }
-        let count = max(0, min(8, Int(countVal.rounded())))
-        cachedFanCount = count
-        return count > 0
-    }
-
-    /// 读取代表性主风扇当前转速（多风扇机型取最高转速风扇，无风扇机型返回 `nil`）。
+    /// 只读查询代表性主风扇当前转速（多风扇机型取最高转速风扇，无风扇机型如 MacBook Air 返回 `nil`）。
     func readPrimaryFanRPM() -> Int? {
-        let fans = readFans()
-        guard !fans.isEmpty else { return nil }
-        return fans.map(\.currentRPM).max()
-    }
-
-    /// 读取任意单个 SMC 键的数值。
-    func readValue(forKey key: String) -> Double? {
         lock.lock()
         defer { lock.unlock() }
-        return try? readNumericValueLocked(forKey: key)
-    }
 
-    // ── 风扇写入原语（供 root 特权进程 RelayHelperDaemon 直接调用） ──
-
-    /// 以 root 权限向 AppleSMC 写入手动/自动温控模式及各风扇目标转速。
-    /// 参数说明：
-    ///   - manual: `false` 时立即恢复系统原生硬件自动温控；`true` 时按 `targetRPMByIndex` 设定手动目标转速。
-    ///   - targetRPMByIndex: 风扇索引到目标 RPM 的映射，内部强制限制在 `[minRPM, maxRPM]` 安全区间内。
-    static func applyFanTargetsAsRoot(manual: Bool, targetRPMByIndex: [Int: Int]) throws {
-        _ = try shared.applyFanTargetsLockedEntry(manual: manual, targetRPMByIndex: targetRPMByIndex)
-    }
-
-    /// 以 root 权限执行风扇控制并返回握手状态（区分立即生效与 M3/M4 等待 `thermalmonitord` 放锁）。
-    static func applyFanTargetsWithStatusAsRoot(manual: Bool, targetRPMByIndex: [Int: Int]) throws -> SMCFanApplyStatus {
-        try shared.applyFanTargetsLockedEntry(manual: manual, targetRPMByIndex: targetRPMByIndex)
-    }
-
-    /// 判断错误是否为 Apple Silicon `thermalmonitord` 持有 Mode 3 独占锁导致的瞬态写入拒绝（代码 130 / `0x82`）。
-    static func isThermalModeLockedError(_ error: Error) -> Bool {
-        if case let AppleSMCError.smcError(result, _) = error, result == 0x82 {
-            return true
+        let fanCount: Int
+        if let cached = cachedFanCount {
+            fanCount = cached
+        } else {
+            guard let rawCount = try? readNumericValueLocked(forKey: "FNum") else {
+                cachedFanCount = 0
+                return nil
+            }
+            let parsed = max(0, min(8, Int(rawCount.rounded())))
+            cachedFanCount = parsed
+            fanCount = parsed
         }
-        return false
+        guard fanCount > 0 else { return nil }
+
+        var maxRPM: Int?
+        for index in 0..<fanCount {
+            if let rawRPM = try? readNumericValueLocked(forKey: "F\(index)Ac"), rawRPM.isFinite {
+                let rpm = max(0, Int(rawRPM.rounded()))
+                maxRPM = max(maxRPM ?? 0, rpm)
+            }
+        }
+        return maxRPM ?? 0
     }
 
-    // ── 内部温度聚合与读写实现 ──
+    // ── 内部温度聚合与只读通信实现 ──
 
     /// 从多颗有效传感器读数中计算整体代表温度（过滤保留 `20°C < T < 110°C` 物理有效区间并取算术均值，对齐 Lemon 与 Stats 标准口径）。
     static func representativeTemperature(from validReadings: [Double]) -> Double? {
@@ -740,247 +584,6 @@ final class AppleSMC: @unchecked Sendable {
         return Self.representativeTemperature(from: readings)
     }
 
-    private func readFansLocked() throws -> [FanHardwareUnit] {
-        let fanCount: Int
-        if let cached = cachedFanCount {
-            fanCount = cached
-        } else {
-            guard let rawCount = try? readNumericValueLocked(forKey: "FNum") else {
-                cachedFanCount = 0
-                return []
-            }
-            let parsed = max(0, min(8, Int(rawCount.rounded())))
-            cachedFanCount = parsed
-            fanCount = parsed
-        }
-
-        guard fanCount > 0 else { return [] }
-
-        let fsMask: Int = {
-            if let rawMask = try? readNumericValueLocked(forKey: "FS! ") {
-                return max(0, Int(rawMask.rounded()))
-            }
-            return 0
-        }()
-
-        var units: [FanHardwareUnit] = []
-        units.reserveCapacity(fanCount)
-
-        for index in 0..<fanCount {
-            let current = max(0, Int(((try? readNumericValueLocked(forKey: "F\(index)Ac")) ?? 0).rounded()))
-            let minVal = max(0, Int(((try? readNumericValueLocked(forKey: "F\(index)Mn")) ?? 1200).rounded()))
-            let maxRaw = max(0, Int(((try? readNumericValueLocked(forKey: "F\(index)Mx")) ?? 6000).rounded()))
-            let safeMax = max(minVal, maxRaw)
-
-            // 在 Apple Silicon (M3/M4) 原生自动零转待机下 F0Md 常为 3，仅当显式为 1 或 FS! 对应位为 1 时才代表手动强制模式。
-            let perFanManual: Bool = {
-                if let md = try? readNumericValueLocked(forKey: "F\(index)Md") {
-                    return Int(md.rounded()) == 1
-                }
-                return false
-            }()
-            let maskManual = (fsMask & (1 << index)) != 0
-
-            units.append(FanHardwareUnit(
-                index: index,
-                currentRPM: current,
-                minRPM: minVal,
-                maxRPM: safeMax,
-                manualMode: perFanManual || maskManual
-            ))
-        }
-
-        return units
-    }
-
-    private func applyFanTargetsLockedEntry(manual: Bool, targetRPMByIndex: [Int: Int]) throws -> SMCFanApplyStatus {
-        lock.lock()
-        defer { lock.unlock() }
-
-        let fans = try readFansLocked()
-        if !manual {
-            // 恢复系统原生自动温控：无风扇直接静默成功返回。
-            guard !fans.isEmpty else { return .applied }
-
-            var firstError: Error?
-            // 先将处于手动模式（F*Md == 1）的风扇切回自动（0）；若已处于 0 或 3（系统锁死自动模式）则无需重复写，避免 130 报错。
-            for fan in fans {
-                let mdKey = "F\(fan.index)Md"
-                if keyExistsLocked(mdKey) {
-                    let currentMd = Int(((try? readNumericValueLocked(forKey: mdKey)) ?? 0).rounded())
-                    guard currentMd == 1 else { continue }
-                    do {
-                        try writeNumericValueLocked(0, forKey: mdKey)
-                    } catch {
-                        if !Self.isThermalModeLockedError(error), firstError == nil {
-                            firstError = error
-                        }
-                    }
-                }
-            }
-
-            // 再将 Ftst 归零，交还 macOS thermalmonitord 系统保护模式。
-            if keyExistsLocked("Ftst"),
-               let ftst = try? readNumericValueLocked(forKey: "Ftst"),
-               Int(ftst.rounded()) != 0 {
-                try? writeNumericValueLocked(0, forKey: "Ftst")
-            }
-
-            if keyExistsLocked("FS! "),
-               let rawMask = try? readNumericValueLocked(forKey: "FS! "),
-               Int(rawMask.rounded()) != 0 {
-                do {
-                    try writeNumericValueLocked(0, forKey: "FS! ")
-                } catch {
-                    if !Self.isThermalModeLockedError(error), firstError == nil {
-                        firstError = error
-                    }
-                }
-            }
-
-            if let firstError {
-                throw firstError
-            }
-            AppLog.info("Monitor", "已恢复系统硬件原生自动风扇温控")
-            return .applied
-        }
-
-        guard !fans.isEmpty else {
-            throw AppleSMCError.noFansAvailable
-        }
-
-        let hasFSKey = keyExistsLocked("FS! ")
-        let hasFtstKey = keyExistsLocked("Ftst")
-        var fsMask: Int = {
-            guard hasFSKey, let val = try? readNumericValueLocked(forKey: "FS! ") else { return 0 }
-            return max(0, Int(val.rounded()))
-        }()
-        var needWriteFSMask = false
-        var awaitingThermalYield = false
-
-        // 在 M3/M4 等配备 Ftst 的 Apple Silicon 机型上，若检测到任意风扇处于 Mode 3（thermalmonitord 独占锁），先置 Ftst = 1 请求放锁。
-        if hasFtstKey {
-            let anySystemLocked = fans.contains { fan in
-                let md = Int(((try? readNumericValueLocked(forKey: "F\(fan.index)Md")) ?? 0).rounded())
-                return md == 3
-            }
-            if anySystemLocked {
-                let currentFtst = Int(((try? readNumericValueLocked(forKey: "Ftst")) ?? 0).rounded())
-                if currentFtst != 1 {
-                    try? writeNumericValueLocked(1, forKey: "Ftst")
-                }
-            }
-        }
-
-        for fan in fans {
-            let mdKey = "F\(fan.index)Md"
-            let tgKey = "F\(fan.index)Tg"
-
-            guard let requestedRPM = targetRPMByIndex[fan.index] else {
-                // 未指定目标转速的风扇切回自动模式，避免残留旧目标。
-                if keyExistsLocked(mdKey) {
-                    let currentMd = Int(((try? readNumericValueLocked(forKey: mdKey)) ?? 0).rounded())
-                    if currentMd == 1 {
-                        try? writeNumericValueLocked(0, forKey: mdKey)
-                    }
-                } else if hasFSKey {
-                    fsMask &= ~(1 << fan.index)
-                    needWriteFSMask = true
-                }
-                continue
-            }
-
-            // 严格将目标转速限制在 [minRPM, maxRPM] 硬件安全区间内，绝不允许低于硬件最低转速。
-            let safeMin = fan.minRPM > 0 ? fan.minRPM : 1200
-            let safeMax = max(safeMin, fan.maxRPM > 0 ? fan.maxRPM : safeMin)
-            let clampedRPM = min(max(requestedRPM, safeMin), safeMax)
-            let preferBigEndianFloat = detectsBigEndianFloatLocked(forFanIndex: fan.index)
-
-            var switchedToManual = false
-            if keyExistsLocked(mdKey) {
-                let currentMd = Int(((try? readNumericValueLocked(forKey: mdKey)) ?? 0).rounded())
-                if currentMd == 1 {
-                    switchedToManual = true
-                } else {
-                    do {
-                        try writeNumericValueLocked(1, forKey: mdKey)
-                        switchedToManual = true
-                    } catch {
-                        if hasFtstKey {
-                            try? writeNumericValueLocked(1, forKey: "Ftst")
-                            if (try? writeNumericValueLocked(1, forKey: mdKey)) != nil {
-                                switchedToManual = true
-                            }
-                        }
-                        if !switchedToManual {
-                            if Self.isThermalModeLockedError(error) && hasFtstKey {
-                                // M3/M4 刚写入 Ftst=1 后 thermalmonitord 需数秒才释放 Mode 3 锁，预写目标转速并进入非阻塞握手等待。
-                                awaitingThermalYield = true
-                                try? writeNumericValueLocked(
-                                    Double(clampedRPM),
-                                    forKey: tgKey,
-                                    preferBigEndianFloat: preferBigEndianFloat
-                                )
-                                continue
-                            } else if !hasFSKey {
-                                throw error
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !switchedToManual {
-                guard hasFSKey else {
-                    throw AppleSMCError.keyNotFound(mdKey)
-                }
-                fsMask |= (1 << fan.index)
-                needWriteFSMask = true
-            }
-
-            do {
-                try writeNumericValueLocked(
-                    Double(clampedRPM),
-                    forKey: tgKey,
-                    preferBigEndianFloat: preferBigEndianFloat
-                )
-            } catch {
-                if Self.isThermalModeLockedError(error) && hasFtstKey {
-                    try? writeNumericValueLocked(1, forKey: "Ftst")
-                    awaitingThermalYield = true
-                } else {
-                    throw error
-                }
-            }
-        }
-
-        if needWriteFSMask && hasFSKey {
-            try writeNumericValueLocked(Double(fsMask), forKey: "FS! ")
-        }
-        return awaitingThermalYield ? .awaitingThermalYield : .applied
-    }
-
-    /// 根据同组风扇 `F\(i)Mn` 的原始浮点字节检测当前机型 `flt ` 是否采用大端序（绝大多数 Apple Silicon 与 T2 均为小端序）。
-    private func detectsBigEndianFloatLocked(forFanIndex index: Int) -> Bool {
-        let mnKey = "F\(index)Mn"
-        let code = SMCKeyData.fourCC(mnKey)
-        guard let info = try? getKeyInfoLocked(code, keyName: mnKey),
-              info.dataType == SMCKeyData.typeFLT,
-              info.dataSize >= 4,
-              let raw = try? readRawBytesLocked(code, keyInfo: info, keyName: mnKey),
-              raw.count >= 4 else {
-            return false
-        }
-        let leBits = UInt32(raw[0]) | (UInt32(raw[1]) << 8) | (UInt32(raw[2]) << 16) | (UInt32(raw[3]) << 24)
-        let leVal = Float(bitPattern: leBits)
-        if leVal.isFinite && (200.0...15000.0).contains(leVal) {
-            return false
-        }
-        let beBits = (UInt32(raw[0]) << 24) | (UInt32(raw[1]) << 16) | (UInt32(raw[2]) << 8) | UInt32(raw[3])
-        let beVal = Float(bitPattern: beBits)
-        return beVal.isFinite && (200.0...15000.0).contains(beVal)
-    }
-
     private func ensureConnectionLocked() throws -> io_connect_t {
         if connection != 0 {
             return connection
@@ -1015,9 +618,6 @@ final class AppleSMC: @unchecked Sendable {
             &outputSize
         )
         guard kr == KERN_SUCCESS else {
-            if kr == kIOReturnNotPrivileged || kr == kIOReturnNotPermitted {
-                throw AppleSMCError.privilegeRequired
-            }
             throw AppleSMCError.ioCallFailed(kr)
         }
         if output.result != 0 {
@@ -1025,18 +625,9 @@ final class AppleSMC: @unchecked Sendable {
             if output.result == 0x84 {
                 throw AppleSMCError.keyNotFound(keyName)
             }
-            // 0x85 / 0x86 / 0x87 等常出现在非特权写受保护的 SMC 键时。
-            if input.data8 == kSMCWriteKey && geteuid() != 0 {
-                throw AppleSMCError.privilegeRequired
-            }
             throw AppleSMCError.smcError(result: output.result, key: keyName)
         }
         return output
-    }
-
-    private func keyExistsLocked(_ keyName: String) -> Bool {
-        let code = SMCKeyData.fourCC(keyName)
-        return (try? getKeyInfoLocked(code, keyName: keyName)) != nil
     }
 
     private func getKeyInfoLocked(_ keyCode: UInt32, keyName: String) throws -> SMCKeyData.KeyInfo {
@@ -1087,33 +678,5 @@ final class AppleSMC: @unchecked Sendable {
             )
         }
         return decoded
-    }
-
-    private func writeNumericValueLocked(
-        _ value: Double,
-        forKey keyName: String,
-        preferBigEndianFloat: Bool = false
-    ) throws {
-        let code = SMCKeyData.fourCC(keyName)
-        let info = try getKeyInfoLocked(code, keyName: keyName)
-        guard let encoded = SMCKeyData.encodeNumericValue(
-            value,
-            dataType: info.dataType,
-            dataSize: info.dataSize,
-            preferBigEndianFloat: preferBigEndianFloat
-        ) else {
-            throw AppleSMCError.encodingFailed(
-                key: keyName,
-                dataType: SMCKeyData.fourCCString(info.dataType)
-            )
-        }
-
-        var input = SMCKeyData()
-        input.key = code
-        input.data8 = kSMCWriteKey
-        input.keyInfo.dataSize = info.dataSize
-        input.keyInfo.dataType = info.dataType
-        input.setBytes(encoded)
-        _ = try callSMCLocked(&input, keyName: keyName)
     }
 }

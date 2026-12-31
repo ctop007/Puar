@@ -12,7 +12,8 @@ final class ShellHostTests: XCTestCase {
         let app = AppDelegate(); defer { app.shortcuts.shutdown() }
         XCTAssertEqual(app.appearance,"跟随系统")
         for action in ToolAction.allCases {
-            XCTAssertNotNil(NSImage(systemSymbolName:action.symbol,accessibilityDescription:nil),action.title)
+            XCTAssertTrue(Lucide.contains(action.symbol), action.title)
+            XCTAssertGreaterThan(Lucide.nsImage(action.symbol).size.width, 0, action.title)
         }
         let desk = OrganizerController(database:dir.appendingPathComponent("items.sqlite"))
         XCTAssertTrue(desk.save(DeskItem(kind:.todo,title:"检查第一份草稿")))
@@ -32,10 +33,12 @@ final class ShellHostTests: XCTestCase {
             try await settle(container)
             try save(container,name)
         }
-        menu.collapsed = true; menu.resizeToContent()
+        menu.selectTab(.transfer)
         try await settle(container)
-        XCTAssertLessThan(panel.frame.height,openHeight-100)
-        try save(container, "menu-tasks")
+        XCTAssertGreaterThan(panel.frame.height, 260)
+        try save(container, "menu-transfer")
+        menu.selectTab(.toolbox)
+        try await settle(container)
         menu.begin("搜索")
         menu.query = "翻译"
         try await settle(container)
@@ -65,7 +68,7 @@ final class ShellHostTests: XCTestCase {
         menu.escape(); XCTAssertNil(menu.editing); XCTAssertTrue(menu.quick.isEmpty)
         menu.escape(); XCTAssertNil(panel.contentView)
         let small = CGRect(x:-320,y:20,width:290,height:180)
-        menu.collapsed = false
+        menu.selectTab(.toolbox)
         let narrow = menu.prepare(app:app,desk:desk,anchor:CGRect(x:small.minX,y:small.maxY,width:10,height:10),area:small)
         XCTAssertEqual(narrow.frame,small)
         let scroll = try XCTUnwrap(narrow.contentView as? NSScrollView)

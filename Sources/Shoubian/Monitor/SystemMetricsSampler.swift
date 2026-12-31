@@ -46,17 +46,17 @@ enum StatusBarMetricKind: String, CaseIterable, Codable, Identifiable, Sendable 
         }
     }
 
-    /// 对应的 SF Symbols 图标名。
+    /// 对应的统一 Lucide 图标标识。
     var symbol: String {
         switch self {
-        case .logo: "paperplane.fill"
+        case .logo: "send"
         case .cpuUsage: "cpu"
-        case .gpuUsage: "square.stack.3d.up"
-        case .memoryUsage: "memorychip"
-        case .diskUsage: "internaldrive"
-        case .cpuTemperature: "thermometer.medium"
-        case .fanSpeed: "fanblades"
-        case .networkSpeed: "arrow.up.arrow.down"
+        case .gpuUsage: "layers"
+        case .memoryUsage: "memory-stick"
+        case .diskUsage: "hard-drive"
+        case .cpuTemperature: "thermometer"
+        case .fanSpeed: "fan"
+        case .networkSpeed: "arrow-up-down"
         }
     }
 
@@ -132,7 +132,6 @@ struct SystemLiveMetrics: Equatable, Sendable {
     var diskTotalBytes: Int64?
     var cpuTemperatureCelsius: Double?
     var primaryFanRPM: Int?
-    var fans: [FanHardwareUnit] = []
     var uploadBytesPerSec: Double?
     var downloadBytesPerSec: Double?
 
@@ -201,8 +200,6 @@ struct SystemLiveMetrics: Equatable, Sendable {
             let text: String
             if let rpm = primaryFanRPM {
                 text = "\(max(0, rpm))"
-            } else if !fans.isEmpty {
-                text = "\(max(0, fans.map(\.currentRPM).max() ?? 0))"
             } else {
                 text = "--"
             }
@@ -496,9 +493,7 @@ private final class KernelMetricsCollector: @unchecked Sendable {
         }
 
         if requestedKinds.contains(.fanSpeed) {
-            let fans = AppleSMC.shared.readFans()
-            next.fans = fans
-            next.primaryFanRPM = fans.map(\.currentRPM).max()
+            next.primaryFanRPM = AppleSMC.shared.readPrimaryFanRPM()
         }
 
         if requestedKinds.contains(.networkSpeed) {
@@ -858,7 +853,7 @@ final class SystemMetricsController: ObservableObject {
         }
     }
 
-    /// 最新采集到的系统硬件原始读数（供设置预览页与工作台风扇页实时消费）。
+    /// 最新采集到的系统硬件原始读数（供状态栏设置预览页实时消费）。
     @Published private(set) var liveMetrics = SystemLiveMetrics()
 
     /// 最新显示级量化快照。
@@ -870,7 +865,7 @@ final class SystemMetricsController: ObservableObject {
     /// 系统当前是否处于休眠、息屏或锁屏节电暂停状态。
     @Published private(set) var isSystemSleeping: Bool = false
 
-    /// 当前活跃的前台交互预览订阅数（如状态栏偏好设置页或工作台散热页打开时 > 0）。
+    /// 当前活跃的前台交互预览订阅数（如状态栏偏好设置页打开时 > 0）。
     @Published private(set) var activeSubscribers: Int = 0
 
     /// 仅当 `StatusBarRenderSnapshot` 发生实质可见变化时触发的回调，供主控刷新 `NSStatusItem`。
@@ -978,13 +973,13 @@ final class SystemMetricsController: ObservableObject {
 
     // ── 外部生命周期与订阅控制 ──
 
-    /// 打开状态栏设置页或风扇散热页时调用，按需激活全指标实时预览采样。
+    /// 打开状态栏设置页时调用，按需激活全指标实时预览采样。
     func beginInteractivePreview() {
         activeSubscribers += 1
         evaluateScheduleAndPublish(triggerImmediateSampleIfNeeded: true)
     }
 
-    /// 关闭状态栏设置页或风扇散热页时调用，若无实时状态栏指标则立即停表回归零唤醒。
+    /// 关闭状态栏设置页时调用，若无实时状态栏指标则立即停表回归零唤醒。
     func endInteractivePreview() {
         activeSubscribers = max(0, activeSubscribers - 1)
         evaluateScheduleAndPublish()

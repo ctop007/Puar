@@ -74,7 +74,18 @@ struct MenuContent: View {
     ]
     private var searching: Bool { model.editing == "搜索" }
     private var hasTasks: Bool { app.enabled(.todo) }
-    private var tasksSelected: Bool { hasTasks && model.collapsed }
+    private var hasTransfer: Bool { app.enabled(.transfer) }
+    private var hasProxy: Bool { app.enabled(.proxy) }
+    private var hasTabs: Bool { hasTransfer || hasProxy }
+    private var activeTab: MenuTab {
+        switch model.selectedTab {
+        case .transfer where hasTransfer: return .transfer
+        case .proxy where hasProxy: return .proxy
+        default: return .toolbox
+        }
+    }
+    private var transferSelected: Bool { activeTab == .transfer }
+    private var proxySelected: Bool { activeTab == .proxy }
     private var pending: [DeskItem] { desk.pendingTodos }
     private var results: [MenuCommand] {
         let search = CommandSearch(model.query)
@@ -85,7 +96,7 @@ struct MenuContent: View {
         } else {
             layouts = []
         }
-        let commands = (toolboxActions + [.fanControl, .proxy, .brightness] + layouts).filter(app.enabled).map(MenuCommand.tool)
+        let commands = (toolboxActions + [.proxy, .brightness] + layouts).filter(app.enabled).map(MenuCommand.tool)
             + (hasTasks ? [.quickTask] : []) + [.workspace, .settings]
         guard !search.isEmpty else { return commands }
         let destinations = WorkspaceCommand.destinations.filter {
@@ -107,6 +118,9 @@ struct MenuContent: View {
                 if model.editing == "窗口管理" {
                     WindowCommandMenu(model: model, manager: app.windows, keys: keys)
                         .labelStyle(MenuBackLabelStyle())
+                } else if model.editing == "局域网快传", app.enabled(.transfer) {
+                    backButton("局域网快传")
+                    transferDashboard
                 } else if model.editing == "网络代理", app.enabled(.proxy) {
                     backButton("网络代理")
                     MenuRelayDashboard(relay: app.workspaceRelay, configure: {
@@ -124,14 +138,24 @@ struct MenuContent: View {
                     taskSection(expanded: true)
                 } else {
                     header
-                    if hasTasks { tabs }
-                    if !tasksSelected && app.enabled(.brightness) {
+                    if hasTabs { tabs }
+                    if activeTab == .toolbox && app.enabled(.brightness) {
                         BrightnessView(model: app.brightness, compact: true, resized: model.resizeToContent)
                     }
                     if app.recordActive { recordingControls }
-                    if tasksSelected {
-                        taskSection(expanded: true)
-                    } else {
+                    switch activeTab {
+                    case .transfer:
+                        transferDashboard
+                    case .proxy:
+                        MenuRelayDashboard(relay: app.workspaceRelay, configure: {
+                            model.close(restore: false)
+                            app.showSettings(page: "智能路由")
+                        }, openWorkspace: { target in
+                            model.close(restore: false)
+                            app.showWorkspace(.proxy)
+                            if let target, app.workspacePage == .proxy { target.open(in: app) }
+                        }, resize: model.resizeToContent, query: $model.nodeQuery)
+                    case .toolbox:
                         toolsView
                         if hasTasks { taskSection(expanded: false) }
                     }
@@ -175,6 +199,7 @@ struct MenuContent: View {
         }
         .clipShape(panelShape)
         .overlay { panelShape.strokeBorder(HandworkStyle.strokeStrong, lineWidth: HandworkStyle.hairline(scale)).allowsHitTesting(false) }
+        .handworkSlimScrollbars()
         .onChange(of: model.query) { model.resizeToContent() }
         .onChange(of: model.error) { model.resizeToContent() }
         .onChange(of: desk.items) { model.resizeToContent() }
@@ -182,6 +207,33 @@ struct MenuContent: View {
         .onChange(of: app.disabled) { model.resizeToContent() }
         .onChange(of: keys.errors) { model.resizeToContent() }
         .onChange(of: app.recordActive) { model.resizeToContent() }
+        .onChange(of: app.transferActive) { model.resizeToContent() }
+    }
+
+    private var transferDashboard: some View {
+        let controller = app.workspaceTransfer
+        return MenuTransferDashboard(
+            transfer: controller,
+            chooseFiles: {
+                let openPanel = controller.makeSendFilesOpenPanel()
+                model.presentOpenPanel(openPanel) { urls in
+                    _ = controller.enqueueOutgoingFiles(urls)
+                }
+            },
+            chooseDirectory: {
+                let openPanel = controller.makeSaveDirectoryOpenPanel()
+                model.presentOpenPanel(openPanel) { urls in
+                    if let selected = urls.first {
+                        controller.applySaveDirectory(selected)
+                    }
+                }
+            },
+            openWorkspace: {
+                model.close(restore: false)
+                app.showWorkspace(.transfer)
+            },
+            resize: model.resizeToContent
+        )
     }
 
     private var header: some View {
@@ -190,7 +242,7 @@ struct MenuContent: View {
             Text(PuarBrand.name).font(.system(size: 18, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             MenuHoverButton { model.begin("搜索") } label: { hovered in
-                Label("搜索", systemImage: "magnifyingglass")
+                HandworkLabel("搜索", icon: "search", size: 12, weight: .medium)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                     .padding(.horizontal, 9).frame(height: 27)
@@ -201,7 +253,7 @@ struct MenuContent: View {
     }
 
     private func backButton(_ title: String) -> some View {
-        Button(action: model.escape) { Label(title, systemImage: "chevron.left") }
+        Button(action: model.escape) { HandworkLabel(title, icon: "chevron-left", size: 12.5, weight: .semibold) }
             .labelStyle(MenuBackLabelStyle()).buttonStyle(.plain)
             .accessibilityLabel(model.backLabel)
     }
@@ -209,28 +261,53 @@ struct MenuContent: View {
     private var tabs: some View {
         let track = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let fill = scheme == .dark ? Color.black.opacity(0.20) : HandworkStyle.stroke.opacity(0.60)
+        let transferBusyCount: Int = {
+            guard let controller = app.existingTransfer else { return 0 }
+            return controller.activeTransfers.count + controller.outgoingTransfers.filter { $0.status != .delivered }.count
+        }()
+        let transferDot: Color? = {
+            guard app.transferActive, let controller = app.existingTransfer else { return nil }
+            return controller.activePhones.isEmpty ? HandworkStyle.warningInk : HandworkStyle.accent
+        }()
         return HStack(spacing: 2) {
-            tab("工具箱", icon: "square.grid.2x2", selected: !tasksSelected) { model.selectTasks(false) }
-            tab("待办清单", icon: "checklist", selected: tasksSelected, count: pending.count) { model.selectTasks(true) }
+            tab("工具箱", icon: "layout-grid", selected: activeTab == .toolbox) { model.selectTab(.toolbox) }
+            if hasTransfer {
+                tab("局域网快传", icon: "monitor-smartphone", selected: transferSelected,
+                    count: transferBusyCount > 0 ? transferBusyCount : nil,
+                    activeDot: transferDot) {
+                    model.selectTab(.transfer)
+                }
+            }
+            if hasProxy {
+                tab("网络代理", icon: "globe", selected: proxySelected,
+                    activeDot: app.relayActive ? HandworkStyle.accent : (app.relayStarting ? HandworkStyle.warningInk : nil)) {
+                    model.selectTab(.proxy)
+                }
+            }
         }
         .padding(3)
         .background(track.fill(fill))
         .overlay { track.strokeBorder(HandworkStyle.stroke, lineWidth: 0.5).allowsHitTesting(false) }
     }
 
-    private func tab(_ title: String, icon: String, selected: Bool, count: Int? = nil, action: @escaping () -> Void) -> some View {
+    private func tab(_ title: String, icon: String, selected: Bool, count: Int? = nil, activeDot: Color? = nil, action: @escaping () -> Void) -> some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let raised = scheme == .dark ? HandworkStyle.surface.mix(with: HandworkStyle.stroke, by: 0.42) : HandworkStyle.surface
         return MenuHoverButton(action: action) { hovered in
-            HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 12, weight: .medium))
-                Text(title).font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+            HStack(spacing: 4) {
+                HandworkIcon(icon, size: 12, weight: selected ? .semibold : .medium)
+                Text(title).font(.system(size: 12, weight: selected ? .semibold : .medium))
+                    .lineLimit(1).minimumScaleFactor(0.85)
                 if let count, count > 0 {
-                    Text(String(count)).font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
-                        .padding(.horizontal, 5).frame(minWidth: 17, minHeight: 16)
+                    Text(String(count)).font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                        .padding(.horizontal, 4.5).frame(minWidth: 16, minHeight: 15)
                         .background(selected ? HandworkStyle.softAccent : HandworkStyle.surface.opacity(0.65), in: Capsule())
+                } else if let activeDot {
+                    Circle().fill(activeDot).frame(width: 5.5, height: 5.5)
+                        .accessibilityHidden(true)
                 }
             }
+            .padding(.horizontal, 4)
             .frame(maxWidth: .infinity, minHeight: 29)
             .foregroundStyle(selected || hovered ? HandworkStyle.inkAccent : .secondary)
             .background {
@@ -241,7 +318,7 @@ struct MenuContent: View {
             }
         }
         .accessibilityLabel(title)
-        .accessibilityValue(count.map { "\($0) 项未完成" } ?? "")
+        .accessibilityValue(count.map { "\($0) 项进行中" } ?? (activeDot != nil ? "已开启" : ""))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
@@ -271,49 +348,8 @@ struct MenuContent: View {
             .padding(3)
             .modifier(MenuCard())
         }
-        if app.enabled(.fanControl) {
-            MenuFanQuickStrip(fanManager: app.fanControl, metrics: app.systemMetrics) {
-                model.close(restore: false)
-                app.showWorkspace(.fanControl)
-            }
-        }
-        if app.enabled(.transfer) {
-            MenuHoverButton { invoke(.transfer) } label: { hovered in
-                HStack(spacing: 7) {
-                    Image(systemName: ToolAction.transfer.symbol).foregroundStyle(HandworkStyle.inkAccent)
-                    Text("局域网快传").font(.system(size: 12.5, weight: .medium)).fixedSize()
-                    Spacer(minLength: 2)
-                    if app.transferActive, let controller = app.existingTransfer {
-                        TransferConnectionLabel(model: controller, resized: model.resizeToContent)
-                    } else {
-                        Text("未开启").font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
-                    }
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 11).padding(.vertical, 7).frame(minHeight: 34)
-                .modifier(MenuCard(fill: hovered ? HandworkStyle.softAccent : HandworkStyle.surface))
-            }
-        }
-        if app.enabled(.proxy) {
-            MenuHoverButton { model.begin("网络代理") } label: { hovered in
-                HStack(spacing: 7) {
-                    Image(systemName: "waveform.path.ecg").foregroundStyle(HandworkStyle.inkAccent)
-                    Text("网络代理").font(.system(size: 12.5, weight: .medium))
-                    Spacer()
-                    if app.relayActive, let relay = app.existingRelay {
-                        MenuRelaySpeed(relay: relay)
-                    } else {
-                        Text(app.relayStarting ? "正在连接" : "未连接")
-                            .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
-                    }
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 11).frame(height: 34)
-                .modifier(MenuCard(fill: hovered ? HandworkStyle.softAccent : HandworkStyle.surface))
-            }.accessibilityLabel("网络代理").help("代理状态与控制")
-        }
-        if tools.isEmpty && !hasWindows && !app.enabled(.brightness) && !app.enabled(.fanControl) && !app.enabled(.proxy) && !app.enabled(.transfer) {
-            HandworkEmptyState(symbol: "square.grid.2x2", title: "暂无已启用的工具", actionTitle: "管理模块") {
+        if tools.isEmpty && !hasWindows && !app.enabled(.brightness) {
+            HandworkEmptyState(symbol: "layout-grid", title: "暂无已启用的工具", actionTitle: "管理模块") {
                 model.close(restore: false)
                 app.showSettings(page: "模块")
             }
@@ -322,9 +358,8 @@ struct MenuContent: View {
 
     private var windowLayoutsButton: some View {
         MenuHoverButton { model.begin("窗口管理") } label: { hovered in
-            toolRow("窗口管理", symbol: "rectangle.split.2x1", hovered: hovered) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+            toolRow("窗口管理", symbol: "columns-2", hovered: hovered) {
+                HandworkIcon("chevron-right", size: 10.5, weight: .semibold).foregroundStyle(.secondary)
             }
         }
         .accessibilityLabel("窗口管理")
@@ -351,9 +386,9 @@ struct MenuContent: View {
 
     private func toolRow<Trailing: View>(_ title: String, symbol: String, hovered: Bool, selected: Bool = false,
                                          @ViewBuilder trailing: () -> Trailing) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
-                .foregroundStyle(hovered || selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary).frame(width: 16)
+        HStack(spacing: 6) {
+            HandworkIcon(symbol, size: 13.5, weight: .medium)
+                .foregroundStyle(hovered || selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary).frame(width: 17)
             Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).minimumScaleFactor(0.9)
                 .frame(maxWidth: .infinity, alignment: .leading)
             trailing()
@@ -373,7 +408,7 @@ struct MenuContent: View {
         if let shortcut = keys.workspaceShortcut(for: tool) {
             HandworkKeycap(text: shortcut)
         } else if keys.errors[tool] != nil {
-            Image(systemName: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+            HandworkIcon("circle-alert", size: 12).foregroundStyle(.orange)
         }
     }
 
@@ -386,13 +421,13 @@ struct MenuContent: View {
         let rowHeight: CGFloat = 33
         return VStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .medium))
+                HandworkIcon("search", size: 14.5, weight: .medium)
                     .foregroundStyle(HandworkStyle.inkAccent).accessibilityHidden(true)
                 MenuInput(placeholder: "搜索命令", text: $model.query, move: { direction in
                     model.moveSearch(direction, count: results.count)
                 }, focusRequest: focusRequest, submit: runSelectedCommand)
                 if !model.query.isEmpty {
-                    iconButton("清除搜索", "xmark.circle.fill") {
+                    iconButton("清除搜索", "circle-x") {
                         model.query = ""
                         focusRequest += 1
                     }
@@ -407,7 +442,7 @@ struct MenuContent: View {
                     .strokeBorder(HandworkStyle.accent.opacity(0.72), lineWidth: 1.2).allowsHitTesting(false)
             }
             if commands.isEmpty {
-                HandworkEmptyState(symbol: "magnifyingglass", title: "没有匹配的命令")
+                HandworkEmptyState(symbol: "search", title: "没有匹配的命令")
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
@@ -517,10 +552,10 @@ struct MenuContent: View {
         return VStack(alignment: .leading, spacing: 3) {
             if model.editing == "待办" {
                 HStack(spacing: 8) {
-                    Image(systemName: "plus").foregroundStyle(HandworkStyle.inkAccent)
+                    HandworkIcon("plus", size: 13.5, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
                     MenuInput(placeholder: "写一条待办，回车保存", text: $model.quick, focusRequest: focusRequest, submit: saveTask)
                         .frame(minHeight: 22)
-                    iconButton("保存待办", "return", action: saveTask)
+                    iconButton("保存待办", "corner-down-left", action: saveTask)
                         .disabled(model.quick.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.leading, 8).padding(.trailing, 2).frame(height: 30)
@@ -529,7 +564,8 @@ struct MenuContent: View {
                 HStack(spacing: 4) {
                     Button { model.begin("待办") } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: model.quick.isEmpty ? "plus.circle" : "pencil.circle").foregroundStyle(HandworkStyle.inkAccent)
+                            HandworkIcon(model.quick.isEmpty ? "circle-plus" : "pen-line", size: 14, weight: .medium)
+                                .foregroundStyle(HandworkStyle.inkAccent)
                             Text(model.quick.isEmpty ? "快速记待办" : model.quick)
                                 .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                             Spacer(minLength: 4)
@@ -555,8 +591,7 @@ struct MenuContent: View {
                         model.close(restore: false)
                         app.showSettings(page: "通用")
                     } label: { hovered in
-                        Image(systemName: "paintpalette")
-                            .font(.system(size: 11.5, weight: .medium))
+                        HandworkIcon("palette", size: 12, weight: .medium)
                             .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                             .frame(width: 24, height: 24)
                             .background(hovered ? HandworkStyle.softAccent : .clear, in: HandworkStyle.shape(6))
@@ -572,6 +607,7 @@ struct MenuContent: View {
                             .padding(.vertical, 1)
                     }
                     .scrollIndicators(.automatic)
+                    .handworkSlimScrollbars()
                     .frame(height: listHeight)
                 } else {
                     rowsContent
@@ -589,11 +625,11 @@ struct MenuContent: View {
                     if desk.undoID == id { model.error = desk.message }
                 } label: { hovered in
                     HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle")
+                        HandworkIcon("circle-check", size: 12, weight: .medium)
                         Text("已完成").fontWeight(.medium)
                         Text(completed.title).lineLimit(1).foregroundStyle(HandworkStyle.textSecondary)
                         Spacer(minLength: 2)
-                        Image(systemName: "arrow.uturn.backward")
+                        HandworkIcon("undo-2", size: 11.5, weight: .medium)
                         Text("撤销").fontWeight(.semibold)
                     }
                     .font(.system(size: 11.5)).foregroundStyle(HandworkStyle.inkAccent)
@@ -611,7 +647,7 @@ struct MenuContent: View {
                     HStack {
                         Text("查看全部待办").font(.system(size: 12, weight: .medium))
                         Spacer()
-                        Image(systemName: "arrow.up.right").font(.caption)
+                        HandworkIcon("arrow-up-right", size: 11.5, weight: .medium)
                     }.foregroundStyle(HandworkStyle.inkAccent).padding(.horizontal, 8).frame(height: 28)
                 }
                 .buttonStyle(MenuFeedbackStyle())
@@ -634,21 +670,21 @@ struct MenuContent: View {
         let stopTitle = countdown ? "取消录制" : "停止并保存"
         let tone: HandworkTone = app.recordPaused ? .warning : .danger
         return HStack(spacing: 6) {
-            Image(systemName: recorder.mode == .audio ? "waveform" : "record.circle")
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(tone.ink)
+            HandworkIcon(recorder.mode == .audio ? "audio-lines" : "circle-dot", size: 14.5, weight: .semibold)
+                .foregroundStyle(tone.ink)
                 .frame(width: 27, height: 27).background(tone.fill, in: Circle()).accessibilityHidden(true)
             Text(app.recordLabel).font(.system(size: 12, weight: .semibold)).monospacedDigit()
                 .lineLimit(1)
             Spacer(minLength: 2)
             if canPause {
                 iconButton(app.recordPaused ? "继续录制" : "暂停录制",
-                           app.recordPaused ? "play.fill" : "pause.fill", action: app.pauseRecording)
+                           app.recordPaused ? "play" : "pause", action: app.pauseRecording)
             }
             MenuHoverButton {
                 model.close(restore: false)
                 app.stopRecording()
             } label: { hovered in
-                Label(stopTitle, systemImage: countdown ? "xmark" : "stop.fill")
+                HandworkLabel(stopTitle, icon: countdown ? "x" : "square", size: 11.5, weight: .semibold)
                     .font(.system(size: 11.5, weight: .semibold)).foregroundStyle(HandworkStyle.dangerInk)
                     .padding(.horizontal, 8).frame(height: 26)
                     .background(HandworkStyle.dangerSoft, in: HandworkStyle.shape(7))
@@ -664,7 +700,7 @@ struct MenuContent: View {
         HStack(spacing: 4) {
             MenuHoverButton(action: model.showMain) { hovered in
                 HStack(spacing: 6) {
-                    Image(systemName: "macwindow").font(.system(size: 14, weight: .medium))
+                    HandworkIcon("app-window-mac", size: 14, weight: .medium)
                     Text("打开主界面")
                 }
                 .font(.system(size: 12, weight: .medium))
@@ -676,7 +712,7 @@ struct MenuContent: View {
             if let release = updater.availableRelease {
                 menuUpdateButton(for: release)
             }
-            iconButton("设置", "gearshape") {
+            iconButton("设置", "settings") {
                 model.close(restore: false)
                 app.showSettings()
             }
@@ -692,11 +728,11 @@ struct MenuContent: View {
         let info: (symbol: String, text: String, ready: Bool) = {
             switch updater.state {
             case .downloading(_, let progress, _, let total):
-                return ("arrow.down", total > 0 ? "\(Int(progress * 100))%" : "下载中", false)
+                return ("arrow-down", total > 0 ? "\(Int(progress * 100))%" : "下载中", false)
             case .readyToInstall(_, let file):
-                return ("arrow.up", file.pathExtension.lowercased() == "dmg" ? "已下载" : "重启更新", true)
+                return ("arrow-up", file.pathExtension.lowercased() == "dmg" ? "已下载" : "重启更新", true)
             default:
-                return ("arrow.up", "更新", false)
+                return ("arrow-up", "更新", false)
             }
         }()
         return MenuHoverButton {
@@ -704,7 +740,7 @@ struct MenuContent: View {
             app.showSettings(page: "关于")
         } label: { hovered in
             HStack(spacing: 4) {
-                Image(systemName: info.symbol).font(.system(size: 11, weight: .bold))
+                HandworkIcon(info.symbol, size: 11, weight: .bold)
                 Text(info.text).font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
             }
             .foregroundStyle(info.ready ? HandworkStyle.onAccent : HandworkStyle.inkAccent)
@@ -730,7 +766,7 @@ struct MenuContent: View {
     private func iconButton(_ name: String, _ symbol: String, tint: Color = HandworkStyle.inkAccent,
                             action: @escaping () -> Void) -> some View {
         MenuHoverButton(action: action) { hovered in
-            Image(systemName: symbol).font(.system(size: 14, weight: .medium))
+            HandworkIcon(symbol, size: 14, weight: .medium)
                 .foregroundStyle(hovered ? tint : .secondary)
                 .frame(width: 28, height: 28)
                 .background(hovered ? tint.opacity(0.13) : .clear,
@@ -742,6 +778,11 @@ struct MenuContent: View {
     private func invoke(_ action: ToolAction) {
         guard app.enabled(action) else { return }
         if action == .proxy { model.begin("网络代理"); return }
+        if action == .transfer {
+            if searching { model.begin("局域网快传") }
+            else { model.selectTab(.transfer) }
+            return
+        }
         let target = model.prior
         model.close(restore: action != .recording && action != .audioRecording)
         if case .window(let command) = action { app.windows.perform(command, on: target) }
@@ -804,8 +845,7 @@ private struct MenuTodoRow: View {
 
         HStack(spacing: 2) {
             // 拖动排序手柄（悬停或拖动时清晰显现）。
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 9.5, weight: .semibold))
+            HandworkIcon("grip-vertical", size: 11, weight: .semibold)
                 .foregroundStyle(isDragging ? HandworkStyle.inkAccent : HandworkStyle.textTertiary)
                 .frame(width: 14, height: rowHeight)
                 .opacity(hovered || isDragging ? 0.85 : 0.18)
@@ -825,8 +865,7 @@ private struct MenuTodoRow: View {
                 .accessibilityHidden(true)
 
             Button(action: onComplete) {
-                Image(systemName: overCheck ? "checkmark.circle" : "circle")
-                    .font(.system(size: 14, weight: palette == nil ? .regular : .semibold))
+                HandworkIcon(overCheck ? "circle-check" : "circle", size: 14, weight: palette == nil ? .regular : .semibold)
                     .foregroundStyle(overCheck ? HandworkStyle.inkAccent : (palette?.fill ?? HandworkStyle.textSecondary))
                     .frame(width: 24, height: rowHeight)
                     .contentShape(Circle())

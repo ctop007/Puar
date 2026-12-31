@@ -7,24 +7,24 @@ import SwiftUI
 /// 空间清理工作台顶部分段标签枚举。
 enum CleanerViewTab: String, CaseIterable, Identifiable, Sendable {
     case overview
-    case systemJunk
     case projectCaches
+    case systemJunk
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .overview: "总览与全部"
-        case .systemJunk: "系统与工具"
-        case .projectCaches: "项目构建缓存"
+        case .overview: "全部"
+        case .projectCaches: "项目缓存"
+        case .systemJunk: "系统缓存"
         }
     }
 
     var icon: String {
         switch self {
-        case .overview: "chart.pie.fill"
-        case .systemJunk: "internaldrive"
-        case .projectCaches: "hammer.fill"
+        case .overview: "layout-grid"
+        case .projectCaches: "hammer"
+        case .systemJunk: "hard-drive"
         }
     }
 }
@@ -74,6 +74,7 @@ final class CleanerController: ObservableObject {
     private static let scanRootsStorageKey = "cleaner.scanRootPaths.v1"
     private static let scanRootsInitializedKey = "cleaner.scanRootsInitialized.v1"
     private static let executionModeStorageKey = "cleaner.executionMode.v1"
+    private static let sortOrderStorageKey = "cleaner.projectSortOrder.v1"
 
     /// 常见开发者本地代码工作区相对主目录的候选探测列表。
     static let defaultCandidateWorkspaceRelativePaths: [String] = [
@@ -93,6 +94,7 @@ final class CleanerController: ObservableObject {
     private var scanTask: Task<Void, Never>?
 
     @Published private(set) var scanRoots: [URL] = []
+    @Published private(set) var diskSnapshot: DiskVolumeSnapshot?
     @Published private(set) var isScanning = false
     @Published private(set) var isCleaning = false
     @Published private(set) var hasCompletedScan = false
@@ -104,10 +106,17 @@ final class CleanerController: ObservableObject {
 
     @Published var selectedSystemItemIDs: Set<String> = []
     @Published var selectedArtifactIDs: Set<String> = []
+    @Published private(set) var activeSelectionPreset: CleanerSelectionPreset = .recommended
 
     @Published var executionMode: CleanExecutionMode = .moveToTrash {
         didSet {
             userDefaults.set(executionMode.rawValue, forKey: Self.executionModeStorageKey)
+        }
+    }
+
+    @Published var projectSortOrder: CleanerProjectSortOrder = .sizeDescending {
+        didSet {
+            userDefaults.set(projectSortOrder.rawValue, forKey: Self.sortOrderStorageKey)
         }
     }
 
@@ -120,6 +129,7 @@ final class CleanerController: ObservableObject {
     @Published var statusMessage = ""
     @Published var errorMessage = ""
     @Published private(set) var lastFreedBytes: Int64?
+    @Published private(set) var lastCleanMode: CleanExecutionMode?
 
     init(
         userDefaults: UserDefaults = .standard,
@@ -134,7 +144,39 @@ final class CleanerController: ObservableObject {
             self.executionMode = savedMode
         }
 
+        if let rawSort = userDefaults.string(forKey: Self.sortOrderStorageKey),
+           let savedSort = CleanerProjectSortOrder(rawValue: rawSort) {
+            self.projectSortOrder = savedSort
+        }
+
         loadOrDetectScanRoots(autoDetectDefaults: autoDetectDefaults)
+        refreshDiskSnapshot()
+    }
+
+    /// 刷新本机主磁盘卷的实时可用与总容量快照。
+    func refreshDiskSnapshot() {
+        if let latest = DiskVolumeSnapshot.read(for: homeDirectory) {
+            diskSnapshot = latest
+        }
+    }
+
+    /// 注入已完成的扫描结果并自动应用推荐安全勾选方案，供单元测试与界面预览复用。
+    func loadScannedResults(
+        systemItems: [SystemJunkItem],
+        projectEntries: [ProjectBuildCleanEntry],
+        scanDate: Date = Date(),
+        diskSnapshot: DiskVolumeSnapshot? = nil
+    ) {
+        self.systemJunkItems = systemItems
+        self.projectEntries = projectEntries
+        self.hasCompletedScan = true
+        self.lastScanDate = scanDate
+        self.isScanning = false
+        self.scanProgressText = ""
+        if let diskSnapshot {
+            self.diskSnapshot = diskSnapshot
+        }
+        self.applyRecommendedSafeSelection()
     }
 
     // ── 代码扫描目录探测、添加、移除与持久化 ──
@@ -207,8 +249,14 @@ final class CleanerController: ObservableObject {
         panel.treatsFilePackagesAsDirectories = false
 
         guard panel.runModal() == .OK else { return }
+        _ = addDroppedScanRoots(panel.urls)
+    }
+
+    /// 批量接收并添加通过选择器或拖放传入的文件夹列表。
+    @discardableResult
+    func addDroppedScanRoots(_ urls: [URL]) -> Int {
         var addedCount = 0
-        for url in panel.urls {
+        for url in urls {
             if addScanRoot(url) {
                 addedCount += 1
             }
@@ -219,6 +267,7 @@ final class CleanerController: ObservableObject {
                 startScan()
             }
         }
+        return addedCount
     }
 
     /// 校验并添加单个代码扫描根目录；若路径落入系统核心或个人主目录顶层则拒绝并给出提示。
@@ -286,6 +335,9 @@ final class CleanerController: ObservableObject {
             return !stillCovered
         }
         selectedArtifactIDs.subtract(removedArtifactIDs)
+        if let currentEco = ecosystemFilter, projectCount(for: currentEco) == 0 {
+            ecosystemFilter = nil
+        }
         AppLog.info("Cleaner", "移除代码扫描目录", metadata: ["path": resolvedPath])
     }
 
@@ -312,7 +364,9 @@ final class CleanerController: ObservableObject {
         errorMessage = ""
         statusMessage = ""
         lastFreedBytes = nil
-        scanProgressText = "正在准备并发扫描引擎…"
+        lastCleanMode = nil
+        scanProgressText = "正在初始化并发扫描引擎…"
+        refreshDiskSnapshot()
 
         let home = homeDirectory
         let roots = scanRoots
@@ -348,6 +402,11 @@ final class CleanerController: ObservableObject {
                 self.lastScanDate = Date()
                 self.isScanning = false
                 self.scanProgressText = ""
+                self.refreshDiskSnapshot()
+
+                if let currentEco = self.ecosystemFilter, self.projectCount(for: currentEco) == 0 {
+                    self.ecosystemFilter = nil
+                }
 
                 // 默认套用「推荐安全项」智能勾选方案。
                 self.applyRecommendedSafeSelection()
@@ -405,7 +464,7 @@ final class CleanerController: ObservableObject {
             let isInactiveProject = entry.isInactive(olderThanDays: Self.activeProjectProtectionDays, referenceDate: now)
             for artifact in entry.artifacts {
                 if artifact.isDependencyDirectory {
-                    // 近期活跃工程的 node_modules / Pods 默认排除，仅对长期闲置工程按需纳入或保持排除。
+                    // 近期活跃工程的依赖目录默认排除，仅对长期闲置工程按需纳入。
                     if isInactiveProject && entry.isInactive(olderThanDays: 30, referenceDate: now) {
                         nextArtifacts.insert(artifact.id)
                     }
@@ -417,6 +476,7 @@ final class CleanerController: ObservableObject {
 
         selectedSystemItemIDs = nextSystem
         selectedArtifactIDs = nextArtifacts
+        activeSelectionPreset = .recommended
     }
 
     /// 智能快捷动作：「仅勾选 7 天前非活跃项目构建缓存」
@@ -432,12 +492,13 @@ final class CleanerController: ObservableObject {
             }
         }
         selectedArtifactIDs = nextArtifacts
+        activeSelectionPreset = .inactiveProjects7Days
         if activeTab == .systemJunk {
             activeTab = .projectCaches
         }
     }
 
-    /// 一键在当前过滤可见的项目列表中包含或排除所有第三方依赖目录（如 `node_modules`、`Pods`）。
+    /// 一键在当前过滤可见的项目列表中包含或排除所有第三方依赖目录（如前端依赖或移动端依赖目录）。
     func toggleAllDependencyDirectories() {
         let dependencyIDs = Set(
             filteredProjectEntries
@@ -453,6 +514,7 @@ final class CleanerController: ObservableObject {
         } else {
             selectedArtifactIDs.formUnion(dependencyIDs)
         }
+        activeSelectionPreset = .custom
     }
 
     /// 判断当前可见项目的依赖目录是否已全部勾选。
@@ -474,6 +536,52 @@ final class CleanerController: ObservableObject {
         }
     }
 
+    /// 当前筛选出的所有项目缓存是否已全部勾选（忽略当前运行仓库保护项）。
+    var areAllFilteredProjectsSelected: Bool {
+        let eligibleIDs = Set(
+            filteredProjectEntries
+                .filter { !$0.isCurrentRunningRepo }
+                .flatMap(\.artifacts)
+                .map(\.id)
+        )
+        return !eligibleIDs.isEmpty && eligibleIDs.isSubset(of: selectedArtifactIDs)
+    }
+
+    /// 全选或取消勾选当前筛选可见的全部项目构建缓存。
+    func toggleAllFilteredProjects() {
+        let eligibleIDs = Set(
+            filteredProjectEntries
+                .filter { !$0.isCurrentRunningRepo }
+                .flatMap(\.artifacts)
+                .map(\.id)
+        )
+        guard !eligibleIDs.isEmpty else { return }
+        if eligibleIDs.isSubset(of: selectedArtifactIDs) {
+            selectedArtifactIDs.subtract(eligibleIDs)
+        } else {
+            selectedArtifactIDs.formUnion(eligibleIDs)
+        }
+        activeSelectionPreset = .custom
+    }
+
+    /// 当前筛选出的推荐系统缓存项是否已全部勾选。
+    var areAllFilteredSafeSystemItemsSelected: Bool {
+        let eligibleIDs = Set(filteredSystemItems.filter(\.recommended).map(\.id))
+        return !eligibleIDs.isEmpty && eligibleIDs.isSubset(of: selectedSystemItemIDs)
+    }
+
+    /// 全选或取消勾选当前筛选可见的全部推荐系统缓存项。
+    func toggleAllFilteredSafeSystemItems() {
+        let eligibleIDs = Set(filteredSystemItems.filter(\.recommended).map(\.id))
+        guard !eligibleIDs.isEmpty else { return }
+        if eligibleIDs.isSubset(of: selectedSystemItemIDs) {
+            selectedSystemItemIDs.subtract(eligibleIDs)
+        } else {
+            selectedSystemItemIDs.formUnion(eligibleIDs)
+        }
+        activeSelectionPreset = .custom
+    }
+
     /// 全选当前标签页与筛选条件下的可见安全项（仍不强行勾选废纸篓与历史归档，除非用户单独点击它们）。
     func selectAllVisibleSafeItems() {
         if activeTab != .projectCaches {
@@ -488,12 +596,14 @@ final class CleanerController: ObservableObject {
                 }
             }
         }
+        activeSelectionPreset = .custom
     }
 
     /// 清空所有已勾选条目。
     func clearAllSelections() {
         selectedSystemItemIDs.removeAll()
         selectedArtifactIDs.removeAll()
+        activeSelectionPreset = .custom
     }
 
     // ── 单项与分组勾选切换 ──
@@ -504,6 +614,14 @@ final class CleanerController: ObservableObject {
         } else {
             selectedSystemItemIDs.insert(item.id)
         }
+        activeSelectionPreset = .custom
+    }
+
+    /// 仅勾选单个系统缓存项，便于精准单独清理。
+    func selectOnlySystemItem(_ item: SystemJunkItem) {
+        selectedSystemItemIDs = [item.id]
+        selectedArtifactIDs.removeAll()
+        activeSelectionPreset = .custom
     }
 
     func categoryCheckboxState(_ category: SystemJunkCategory, in items: [SystemJunkItem]) -> CleanerCheckboxState {
@@ -528,6 +646,7 @@ final class CleanerController: ObservableObject {
                 selectedSystemItemIDs.insert(item.id)
             }
         }
+        activeSelectionPreset = .custom
     }
 
     func projectCheckboxState(_ entry: ProjectBuildCleanEntry) -> CleanerCheckboxState {
@@ -549,6 +668,26 @@ final class CleanerController: ObservableObject {
                 selectedArtifactIDs.insert(artifact.id)
             }
         }
+        activeSelectionPreset = .custom
+    }
+
+    /// 仅勾选指定项目的全部缓存目录，取消其余所有勾选。
+    func selectOnlyProject(_ entry: ProjectBuildCleanEntry) {
+        selectedSystemItemIDs.removeAll()
+        selectedArtifactIDs = Set(entry.artifacts.map(\.id))
+        activeSelectionPreset = .custom
+    }
+
+    /// 仅勾选指定项目的编译构建缓存（排除第三方依赖目录）。
+    func selectProjectBuildCachesOnly(_ entry: ProjectBuildCleanEntry) {
+        for artifact in entry.artifacts {
+            if artifact.isDependencyDirectory {
+                selectedArtifactIDs.remove(artifact.id)
+            } else {
+                selectedArtifactIDs.insert(artifact.id)
+            }
+        }
+        activeSelectionPreset = .custom
     }
 
     func toggleArtifact(_ artifact: ProjectArtifactDir) {
@@ -557,9 +696,10 @@ final class CleanerController: ObservableObject {
         } else {
             selectedArtifactIDs.insert(artifact.id)
         }
+        activeSelectionPreset = .custom
     }
 
-    // ── 容量汇总与搜索筛选计算属性 ──
+    // ── 容量汇总与搜索排序计算属性 ──
 
     var totalDiscoveredSystemBytes: Int64 {
         systemJunkItems.reduce(0) { $0 + $1.allocatedBytes }
@@ -605,7 +745,7 @@ final class CleanerController: ObservableObject {
 
     var filteredProjectEntries: [ProjectBuildCleanEntry] {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return projectEntries.filter { entry in
+        let filtered = projectEntries.filter { entry in
             if let ecosystemFilter, entry.ecosystem != ecosystemFilter {
                 return false
             }
@@ -620,6 +760,51 @@ final class CleanerController: ObservableObject {
                 $0.relativePath.localizedCaseInsensitiveContains(trimmed) ||
                 $0.kindLabel.localizedCaseInsensitiveContains(trimmed)
             }
+        }
+
+        switch projectSortOrder {
+        case .sizeDescending:
+            return filtered.sorted { lhs, rhs in
+                if lhs.totalBytes != rhs.totalBytes {
+                    return lhs.totalBytes > rhs.totalBytes
+                }
+                return lhs.projectName.localizedStandardCompare(rhs.projectName) == .orderedAscending
+            }
+        case .oldestActivity:
+            return filtered.sorted { lhs, rhs in
+                let leftDate = lhs.lastActiveAt ?? .distantPast
+                let rightDate = rhs.lastActiveAt ?? .distantPast
+                if leftDate != rightDate {
+                    return leftDate < rightDate
+                }
+                return lhs.totalBytes > rhs.totalBytes
+            }
+        case .nameAscending:
+            return filtered.sorted { lhs, rhs in
+                lhs.projectName.localizedStandardCompare(rhs.projectName) == .orderedAscending
+            }
+        }
+    }
+
+    /// 仅返回当前扫描结果中真实存在的非空语言生态汇总，并按占用体积降序排列。
+    var availableEcosystemSummaries: [CleanerEcosystemSummary] {
+        ProjectEcosystem.allCases.compactMap { eco in
+            let entries = projectEntries.filter { $0.ecosystem == eco }
+            guard !entries.isEmpty else { return nil }
+            let total = entries.reduce(Int64(0)) { $0 + $1.totalBytes }
+            let selected = entries.reduce(Int64(0)) { $0 + $1.selectedBytes(selectedArtifactIDs: selectedArtifactIDs) }
+            return CleanerEcosystemSummary(
+                ecosystem: eco,
+                projectCount: entries.count,
+                totalBytes: total,
+                selectedBytes: selected
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.totalBytes != rhs.totalBytes {
+                return lhs.totalBytes > rhs.totalBytes
+            }
+            return lhs.projectCount > rhs.projectCount
         }
     }
 
@@ -723,6 +908,7 @@ final class CleanerController: ObservableObject {
             guard let self else { return }
             self.applyCleanOutcome(outcome, mode: mode)
             self.isCleaning = false
+            self.refreshDiskSnapshot()
             MemoryRelief.releaseUnusedHeap()
         }
     }
@@ -757,7 +943,7 @@ final class CleanerController: ObservableObject {
             }
 
             if item.category == .trash {
-                // 废纸篓只清空其内部子项，绝不删除 ~/.Trash 目录本身。
+                // 废纸篓只清空其内部子项，绝不删除废纸篓目录本身。
                 let children = (try? fm.contentsOfDirectory(at: item.url, includingPropertiesForKeys: nil, options: [])) ?? []
                 var trashAllSucceeded = true
                 for child in children {
@@ -795,7 +981,7 @@ final class CleanerController: ObservableObject {
             }
         }
 
-        // 2. 逐项通过 CleanerSafetyGuard 二次校验并清理项目构建缓存目录。
+        // 2. 逐项通过安全边界守卫二次校验并清理项目构建缓存目录。
         for pair in projectArtifacts {
             let target = pair.artifact.url
             guard CleanerSafetyGuard.canSafelyCleanProjectArtifact(
@@ -857,14 +1043,19 @@ final class CleanerController: ObservableObject {
         projectEntries = updatedProjects
         selectedArtifactIDs.subtract(outcome.cleanedArtifactIDs)
 
+        if let currentEco = ecosystemFilter, projectCount(for: currentEco) == 0 {
+            ecosystemFilter = nil
+        }
+
         if outcome.freedBytes > 0 {
             lastFreedBytes = outcome.freedBytes
+            lastCleanMode = mode
             let formattedSize = CleanerFormatting.formatBytes(outcome.freedBytes)
             let actionDesc = (mode == .moveToTrash) ? "已安全移至废纸篓" : "已永久释放磁盘空间"
             if outcome.failedCount > 0 {
-                statusMessage = "本次成功清理 \(formattedSize)（\(actionDesc)）；另有 \(outcome.failedCount) 项因权限或占用未能移除。"
+                statusMessage = "本次已清理 \(formattedSize)（\(actionDesc)）；另有 \(outcome.failedCount) 项因权限或占用未能移除。"
             } else {
-                statusMessage = "清理完成！本次已成功释放 \(formattedSize) 空间（\(actionDesc)）。"
+                statusMessage = "清理完成，本次已释放 \(formattedSize)（\(actionDesc)）。"
             }
         } else if outcome.failedCount > 0 {
             errorMessage = outcome.firstFailureReason ?? "所选条目因系统权限或进程占用未能清理。"
@@ -883,7 +1074,7 @@ final class CleanerController: ObservableObject {
         )
     }
 
-    // ── 访达定位辅助 ──
+    // ── 访达定位与剪贴板辅助 ──
 
     func revealInFinder(_ url: URL) {
         let standardized = url.standardizedFileURL
@@ -896,105 +1087,25 @@ final class CleanerController: ObservableObject {
             }
         }
     }
-}
 
-// ── 自适应流式换行胶囊容器布局 ──
-
-/// 原生高性能多行自适应流式布局，用于紧凑排列项目内的缓存子目录胶囊与筛选标签。
-private struct CleanerFlowLayout: Layout {
-    var horizontalSpacing: CGFloat = 7
-    var verticalSpacing: CGFloat = 7
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var currentX: CGFloat = 0
-        var currentY: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if currentX > 0 && currentX + size.width > maxWidth {
-                currentX = 0
-                currentY += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            usedWidth = max(usedWidth, currentX + size.width)
-            rowHeight = max(rowHeight, size.height)
-            currentX += size.width + horizontalSpacing
-        }
-
-        let totalHeight = subviews.isEmpty ? 0 : (currentY + rowHeight)
-        return CGSize(width: proposal.width ?? usedWidth, height: totalHeight)
+    /// 打开系统废纸篓，方便用户在移至废纸篓后复核或一键倾倒。
+    func openTrashInFinder() {
+        let trashURL = homeDirectory.appendingPathComponent(".Trash", isDirectory: true)
+        NSWorkspace.shared.open(trashURL)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var currentX = bounds.minX
-        var currentY = bounds.minY
-        var rowHeight: CGFloat = 0
-
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
-                currentX = bounds.minX
-                currentY += rowHeight + verticalSpacing
-                rowHeight = 0
-            }
-            subview.place(
-                at: CGPoint(x: currentX, y: currentY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(size)
-            )
-            rowHeight = max(rowHeight, size.height)
-            currentX += size.width + horizontalSpacing
-        }
-    }
-}
-
-// ── 统一手作松青三态复选框组件 ──
-
-private struct CleanerCheckbox: View {
-    let state: CleanerCheckboxState
-    let accessibilityTitle: String
-    let action: () -> Void
-    @State private var hovered = false
-    @Environment(\.displayScale) private var scale
-
-    var body: some View {
-        let active = (state != .unchecked)
-        let shape = HandworkStyle.shape(5)
-        Button(action: action) {
-            ZStack {
-                shape
-                    .fill(active ? HandworkStyle.accent : (hovered ? HandworkStyle.softAccent : HandworkStyle.surfaceElevated))
-                shape
-                    .strokeBorder(
-                        active ? HandworkStyle.accentHover : (hovered ? HandworkStyle.accent : HandworkStyle.strokeStrong),
-                        lineWidth: active ? 1 : max(1, HandworkStyle.hairline(scale) * 1.4)
-                    )
-                if state == .checked {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(HandworkStyle.onAccent)
-                } else if state == .partial {
-                    Capsule()
-                        .fill(HandworkStyle.onAccent)
-                        .frame(width: 8, height: 2.2)
-                }
-            }
-            .frame(width: 17, height: 17)
-            .contentShape(Rectangle().inset(by: -3))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .accessibilityLabel(accessibilityTitle)
-        .accessibilityValue(state == .checked ? "已勾选" : (state == .partial ? "部分勾选" : "未勾选"))
+    /// 将指定路径复制到系统剪贴板。
+    func copyPathToPasteboard(_ url: URL) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(url.standardizedFileURL.path, forType: .string)
+        statusMessage = "已复制路径：\(CleanerFormatting.abbreviatePath(url, homeDirectory: homeDirectory))"
     }
 }
 
 // ── 工作台「空间清理」主视图 ──
 
-/// 工作台「空间清理」主界面，整合系统工具缓存与多语言工程构建产物深度分析与安全清理。
+/// 工作台「空间清理」主界面，融合紧凑仪表盘、分组列表与底部常驻清理操作栏。
 @MainActor
 struct WorkspaceCleanerView: View {
     @ObservedObject var model: CleanerController
@@ -1011,39 +1122,48 @@ struct WorkspaceCleanerView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let wideLayout = proxy.size.width >= 680
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    overviewDashboardCard(wideLayout: wideLayout)
+            let wideLayout = proxy.size.width >= 660
+            let showStickyBar = model.hasCompletedScan && (!model.systemJunkItems.isEmpty || !model.projectEntries.isEmpty)
 
-                    if !model.errorMessage.isEmpty {
-                        HandworkStatusBanner(tone: .danger, message: model.errorMessage, actionTitle: "关闭") {
-                            model.errorMessage = ""
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if model.hasCompletedScan || model.isScanning {
+                            CleanerHeroDashboard(model: model, wideLayout: wideLayout)
                         }
-                    } else if !model.statusMessage.isEmpty {
-                        HandworkStatusBanner(tone: .accent, icon: "sparkles", message: model.statusMessage, actionTitle: "关闭") {
-                            model.statusMessage = ""
+
+                        statusFeedbackBanner
+
+                        if model.showingScanRootsPanel {
+                            CleanerScanRootsCard(model: model)
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+
+                        if model.isScanning && !model.hasCompletedScan {
+                            CleanerScanningCard(model: model)
+                        } else if !model.hasCompletedScan {
+                            CleanerWelcomeCard(model: model)
+                        } else {
+                            CleanerControlStrip(model: model, wideLayout: wideLayout)
+                            resultsContentSection
                         }
                     }
-
-                    if model.showingScanRootsPanel {
-                        scanRootsManagementCard
-                    }
-
-                    navigationAndSearchBar(wideLayout: wideLayout)
-
-                    if model.isScanning && !model.hasCompletedScan {
-                        scanningPlaceholderCard
-                    } else if !model.hasCompletedScan {
-                        initialWelcomeCard
-                    } else {
-                        resultsContentSection
-                    }
+                    .padding(.horizontal, 2)
+                    .padding(.bottom, showStickyBar ? 18 : 12)
                 }
-                .padding(.horizontal, 2)
-                .padding(.bottom, 14)
+
+                if showStickyBar {
+                    CleanerStickyActionBar(model: model, wideLayout: wideLayout)
+                        .padding(.top, 6)
+                }
             }
         }
+        .onAppear {
+            if model.diskSnapshot == nil {
+                model.refreshDiskSnapshot()
+            }
+        }
+        .handworkSlimScrollbars()
         .sheet(item: $model.pendingConfirmation) { summary in
             CleanerConfirmationSheet(
                 summary: summary,
@@ -1053,1212 +1173,83 @@ struct WorkspaceCleanerView: View {
         }
     }
 
-    // ── 顶部空间概览仪表卡 ──
-
-    private func overviewDashboardCard(wideLayout: Bool) -> some View {
-        HandworkCard(padding: 16, elevated: true) {
-            VStack(alignment: .leading, spacing: 13) {
-                if wideLayout {
-                    HStack(alignment: .top, spacing: 16) {
-                        capacityReadoutHeader
-                        Spacer(minLength: 8)
-                        primaryActionControls
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        capacityReadoutHeader
-                        primaryActionControls
-                    }
-                }
-
-                dualSegmentCapacityBar
-
-                HandworkDivider()
-
-                quickSelectionToolbar
-            }
-        }
-    }
-
-    private var capacityReadoutHeader: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(model.hasCompletedScan ? "当前已选可释放空间" : "系统缓存与工程构建产物清理")
-                    .font(HandworkStyle.caption)
-                    .foregroundStyle(HandworkStyle.textSecondary)
-
-                if let scanDate = model.lastScanDate, !model.isScanning {
-                    HandworkBadge(
-                        text: "扫描于 " + scanDate.formatted(.dateTime.hour().minute()),
-                        icon: "clock",
-                        tone: .neutral
-                    )
-                }
-            }
-
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text(verbatim: CleanerFormatting.formatBytes(model.totalSelectedBytes))
-                    .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(model.totalSelectedBytes > 0 ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
-
-                if model.hasCompletedScan {
-                    Text(verbatim: "/ 共发现 \(CleanerFormatting.formatBytes(model.totalDiscoveredBytes))")
-                        .font(HandworkStyle.bodyFont.monospacedDigit())
-                        .foregroundStyle(HandworkStyle.textSecondary)
-                }
-            }
-
-            HStack(spacing: 14) {
-                legendDot(
-                    color: HandworkStyle.warning,
-                    label: "系统与工具垃圾",
-                    bytes: model.hasCompletedScan ? model.selectedSystemBytes : 0,
-                    totalBytes: model.totalDiscoveredSystemBytes
-                )
-                legendDot(
-                    color: HandworkStyle.accent,
-                    label: "项目构建缓存",
-                    bytes: model.hasCompletedScan ? model.selectedProjectBytes : 0,
-                    totalBytes: model.totalDiscoveredProjectBytes
-                )
-            }
-        }
-    }
-
-    private func legendDot(color: Color, label: String, bytes: Int64, totalBytes: Int64) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
-            Text(verbatim: label)
-                .font(HandworkStyle.caption)
-                .foregroundStyle(HandworkStyle.textSecondary)
-            if model.hasCompletedScan {
-                Text(verbatim: CleanerFormatting.formatBytes(bytes))
-                    .font(HandworkStyle.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(HandworkStyle.textPrimary)
-                if totalBytes > bytes {
-                    Text(verbatim: "(\(CleanerFormatting.formatBytes(totalBytes)))")
-                        .font(HandworkStyle.micro)
-                        .foregroundStyle(HandworkStyle.textTertiary)
-                }
-            }
-        }
-    }
-
-    private var primaryActionControls: some View {
-        VStack(alignment: .trailing, spacing: 9) {
-            // 清理执行方式选择器（默认移至废纸篓，安全可逆）
-            HStack(spacing: 6) {
-                Text("清理方式")
-                    .font(HandworkStyle.caption)
-                    .foregroundStyle(HandworkStyle.textSecondary)
-
-                Menu {
-                    ForEach(CleanExecutionMode.allCases) { mode in
-                        Button {
-                            model.executionMode = mode
-                        } label: {
-                            Label(mode.title, systemImage: mode.symbol)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: model.executionMode.symbol)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(model.executionMode == .permanentDelete ? HandworkStyle.dangerInk : HandworkStyle.inkAccent)
-                        Text(verbatim: model.executionMode.shortTitle)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(model.executionMode == .permanentDelete ? HandworkStyle.dangerInk : HandworkStyle.textPrimary)
-                        if model.executionMode == .moveToTrash {
-                            Text("推荐")
-                                .font(HandworkStyle.micro)
-                                .foregroundStyle(HandworkStyle.inkAccent)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(HandworkStyle.softAccent, in: Capsule())
-                        }
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(HandworkStyle.textSecondary)
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 26)
-                    .background(
-                        model.executionMode == .permanentDelete ? HandworkStyle.dangerSoft : HandworkStyle.surface,
-                        in: HandworkStyle.shape(HandworkStyle.Radius.button)
-                    )
-                    .overlay {
-                        HandworkStyle.shape(HandworkStyle.Radius.button)
-                            .strokeBorder(
-                                model.executionMode == .permanentDelete ? HandworkStyle.danger.opacity(0.35) : HandworkStyle.strokeStrong,
-                                lineWidth: 1
-                            )
-                    }
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help(model.executionMode.detail)
-            }
-
-            HStack(spacing: 8) {
-                if model.isScanning {
-                    Button {
-                        model.cancelScan()
-                    } label: {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.mini)
-                            Text("取消扫描")
-                        }
-                    }
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                } else if model.hasCompletedScan {
-                    Button {
-                        model.startScan()
-                    } label: {
-                        Label("重新扫描", systemImage: "arrow.clockwise")
-                    }
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                    .disabled(model.isCleaning)
-                } else {
-                    Button {
-                        model.startScan()
-                    } label: {
-                        Label("开始深度扫描", systemImage: "magnifyingglass")
-                    }
-                    .buttonStyle(HandworkPrimaryButtonStyle())
-                    .disabled(model.isCleaning)
-                }
-
-                if model.hasCompletedScan || model.totalSelectedBytes > 0 {
-                    cleanTriggerButton
-                }
-            }
-        }
-    }
-
     @ViewBuilder
-    private var cleanTriggerButton: some View {
-        let sizeText = CleanerFormatting.formatBytes(model.totalSelectedBytes)
-        let labelText = model.isCleaning
-            ? "正在清理…"
-            : (model.totalSelectedBytes > 0 ? "立即清理已选（\(sizeText)）" : "请选择要清理的项")
-        let disabled = model.isScanning || model.isCleaning || model.totalSelectedBytes <= 0
-
-        if model.executionMode == .permanentDelete && !disabled {
-            Button {
-                model.prepareCleanConfirmation()
-            } label: {
-                Label(labelText, systemImage: "xmark.bin.fill")
+    private var statusFeedbackBanner: some View {
+        if !model.errorMessage.isEmpty {
+            HandworkStatusBanner(tone: .danger, message: model.errorMessage, actionTitle: "关闭") {
+                model.errorMessage = ""
             }
-            .buttonStyle(HandworkDestructiveButtonStyle())
-        } else {
-            Button {
-                model.prepareCleanConfirmation()
-            } label: {
-                Label(labelText, systemImage: "sparkles")
-            }
-            .buttonStyle(HandworkPrimaryButtonStyle())
-            .disabled(disabled)
-        }
-    }
-
-    /// 双色分段容量占比条（系统与工具垃圾 vs 开发者项目构建缓存）。
-    private var dualSegmentCapacityBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            GeometryReader { geo in
-                let width = max(1, geo.size.width)
-                let denominator = max(Int64(1), max(model.totalDiscoveredBytes, model.totalSelectedBytes))
-                let sysRatio = model.hasCompletedScan ? CGFloat(model.selectedSystemBytes) / CGFloat(denominator) : 0
-                let projRatio = model.hasCompletedScan ? CGFloat(model.selectedProjectBytes) / CGFloat(denominator) : 0
-                let sysWidth = min(width, max(0, width * sysRatio))
-                let projWidth = min(max(0, width - sysWidth), max(0, width * projRatio))
-
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(HandworkStyle.canvas)
-                        .overlay {
-                            Capsule().strokeBorder(HandworkStyle.stroke, lineWidth: 1)
-                        }
-
-                    if model.hasCompletedScan && (sysWidth > 0 || projWidth > 0) {
-                        HStack(spacing: sysWidth > 0 && projWidth > 0 ? 1.5 : 0) {
-                            if sysWidth > 0 {
-                                Rectangle()
-                                    .fill(HandworkStyle.warning)
-                                    .frame(width: max(4, sysWidth))
-                            }
-                            if projWidth > 0 {
-                                Rectangle()
-                                    .fill(HandworkStyle.accent)
-                                    .frame(width: max(4, projWidth))
-                            }
-                        }
-                        .clipShape(Capsule())
-                        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: model.selectedSystemBytes)
-                        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: model.selectedProjectBytes)
-                    }
-                }
-            }
-            .frame(height: 10)
-
-            if model.isScanning && !model.scanProgressText.isEmpty {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.mini)
-                    Text(verbatim: model.scanProgressText)
-                        .font(HandworkStyle.caption.monospacedDigit())
-                        .foregroundStyle(HandworkStyle.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-        }
-    }
-
-    private var quickSelectionToolbar: some View {
-        HStack(spacing: 8) {
-            CleanerFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                Button {
-                    model.applyRecommendedSafeSelection()
-                } label: {
-                    Label("推荐安全项", systemImage: "checkmark.shield")
-                }
-                .buttonStyle(HandworkSecondaryButtonStyle())
-                .controlSize(.small)
-                .disabled(!model.hasCompletedScan || model.isScanning)
-                .help("勾选推荐的系统缓存与项目编译构建产物，默认排除打包归档、废纸篓与近期活跃项目的依赖目录")
-
-                Button {
-                    model.selectInactiveProjectsOnly(olderThanDays: 7)
-                } label: {
-                    Label("仅勾选 7 天前非活跃项目", systemImage: "calendar.badge.clock")
-                }
-                .buttonStyle(HandworkSecondaryButtonStyle())
-                .controlSize(.small)
-                .disabled(!model.hasCompletedScan || model.isScanning || model.projectEntries.isEmpty)
-                .help("仅勾选最后活跃时间在 7 天以前的开发工程构建缓存")
-
-                if model.hasCompletedScan && model.hasAnyVisibleDependencyDirectory {
-                    Button {
-                        model.toggleAllDependencyDirectories()
-                    } label: {
-                        Label(
-                            model.areVisibleDependencyDirectoriesAllSelected ? "排除依赖目录 (node_modules/Pods)" : "包含依赖目录 (node_modules/Pods)",
-                            systemImage: "shippingbox"
-                        )
-                    }
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                    .controlSize(.small)
-                    .disabled(model.isScanning)
-                }
-
-                if model.hasCompletedScan && model.selectedTotalCount > 0 {
-                    Button {
-                        model.clearAllSelections()
-                    } label: {
-                        Text("清空勾选")
-                    }
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                    .controlSize(.small)
-                    .disabled(model.isScanning)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    model.showingScanRootsPanel.toggle()
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "folder.badge.gearshape")
-                    Text("管理代码扫描目录")
-                    Text(verbatim: "\(model.scanRoots.count)")
-                        .font(HandworkStyle.micro)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(HandworkStyle.softAccent, in: Capsule())
-                        .foregroundStyle(HandworkStyle.inkAccent)
-                }
-            }
-            .buttonStyle(HandworkSecondaryButtonStyle())
-            .controlSize(.small)
-        }
-    }
-
-    // ── 代码工作区扫描目录管理面板 ──
-
-    private var scanRootsManagementCard: some View {
-        HandworkCard(padding: 14) {
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("代码工作区扫描目录")
-                            .font(HandworkStyle.cardTitle)
-                            .foregroundStyle(HandworkStyle.textPrimary)
-                        Text("仅在以下目录内基于工程锚点文件与编译指纹识别构建缓存，绝不触碰任何源代码文件与个人文档。")
-                            .font(HandworkStyle.caption)
-                            .foregroundStyle(HandworkStyle.textSecondary)
-                    }
-                    Spacer(minLength: 8)
-                    Button {
-                        model.restoreDefaultScanRoots()
-                    } label: {
-                        Text("恢复默认探测")
-                    }
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                    .controlSize(.small)
-
-                    Button {
-                        model.chooseAndAddScanRoots()
-                    } label: {
-                        Label("添加扫描目录…", systemImage: "plus")
-                    }
-                    .buttonStyle(HandworkPrimaryButtonStyle())
-                    .controlSize(.small)
-                }
-
-                HandworkDivider()
-
-                if model.scanRoots.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "folder.badge.questionmark")
-                            .foregroundStyle(HandworkStyle.warningInk)
-                        Text("当前未配置任何代码扫描目录，点击右上角「添加扫描目录…」选择您的工程文件夹。")
-                            .font(HandworkStyle.bodyFont)
-                            .foregroundStyle(HandworkStyle.textSecondary)
-                    }
-                    .padding(.vertical, 6)
-                } else {
-                    VStack(spacing: 6) {
-                        ForEach(model.scanRoots, id: \.path) { root in
-                            let stats = model.statsForScanRoot(root)
-                            HStack(spacing: 10) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(HandworkStyle.inkAccent)
-                                    .frame(width: 20)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: root.lastPathComponent)
-                                        .font(HandworkStyle.rowTitle)
-                                        .foregroundStyle(HandworkStyle.textPrimary)
-                                    Text(verbatim: CleanerFormatting.abbreviatePath(root, homeDirectory: model.homeDirectory))
-                                        .font(HandworkStyle.caption.monospacedDigit())
-                                        .foregroundStyle(HandworkStyle.textSecondary)
-                                }
-
-                                Spacer(minLength: 8)
-
-                                if model.hasCompletedScan {
-                                    HandworkBadge(
-                                        text: stats.projectCount > 0
-                                            ? "\(stats.projectCount) 个项目 · \(CleanerFormatting.formatBytes(stats.totalBytes))"
-                                            : "暂无构建缓存",
-                                        tone: stats.projectCount > 0 ? .accent : .neutral
-                                    )
-                                }
-
-                                Button {
-                                    model.revealInFinder(root)
-                                } label: {
-                                    Image(systemName: "arrow.up.forward.app")
-                                }
-                                .buttonStyle(HandworkGhostIconButtonStyle())
-                                .controlSize(.small)
-                                .help("在访达中打开该工作区目录")
-
-                                Button {
-                                    model.removeScanRoot(root)
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(HandworkGhostIconButtonStyle())
-                                .controlSize(.small)
-                                .help("从扫描列表中移除此目录（不会删除磁盘上的任何文件）")
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .background(HandworkStyle.canvas, in: HandworkStyle.shape(HandworkStyle.Radius.button))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // ── 顶部分段切换栏与搜索框 ──
-
-    private func navigationAndSearchBar(wideLayout: Bool) -> some View {
-        let pickerOptions: [HandworkSegmentedPicker<CleanerViewTab>.Option] = [
-            .init(
-                value: .overview,
-                title: CleanerViewTab.overview.title,
-                icon: CleanerViewTab.overview.icon,
-                count: model.hasCompletedScan ? (model.systemJunkItems.count + model.projectEntries.count) : nil
-            ),
-            .init(
-                value: .systemJunk,
-                title: CleanerViewTab.systemJunk.title,
-                icon: CleanerViewTab.systemJunk.icon,
-                count: model.hasCompletedScan ? model.systemJunkItems.count : nil
-            ),
-            .init(
-                value: .projectCaches,
-                title: CleanerViewTab.projectCaches.title,
-                icon: CleanerViewTab.projectCaches.icon,
-                count: model.hasCompletedScan ? model.projectEntries.count : nil
-            )
-        ]
-
-        return Group {
-            if wideLayout {
-                HStack(spacing: 10) {
-                    HandworkSegmentedPicker(options: pickerOptions, selection: $model.activeTab, title: "清理视图分类")
-                        .frame(maxWidth: 480)
-                    Spacer(minLength: 4)
-                    WorkspaceSearch(placeholder: "搜索项目、路径、语言框架或缓存目录…", query: $model.searchQuery, findShortcut: true)
-                        .frame(minWidth: 200, maxWidth: 300)
+        } else if !model.statusMessage.isEmpty {
+            if model.lastFreedBytes != nil && model.lastCleanMode == .moveToTrash {
+                HandworkStatusBanner(
+                    tone: .accent,
+                    icon: "checkmark.circle.fill",
+                    message: model.statusMessage,
+                    actionTitle: "查看废纸篓"
+                ) {
+                    model.openTrashInFinder()
                 }
             } else {
-                VStack(spacing: 8) {
-                    HandworkSegmentedPicker(options: pickerOptions, selection: $model.activeTab, title: "清理视图分类")
-                    WorkspaceSearch(placeholder: "搜索项目、路径、语言框架或缓存目录…", query: $model.searchQuery, findShortcut: true)
+                HandworkStatusBanner(
+                    tone: .accent,
+                    icon: "sparkles",
+                    message: model.statusMessage,
+                    actionTitle: "关闭"
+                ) {
+                    model.statusMessage = ""
                 }
             }
         }
     }
-
-    // ── 未扫描欢迎态与扫描中占位视图 ──
-
-    private var initialWelcomeCard: some View {
-        HandworkCard(padding: 28) {
-            HandworkEmptyState(
-                symbol: "sparkles.rectangle.stack",
-                title: "智能识别系统缓存与多语言工程构建产物",
-                detail: "自动保护云同步、钥匙串与个人文档；通过项目清单锚点与目录内部指纹精准定位 Flutter、Xcode、Gradle、Node.js、CMake、Rust、Python、Maven、Unity 构建缓存。",
-                actionTitle: "立即开始扫描"
-            ) {
-                model.startScan()
-            }
-        }
-    }
-
-    private var scanningPlaceholderCard: some View {
-        HandworkCard(padding: 32) {
-            VStack(spacing: 12) {
-                ProgressView()
-                    .controlSize(.regular)
-                Text("正在并发扫描系统缓存与开发者工程构建产物…")
-                    .font(HandworkStyle.sectionTitle)
-                    .foregroundStyle(HandworkStyle.textPrimary)
-                if !model.scanProgressText.isEmpty {
-                    Text(verbatim: model.scanProgressText)
-                        .font(HandworkStyle.caption.monospacedDigit())
-                        .foregroundStyle(HandworkStyle.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-        }
-    }
-
-    // ── 扫描结果主体区域 ──
 
     @ViewBuilder
     private var resultsContentSection: some View {
         if model.systemJunkItems.isEmpty && model.projectEntries.isEmpty {
-            HandworkCard(padding: 26) {
+            HandworkCard(padding: 28) {
                 HandworkEmptyState(
                     symbol: "checkmark.seal.fill",
                     title: "磁盘非常清爽",
                     detail: "当前白名单路径与所配置的代码工作区目录下没有发现可清理的缓存垃圾。",
                     actionTitle: "管理扫描目录"
                 ) {
-                    model.showingScanRootsPanel = true
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        model.showingScanRootsPanel = true
+                    }
                 }
             }
         } else {
             switch model.activeTab {
             case .overview:
                 VStack(alignment: .leading, spacing: 18) {
-                    projectBuildCachesSection
-                    systemJunkSection
+                    if !model.filteredProjectEntries.isEmpty || model.searchQuery.isEmpty {
+                        CleanerProjectsSection(model: model, expandedProjectIDs: $expandedProjectIDs)
+                    }
+                    if !model.filteredSystemItems.isEmpty || model.searchQuery.isEmpty {
+                        CleanerSystemSection(model: model, expandedCategories: $expandedCategories)
+                    }
+                    if model.filteredProjectEntries.isEmpty && model.filteredSystemItems.isEmpty && !model.searchQuery.isEmpty {
+                        searchEmptyCard
+                    }
                 }
-            case .systemJunk:
-                systemJunkSection
             case .projectCaches:
-                projectBuildCachesSection
+                CleanerProjectsSection(model: model, expandedProjectIDs: $expandedProjectIDs)
+            case .systemJunk:
+                CleanerSystemSection(model: model, expandedCategories: $expandedCategories)
             }
         }
     }
 
-    // ── 项目构建缓存专区（含生态筛选栏与安心卡片） ──
-
-    private var projectBuildCachesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HandworkSectionHeader(
-                title: "开发者项目构建缓存",
-                count: model.filteredProjectEntries.count,
-                subtitle: "基于工程清单锚点与编译指纹双重核验，清理后源代码毫发无损，下次构建时自动重新生成"
+    private var searchEmptyCard: some View {
+        HandworkCard(padding: 24) {
+            HandworkEmptyState(
+                symbol: "magnifyingglass",
+                title: "未找到与「\(model.searchQuery)」匹配的条目",
+                detail: "尝试更换项目名、路径关键词，或清空搜索条件查看全部结果。",
+                actionTitle: "清空搜索"
             ) {
-                if !model.filteredProjectEntries.isEmpty {
-                    Text(verbatim: "共 \(CleanerFormatting.formatBytes(model.filteredProjectEntries.reduce(0) { $0 + $1.totalBytes }))")
-                        .font(HandworkStyle.bodyFont.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(HandworkStyle.inkAccent)
-                }
+                model.searchQuery = ""
+                model.ecosystemFilter = nil
             }
-
-            ecosystemFilterStrip
-
-            if model.filteredProjectEntries.isEmpty {
-                HandworkCard(padding: 22) {
-                    HandworkEmptyState(
-                        symbol: "hammer",
-                        title: model.projectEntries.isEmpty ? "暂未发现工程构建缓存" : "没有匹配筛选条件的项目",
-                        detail: model.projectEntries.isEmpty
-                            ? "可在上方「管理代码扫描目录」中添加您的常用代码工作区文件夹。"
-                            : "尝试切换语言框架筛选条件或清空搜索关键词。"
-                    )
-                }
-            } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(model.filteredProjectEntries) { entry in
-                        projectEntryCard(entry)
-                    }
-                }
-            }
-        }
-    }
-
-    /// 按编程语言/框架一键筛选胶囊条。
-    private var ecosystemFilterStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ecosystemFilterChip(
-                    title: "全部",
-                    symbol: "square.grid.2x2",
-                    count: model.projectEntries.count,
-                    selected: model.ecosystemFilter == nil
-                ) {
-                    model.ecosystemFilter = nil
-                }
-
-                ForEach(ProjectEcosystem.allCases) { eco in
-                    let count = model.projectCount(for: eco)
-                    ecosystemFilterChip(
-                        title: eco.badgeTitle,
-                        symbol: eco.symbol,
-                        count: count,
-                        selected: model.ecosystemFilter == eco,
-                        customInk: eco.themeInk,
-                        customFill: eco.themeFill
-                    ) {
-                        model.ecosystemFilter = (model.ecosystemFilter == eco) ? nil : eco
-                    }
-                }
-            }
-            .padding(.vertical, 2)
-        }
-    }
-
-    private func ecosystemFilterChip(
-        title: String,
-        symbol: String,
-        count: Int,
-        selected: Bool,
-        customInk: Color? = nil,
-        customFill: Color? = nil,
-        action: @escaping () -> Void
-    ) -> some View {
-        let shape = Capsule()
-        let ink = selected ? (customInk ?? HandworkStyle.inkAccent) : HandworkStyle.textSecondary
-        let fill = selected ? (customFill ?? HandworkStyle.softAccent) : HandworkStyle.surface
-        return Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(verbatim: title)
-                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
-                if count > 0 {
-                    Text(verbatim: "\(count)")
-                        .font(HandworkStyle.micro)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 0.5)
-                        .background(HandworkStyle.canvas.opacity(0.8), in: Capsule())
-                }
-            }
-            .foregroundStyle(ink)
-            .padding(.horizontal, 10)
-            .frame(height: 27)
-            .background(fill, in: shape)
-            .overlay {
-                shape.strokeBorder(
-                    selected ? ink.opacity(0.45) : HandworkStyle.stroke,
-                    lineWidth: 1
-                )
-            }
-            .opacity(count == 0 && !selected ? 0.62 : 1)
-        }
-        .buttonStyle(.plain)
-    }
-
-    /// 单个开发项目的构建缓存卡片。
-    private func projectEntryCard(_ entry: ProjectBuildCleanEntry) -> some View {
-        let checkState = model.projectCheckboxState(entry)
-        let selectedBytes = entry.selectedBytes(selectedArtifactIDs: model.selectedArtifactIDs)
-        let totalBytes = entry.totalBytes
-        let isExpanded = expandedProjectIDs.contains(entry.id)
-
-        return HandworkCard(padding: 13) {
-            VStack(alignment: .leading, spacing: 10) {
-                // 第一行：勾选框 + 项目名 + 语言生态彩色徽章 + 安心恢复标签 + 右侧大号等宽总大小
-                HStack(alignment: .center, spacing: 9) {
-                    CleanerCheckbox(
-                        state: checkState,
-                        accessibilityTitle: "勾选项目 \(entry.projectName)"
-                    ) {
-                        model.toggleProjectEntry(entry)
-                    }
-
-                    Text(verbatim: entry.projectName)
-                        .font(HandworkStyle.cardTitle)
-                        .foregroundStyle(HandworkStyle.textPrimary)
-                        .lineLimit(1)
-
-                    // 语言生态彩色徽章
-                    HStack(spacing: 4) {
-                        Image(systemName: entry.ecosystem.symbol)
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text(verbatim: entry.effectiveBadgeTitle)
-                            .lineLimit(1)
-                    }
-                    .font(HandworkStyle.micro)
-                    .foregroundStyle(entry.ecosystem.themeInk)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(entry.ecosystem.themeFill, in: Capsule())
-
-                    // 醒目安心标签
-                    HandworkBadge(
-                        text: "构建缓存 · 重编可恢复",
-                        icon: "arrow.triangle.2.circlepath",
-                        tone: .accent
-                    )
-                    .help(entry.ecosystem.recoveryHint)
-
-                    if entry.isCurrentRunningRepo {
-                        HandworkBadge(
-                            text: "当前运行工程",
-                            icon: "play.circle.fill",
-                            tone: .warning
-                        )
-                        .help("检测到该工程可能是当前正在运行的工作目录，推荐安全项默认不自动勾选")
-                    }
-
-                    Spacer(minLength: 8)
-
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(verbatim: CleanerFormatting.formatBytes(selectedBytes > 0 ? selectedBytes : totalBytes))
-                            .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(selectedBytes > 0 ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-
-                        if selectedBytes > 0 && selectedBytes < totalBytes {
-                            Text(verbatim: "已选 / 共 \(CleanerFormatting.formatBytes(totalBytes))")
-                                .font(HandworkStyle.micro)
-                                .foregroundStyle(HandworkStyle.textTertiary)
-                        }
-                    }
-                }
-
-                // 第二行：路径简写 + 最后活跃时间 + 展开详情与访达定位按钮
-                HStack(spacing: 7) {
-                    Text(verbatim: CleanerFormatting.abbreviatePath(entry.projectRoot, homeDirectory: model.homeDirectory))
-                        .font(HandworkStyle.caption.monospacedDigit())
-                        .foregroundStyle(HandworkStyle.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    Text("·")
-                        .font(HandworkStyle.caption)
-                        .foregroundStyle(HandworkStyle.textTertiary)
-
-                    Text(verbatim: CleanerFormatting.relativeActivityText(for: entry.lastActiveAt))
-                        .font(HandworkStyle.caption)
-                        .foregroundStyle(
-                            entry.isInactive(olderThanDays: 30)
-                                ? HandworkStyle.inkAccent
-                                : HandworkStyle.textSecondary
-                        )
-
-                    Spacer(minLength: 6)
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            if isExpanded {
-                                expandedProjectIDs.remove(entry.id)
-                            } else {
-                                expandedProjectIDs.insert(entry.id)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(isExpanded ? "收起明细" : "目录明细")
-                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 9.5, weight: .semibold))
-                        }
-                        .font(HandworkStyle.caption)
-                    }
-                    .buttonStyle(HandworkGhostIconButtonStyle())
-                    .controlSize(.small)
-
-                    Button {
-                        model.revealInFinder(entry.projectRoot)
-                    } label: {
-                        Image(systemName: "folder")
-                    }
-                    .buttonStyle(HandworkGhostIconButtonStyle())
-                    .controlSize(.small)
-                    .accessibilityLabel("在访达中定位项目 \(entry.projectName)")
-                    .help("在访达中定位项目目录")
-                }
-                .padding(.leading, 26)
-
-                // 第三行：胶囊式独立子目录勾选开关与大小
-                CleanerFlowLayout(horizontalSpacing: 7, verticalSpacing: 7) {
-                    ForEach(entry.artifacts) { artifact in
-                        artifactCapsuleToggle(artifact)
-                    }
-                }
-                .padding(.leading, 26)
-
-                // 可展开详细子目录说明列表
-                if isExpanded {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HandworkDivider()
-                        Text(verbatim: entry.ecosystem.recoveryHint)
-                            .font(HandworkStyle.caption)
-                            .foregroundStyle(HandworkStyle.textSecondary)
-
-                        ForEach(entry.artifacts) { artifact in
-                            let isSelected = model.selectedArtifactIDs.contains(artifact.id)
-                            HStack(spacing: 8) {
-                                CleanerCheckbox(
-                                    state: isSelected ? .checked : .unchecked,
-                                    accessibilityTitle: "勾选缓存目录 \(artifact.relativePath)"
-                                ) {
-                                    model.toggleArtifact(artifact)
-                                }
-
-                                Text(verbatim: artifact.relativePath)
-                                    .font(HandworkStyle.bodyFont.monospacedDigit().weight(.medium))
-                                    .foregroundStyle(HandworkStyle.textPrimary)
-
-                                HandworkBadge(
-                                    text: artifact.kindLabel,
-                                    tone: artifact.isDependencyDirectory ? .info : .neutral
-                                )
-
-                                Spacer(minLength: 6)
-
-                                Text(verbatim: CleanerFormatting.formatBytes(artifact.allocatedBytes))
-                                    .font(HandworkStyle.bodyFont.monospacedDigit())
-                                    .foregroundStyle(HandworkStyle.textSecondary)
-
-                                Button {
-                                    model.revealInFinder(artifact.url)
-                                } label: {
-                                    Image(systemName: "arrow.up.forward.app")
-                                }
-                                .buttonStyle(HandworkGhostIconButtonStyle())
-                                .controlSize(.mini)
-                                .help("在访达中查看此缓存子目录")
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-                    .padding(.leading, 26)
-                    .padding(.top, 2)
-                }
-            }
-        }
-    }
-
-    /// 单个构建缓存子目录的可单独勾选胶囊开关（如 `.build 1.42 GB`、`node_modules 680 MB`）。
-    private func artifactCapsuleToggle(_ artifact: ProjectArtifactDir) -> some View {
-        let selected = model.selectedArtifactIDs.contains(artifact.id)
-        let shape = HandworkStyle.shape(7)
-        return Button {
-            model.toggleArtifact(artifact)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(selected ? HandworkStyle.accent : HandworkStyle.textTertiary)
-
-                Text(verbatim: artifact.relativePath)
-                    .font(.system(size: 12, weight: .medium).monospacedDigit())
-                    .foregroundStyle(selected ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
-
-                if artifact.isDependencyDirectory {
-                    Text("依赖")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(HandworkStyle.info)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 0.5)
-                        .background(HandworkStyle.infoSoft, in: Capsule())
-                }
-
-                Text(verbatim: CleanerFormatting.formatBytes(artifact.allocatedBytes))
-                    .font(HandworkStyle.micro)
-                    .foregroundStyle(selected ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4.5)
-            .background(
-                selected ? HandworkStyle.softAccent.opacity(0.85) : HandworkStyle.canvas,
-                in: shape
-            )
-            .overlay {
-                shape.strokeBorder(
-                    selected ? HandworkStyle.accent.opacity(0.45) : HandworkStyle.stroke,
-                    lineWidth: 1
-                )
-            }
-        }
-        .buttonStyle(.plain)
-        .help("\(artifact.relativePath) — \(artifact.kindLabel)")
-    }
-
-    // ── 系统与工具垃圾专区 ──
-
-    private var systemJunkSection: some View {
-        let items = model.filteredSystemItems
-        return VStack(alignment: .leading, spacing: 10) {
-            HandworkSectionHeader(
-                title: "系统与开发工具全局缓存",
-                count: items.count,
-                subtitle: "严格遵循安全白名单路径，已永久隔离个人文档、钥匙串、云盘同步与浏览器登录态"
-            ) {
-                if !items.isEmpty {
-                    Text(verbatim: "共 \(CleanerFormatting.formatBytes(items.reduce(0) { $0 + $1.allocatedBytes }))")
-                        .font(HandworkStyle.bodyFont.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(HandworkStyle.warningInk)
-                }
-            }
-
-            if items.isEmpty {
-                HandworkCard(padding: 20) {
-                    HandworkEmptyState(
-                        symbol: "internaldrive",
-                        title: "没有匹配的系统或工具缓存项",
-                        detail: model.searchQuery.isEmpty ? "当前系统白名单缓存目录均已十分干净。" : "尝试清空搜索框查看全部系统缓存分类。"
-                    )
-                }
-            } else {
-                VStack(spacing: 10) {
-                    ForEach(SystemJunkCategory.allCases) { category in
-                        let catItems = items.filter { $0.category == category }
-                        if !catItems.isEmpty {
-                            systemCategoryGroupCard(category: category, items: catItems)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func systemCategoryGroupCard(category: SystemJunkCategory, items: [SystemJunkItem]) -> some View {
-        let expanded = expandedCategories.contains(category) || !model.searchQuery.isEmpty
-        let checkState = model.categoryCheckboxState(category, in: items)
-        let catTotalBytes = items.reduce(Int64(0)) { $0 + $1.allocatedBytes }
-        let catSelectedBytes = items.reduce(Int64(0)) {
-            $0 + (model.selectedSystemItemIDs.contains($1.id) ? $1.allocatedBytes : 0)
-        }
-
-        return HandworkCard(padding: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    CleanerCheckbox(
-                        state: checkState,
-                        accessibilityTitle: "勾选分类 \(category.title)"
-                    ) {
-                        model.toggleSystemCategory(category, in: items)
-                    }
-
-                    Image(systemName: category.symbol)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(category.tone.ink)
-                        .frame(width: 28, height: 28)
-                        .background(category.tone.fill, in: HandworkStyle.shape(HandworkStyle.Radius.button))
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(verbatim: category.title)
-                                .font(HandworkStyle.cardTitle)
-                                .foregroundStyle(HandworkStyle.textPrimary)
-                            HandworkBadge(text: "\(items.count) 项", tone: .neutral)
-                        }
-                        Text(verbatim: category.subtitle)
-                            .font(HandworkStyle.caption)
-                            .foregroundStyle(HandworkStyle.textSecondary)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(verbatim: CleanerFormatting.formatBytes(catSelectedBytes > 0 ? catSelectedBytes : catTotalBytes))
-                            .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(catSelectedBytes > 0 ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
-                        if catSelectedBytes > 0 && catSelectedBytes < catTotalBytes {
-                            Text(verbatim: "共 \(CleanerFormatting.formatBytes(catTotalBytes))")
-                                .font(HandworkStyle.micro)
-                                .foregroundStyle(HandworkStyle.textTertiary)
-                        }
-                    }
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            if expandedCategories.contains(category) {
-                                expandedCategories.remove(category)
-                            } else {
-                                expandedCategories.insert(category)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .buttonStyle(HandworkGhostIconButtonStyle())
-                    .controlSize(.small)
-                    .accessibilityLabel(expanded ? "收起 \(category.title)" : "展开 \(category.title)")
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        if expandedCategories.contains(category) {
-                            expandedCategories.remove(category)
-                        } else {
-                            expandedCategories.insert(category)
-                        }
-                    }
-                }
-
-                if expanded {
-                    HandworkDivider()
-                    VStack(spacing: 0) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            if index > 0 {
-                                HandworkDivider().padding(.leading, 40)
-                            }
-                            systemJunkRow(item)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func systemJunkRow(_ item: SystemJunkItem) -> some View {
-        let selected = model.selectedSystemItemIDs.contains(item.id)
-        return HStack(spacing: 10) {
-            CleanerCheckbox(
-                state: selected ? .checked : .unchecked,
-                accessibilityTitle: "勾选 \(item.title)"
-            ) {
-                model.toggleSystemItem(item)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(verbatim: item.title)
-                        .font(HandworkStyle.rowTitle)
-                        .foregroundStyle(HandworkStyle.textPrimary)
-                        .lineLimit(1)
-
-                    if let caution = item.cautionNote {
-                        HandworkBadge(
-                            text: caution,
-                            icon: "exclamationmark.triangle.fill",
-                            tone: item.category == .trash ? .danger : .warning
-                        )
-                    }
-                }
-
-                HStack(spacing: 6) {
-                    Text(verbatim: item.subtitle)
-                        .font(HandworkStyle.caption.monospacedDigit())
-                        .foregroundStyle(HandworkStyle.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-
-                    if let modified = item.lastModified {
-                        Text("·")
-                            .font(HandworkStyle.caption)
-                            .foregroundStyle(HandworkStyle.textTertiary)
-                        Text(verbatim: CleanerFormatting.relativeActivityText(for: modified))
-                            .font(HandworkStyle.caption)
-                            .foregroundStyle(HandworkStyle.textTertiary)
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            Text(verbatim: CleanerFormatting.formatBytes(item.allocatedBytes))
-                .font(HandworkStyle.bodyFont.monospacedDigit().weight(.medium))
-                .foregroundStyle(selected ? HandworkStyle.textPrimary : HandworkStyle.textSecondary)
-
-            Button {
-                model.revealInFinder(item.url)
-            } label: {
-                Image(systemName: "folder")
-            }
-            .buttonStyle(HandworkGhostIconButtonStyle())
-            .controlSize(.small)
-            .help("在访达中查看此目录")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8.5)
-    }
-}
-
-// ── 清理执行前二次确认摘要面板 ──
-
-extension CleanConfirmationSummary: Identifiable {
-    var id: String {
-        "\(executionMode.rawValue)-\(systemItemCount)-\(artifactDirCount)-\(totalBytes)"
-    }
-}
-
-private struct CleanerConfirmationSheet: View {
-    let summary: CleanConfirmationSummary
-    let onCancel: () -> Void
-    let onConfirm: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 11) {
-                Image(systemName: summary.executionMode == .permanentDelete ? "exclamationmark.triangle.fill" : "sparkles")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(summary.executionMode == .permanentDelete ? HandworkStyle.dangerInk : HandworkStyle.inkAccent)
-                    .frame(width: 40, height: 40)
-                    .background(
-                        summary.executionMode == .permanentDelete ? HandworkStyle.dangerSoft : HandworkStyle.softAccent,
-                        in: HandworkStyle.shape(10)
-                    )
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(summary.executionMode == .permanentDelete ? "确认永久删除所选缓存？" : "确认将所选缓存移至废纸篓？")
-                        .font(HandworkStyle.sectionTitle)
-                        .foregroundStyle(HandworkStyle.textPrimary)
-                    Text(verbatim: "预计可释放 \(CleanerFormatting.formatBytes(summary.totalBytes)) 磁盘空间")
-                        .font(HandworkStyle.bodyFont.monospacedDigit().weight(.medium))
-                        .foregroundStyle(HandworkStyle.inkAccent)
-                }
-                Spacer(minLength: 0)
-            }
-
-            HandworkCard(padding: 13) {
-                VStack(alignment: .leading, spacing: 9) {
-                    summaryLine(
-                        icon: "internaldrive",
-                        title: "系统与开发工具缓存",
-                        value: summary.systemItemCount > 0
-                            ? "\(summary.systemItemCount) 项 · \(CleanerFormatting.formatBytes(summary.systemBytes))"
-                            : "未勾选"
-                    )
-                    HandworkDivider()
-                    summaryLine(
-                        icon: "hammer.fill",
-                        title: "开发者项目构建缓存",
-                        value: summary.artifactDirCount > 0
-                            ? "\(summary.projectCount) 个项目（\(summary.artifactDirCount) 个缓存目录）· \(CleanerFormatting.formatBytes(summary.projectBytes))"
-                            : "未勾选"
-                    )
-                    HandworkDivider()
-                    summaryLine(
-                        icon: summary.executionMode.symbol,
-                        title: "执行方式",
-                        value: summary.executionMode.title,
-                        highlightDanger: summary.executionMode == .permanentDelete
-                    )
-                }
-            }
-
-            // 明确告知用户源代码绝对安全的安心提示
-            HandworkStatusBanner(
-                tone: .accent,
-                icon: "checkmark.shield.fill",
-                message: "构建缓存清理后不会丢失源代码或 Git 提交记录，下次编译或安装依赖时会自动重新生成。"
-            )
-
-            if summary.includesXcodeArchives {
-                HandworkStatusBanner(
-                    tone: .warning,
-                    message: "您已勾选 Xcode 历史打包归档 (Archives)，清理后旧版线上崩溃日志可能无法在本地直接符号化。"
-                )
-            }
-
-            if summary.includesTrash {
-                HandworkStatusBanner(
-                    tone: .danger,
-                    message: "您已勾选「系统废纸篓」，废纸篓内的待清空文件将被直接永久移除且不可还原。"
-                )
-            }
-
-            HStack(spacing: 10) {
-                Spacer(minLength: 0)
-                Button("取消", action: onCancel)
-                    .buttonStyle(HandworkSecondaryButtonStyle())
-                    .keyboardShortcut(.cancelAction)
-
-                if summary.executionMode == .permanentDelete || summary.includesTrash {
-                    Button {
-                        onConfirm()
-                    } label: {
-                        Text(summary.executionMode == .permanentDelete
-                             ? "确认永久删除（\(CleanerFormatting.formatBytes(summary.totalBytes))）"
-                             : "确认清理并清空废纸篓（\(CleanerFormatting.formatBytes(summary.totalBytes))）")
-                    }
-                    .buttonStyle(HandworkDestructiveButtonStyle())
-                    .keyboardShortcut(.defaultAction)
-                } else {
-                    Button {
-                        onConfirm()
-                    } label: {
-                        Text("确认移至废纸篓（\(CleanerFormatting.formatBytes(summary.totalBytes))）")
-                    }
-                    .buttonStyle(HandworkPrimaryButtonStyle())
-                    .keyboardShortcut(.defaultAction)
-                }
-            }
-        }
-        .padding(20)
-        .frame(width: 490)
-        .background(HandworkStyle.surface)
-    }
-
-    private func summaryLine(icon: String, title: String, value: String, highlightDanger: Bool = false) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(highlightDanger ? HandworkStyle.dangerInk : HandworkStyle.inkAccent)
-                .frame(width: 18)
-            Text(verbatim: title)
-                .font(HandworkStyle.bodyFont)
-                .foregroundStyle(HandworkStyle.textSecondary)
-            Spacer(minLength: 8)
-            Text(verbatim: value)
-                .font(HandworkStyle.bodyFont.monospacedDigit().weight(.medium))
-                .foregroundStyle(highlightDanger ? HandworkStyle.dangerInk : HandworkStyle.textPrimary)
-                .multilineTextAlignment(.trailing)
         }
     }
 }

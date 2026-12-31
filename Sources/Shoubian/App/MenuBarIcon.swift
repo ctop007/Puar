@@ -56,14 +56,11 @@ enum MenuBarIcon {
         return image
     }()
 
-    private static let running = template("record.circle")
-    private static let paused = template("pause.circle.fill")
+    private static let running = template("circle-dot")
+    private static let paused = template("circle-pause")
 
     private static func template(_ symbol: String) -> NSImage? {
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
-        image?.isTemplate = true
-        return image
+        Lucide.nsImage(symbol, size: 14, weight: .medium)
     }
 
     private static let brandTitle = NSAttributedString(string: PuarBrand.name, attributes: SafeDrawingFont.attributes(

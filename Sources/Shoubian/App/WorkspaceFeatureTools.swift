@@ -15,7 +15,7 @@ struct WorkspaceCapture: View {
                     ZStack {
                         Circle().fill(HandworkStyle.surface.opacity(0.75))
                         Circle().strokeBorder(HandworkStyle.accent.opacity(0.22))
-                        Image(systemName: "viewfinder").font(.system(size: 30, weight: .light))
+                        HandworkIcon("scan", size: 28, weight: .light)
                         Circle().strokeBorder(HandworkStyle.inkAccent, lineWidth: 1.5).frame(width: 9, height: 9)
                     }
                     .foregroundStyle(HandworkStyle.inkAccent).frame(width: 54, height: 54).accessibilityHidden(true)
@@ -34,7 +34,7 @@ struct WorkspaceCapture: View {
                     }
                     Spacer(minLength: 2)
                     HStack(spacing: 8) {
-                        Button(action: ocr) { Label("截图取字", systemImage: "text.viewfinder") }
+                        Button(action: ocr) { HandworkLabel("截图取字", icon: "scan-text") }
                             .buttonStyle(HandworkSecondaryButtonStyle())
                             .help("识别选区中的文字" + (keys.workspaceShortcut(for: .regionOCR).map { "（" + $0 + "）" } ?? ""))
                         Button("开始框选", action: capture).buttonStyle(HandworkPrimaryButtonStyle())
@@ -69,9 +69,9 @@ struct WorkspaceTranslation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Button(action: region) { Label("截图翻译", systemImage: "text.viewfinder") }
+                Button(action: region) { HandworkLabel("截图翻译", icon: "languages") }
                     .buttonStyle(HandworkPrimaryButtonStyle())
-                Button { capture.translateClipboard() } label: { Label("在新窗口翻译剪贴板", systemImage: "macwindow.badge.plus") }
+                Button { capture.translateClipboard() } label: { HandworkLabel("在新窗口翻译剪贴板", icon: "app-window") }
                     .buttonStyle(HandworkSecondaryButtonStyle())
                     .help("另开翻译窗口，保留当前原文和译文")
             }
@@ -100,9 +100,9 @@ struct WorkspaceRecording: View {
                 } else {
                     HStack(alignment: .top, spacing: 12) {
                         RecordingLaunchCard(title: "录制屏幕", detail: "选区/窗口/全屏 · 系统声音与点击效果",
-                                            symbol: "macwindow", tone: .accent) { begin(false) }
+                                            symbol: "video", tone: .accent) { begin(false) }
                         RecordingLaunchCard(title: "录制音频", detail: "麦克风与系统内录 · 实时波形",
-                                            symbol: "waveform", tone: .info) { begin(true) }
+                                            symbol: "audio-lines", tone: .info) { begin(true) }
                     }
                     RecordingQuickPreferences(model: model, audio: $audioPreferences,
                                               microphone: audioPreferences ? $audioMic : $videoMic)
@@ -126,12 +126,12 @@ struct WorkspaceRecording: View {
 
     @ViewBuilder private func permissionBanners(_ permissions: PermissionState) -> some View {
         if !permissions.screen {
-            HandworkStatusBanner(tone: .warning, icon: "display", message: "录制画面或系统声音需要屏幕录制权限。",
+            HandworkStatusBanner(tone: .warning, icon: "monitor", message: "录制画面或系统声音需要屏幕录制权限。",
                                  actionTitle: "前往设置") { PermissionState.openPrivacyPane("Privacy_ScreenCapture") }
         }
         let microphoneEnabled = model.isRecording ? model.microphone : (audioPreferences ? audioMic : videoMic)
         if microphoneEnabled, permissions.microphone == .denied || permissions.microphone == .restricted {
-            HandworkStatusBanner(tone: .warning, icon: "mic.slash", message: "请允许「Puar」使用麦克风以录制输入声音。",
+            HandworkStatusBanner(tone: .warning, icon: "mic-off", message: "请允许「Puar」使用麦克风以录制输入声音。",
                                  actionTitle: "前往设置") { PermissionState.openPrivacyPane("Privacy_Microphone") }
         }
     }
@@ -143,7 +143,7 @@ struct WorkspaceRecording: View {
                     HandworkBadge(text: RecordingView.duration(result.duration), icon: "clock")
                 }
                 HStack(spacing: 10) {
-                    Image(systemName: result.size == nil ? "waveform" : "film").foregroundStyle(HandworkStyle.inkAccent)
+                    HandworkIcon(result.size == nil ? "audio-lines" : "film", size: 14.5, weight: .medium).foregroundStyle(HandworkStyle.inkAccent)
                         .accessibilityHidden(true)
                     Text(verbatim: result.url.lastPathComponent).font(HandworkStyle.rowTitle)
                         .lineLimit(1).truncationMode(.middle).help(result.url.lastPathComponent)
@@ -153,7 +153,7 @@ struct WorkspaceRecording: View {
                         .buttonStyle(HandworkSecondaryButtonStyle()).fixedSize()
                     Button {
                         playbackFailed = !NSWorkspace.shared.open(result.url)
-                    } label: { Label("打开播放", systemImage: "play.fill") }
+                    } label: { HandworkLabel("打开播放", icon: "play", size: 12) }
                         .buttonStyle(HandworkPrimaryButtonStyle()).fixedSize()
                 }.controlSize(.small)
             }
@@ -167,7 +167,7 @@ struct WorkspaceRecording: View {
                 ForEach(model.pending) { draft in
                     HandworkDivider()
                     HStack(spacing: 10) {
-                        Image(systemName: draft.mode == .audio ? "waveform" : "film.stack")
+                        HandworkIcon(draft.mode == .audio ? "audio-lines" : "film", size: 15, weight: .medium)
                             .foregroundStyle(HandworkStyle.warningInk).frame(width: 31, height: 31)
                             .background(HandworkStyle.warningSoft, in: HandworkStyle.shape(HandworkStyle.Radius.button))
                             .accessibilityHidden(true)
@@ -196,7 +196,7 @@ private struct RecordingPathCopyButton: View {
             board.clearContents()
             copiedAt = board.setString(url.path, forType: .string) ? .now : nil
         } label: {
-            Image(systemName: copiedAt == nil ? "doc.on.doc" : "checkmark")
+            HandworkIcon(copiedAt == nil ? "copy" : "check", size: 13)
                 .foregroundStyle(copiedAt == nil ? HandworkStyle.textSecondary : HandworkStyle.inkAccent)
         }
         .buttonStyle(HandworkGhostIconButtonStyle())
@@ -225,11 +225,11 @@ private struct RecordingLaunchCard: View {
             HandworkCard {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Image(systemName: symbol).font(.system(size: 20, weight: .medium))
+                        HandworkIcon(symbol, size: 19, weight: .medium)
                             .foregroundStyle(tone.ink).frame(width: 37, height: 37)
                             .background(tone.fill, in: HandworkStyle.shape(HandworkStyle.Radius.field))
                         Spacer()
-                        Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold))
+                        HandworkIcon("arrow-up-right", size: 12.5, weight: .semibold)
                             .foregroundStyle(hovered ? HandworkStyle.inkAccent : HandworkStyle.textSecondary)
                     }
                     Text(title).font(HandworkStyle.sectionTitle).foregroundStyle(HandworkStyle.textPrimary)
@@ -272,19 +272,19 @@ private struct RecordingQuickPreferences: View {
                 }
                 HandworkDivider()
                 HStack(spacing: 8) {
-                    Label("倒计时", systemImage: "timer").font(HandworkStyle.bodyFont)
+                    HandworkLabel("倒计时", icon: "timer", size: 13.5).font(HandworkStyle.bodyFont)
                     HandworkSegmentedPicker(options: durations.map { .init(value: $0, title: $0 == 0 ? "无" : "\($0) 秒") },
                                             selection: countdownSelection, title: "倒计时").frame(width: 228)
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible())],
                           alignment: .leading, spacing: 8) {
-                    quickToggle("系统声音", symbol: "speaker.wave.2", saved: audio ? $audioSound : $videoSound,
+                    quickToggle("系统声音", symbol: "volume-2", saved: audio ? $audioSound : $videoSound,
                                 live: $model.systemSound, applies: editingCurrentMode)
                     quickToggle("麦克风", symbol: "mic", saved: $microphone,
                                 live: $model.microphone, applies: editingCurrentMode)
                     if !audio {
-                        quickToggle("显示光标", symbol: "cursorarrow", saved: $cursor, live: $model.showCursor)
-                        quickToggle("点击效果", symbol: "cursorarrow.click.2", saved: $clicks, live: $model.showClicks)
+                        quickToggle("显示光标", symbol: "mouse-pointer", saved: $cursor, live: $model.showCursor)
+                        quickToggle("点击效果", symbol: "mouse-pointer-click", saved: $clicks, live: $model.showClicks)
                     }
                 }
                 HandworkDivider()
@@ -304,7 +304,7 @@ private struct RecordingQuickPreferences: View {
 
     private var saveFolderRow: some View {
         HStack(spacing: 8) {
-            Label("保存位置", systemImage: "folder").font(HandworkStyle.bodyFont).fixedSize()
+            HandworkLabel("保存位置", icon: "folder", size: 13.5).font(HandworkStyle.bodyFont).fixedSize()
             Text(verbatim: model.saveFolderLabel)
                 .font(HandworkStyle.caption).foregroundStyle(HandworkStyle.textSecondary)
                 .lineLimit(1).truncationMode(.middle).help(model.saveFolderLabel)
@@ -339,7 +339,7 @@ private struct RecordingQuickPreferences: View {
         let selection = preference(saved, live: live, applies: applies)
         return Toggle(isOn: selection) {
             HStack(spacing: 6) {
-                Image(systemName: symbol).frame(width: 17).foregroundStyle(HandworkStyle.textSecondary).accessibilityHidden(true)
+                HandworkIcon(symbol, size: 13.5).frame(width: 17).foregroundStyle(HandworkStyle.textSecondary).accessibilityHidden(true)
                 Text(title).font(HandworkStyle.bodyFont)
                 Spacer(minLength: 3)
             }
@@ -351,7 +351,7 @@ private struct RecordingQuickPreferences: View {
         let enabled = microphone
         let device = preference(audio ? $audioDeviceID : $videoDeviceID, live: $model.deviceID, applies: editingCurrentMode)
         return HStack(spacing: 8) {
-            Label("麦克风设备", systemImage: "mic")
+            HandworkLabel("麦克风设备", icon: "mic", size: 13.5)
                 .font(HandworkStyle.bodyFont)
                 .foregroundStyle(enabled ? HandworkStyle.textSecondary : HandworkStyle.textTertiary)
                 .accessibilityHidden(true)
@@ -408,11 +408,11 @@ private struct RecordingSessionCard: View {
                     Spacer(minLength: 2)
                     if model.stage == .running || model.isPaused {
                         Button(action: model.pauseOrResume) {
-                            Label(model.isPaused ? "继续" : "暂停", systemImage: model.isPaused ? "play.fill" : "pause.fill")
+                            HandworkLabel(model.isPaused ? "继续" : "暂停", icon: model.isPaused ? "play" : "pause")
                         }.buttonStyle(HandworkSecondaryButtonStyle())
                     }
                     if model.isRecording && model.stage != .stopping {
-                        Button(action: model.stop) { Label("停止并保存", systemImage: "stop.fill") }
+                        Button(action: model.stop) { HandworkLabel("停止并保存", icon: "square") }
                             .buttonStyle(HandworkDestructiveButtonStyle())
                     }
                 }

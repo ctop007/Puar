@@ -22,7 +22,7 @@ struct BrightnessView: View {
                             .toggleStyle(HandworkSwitchToggleStyle()).controlSize(.small)
                             .help("使用同一亮度百分比调节所有可控显示器")
                     }
-                    Button(action: model.refresh) { Label("刷新", systemImage: "arrow.clockwise") }
+                    Button(action: model.refresh) { HandworkLabel("刷新", icon: "refresh-cw", size: 12) }
                     .buttonStyle(HandworkSecondaryButtonStyle()).controlSize(.small)
                     .disabled(model.isRefreshing).help("重新检测显示器与背光")
                 }
@@ -36,7 +36,7 @@ struct BrightnessView: View {
                     }
                 } else {
                     HandworkCard(padding: 12) {
-                        HandworkEmptyState(symbol: "display", title: "未检测到显示器", detail: "请检查显示器连接。")
+                        HandworkEmptyState(symbol: "monitor", title: "未检测到显示器", detail: "请检查显示器连接。")
                     }
                 }
             }
@@ -63,7 +63,7 @@ struct MenuBrightnessRow: View {
 
     var body: some View {
         HStack(spacing: 7) {
-            Image(systemName: CGDisplayIsBuiltin(row.id) != 0 ? "laptopcomputer" : "display")
+            HandworkIcon(CGDisplayIsBuiltin(row.id) != 0 ? "laptop" : "monitor", size: 13.5, weight: .medium)
                 .frame(width: 17).foregroundStyle(HandworkStyle.textSecondary)
                 .accessibilityHidden(true)
             let supportsLUT = row.mode == .software && DisplayColorTable.shared.isSupported(row.id)
@@ -78,7 +78,7 @@ struct MenuBrightnessRow: View {
                 BrightnessTrack(value: row.value, range: range, label: row.name + "亮度", set: set, compact: true)
                 if row.failed {
                     Button(action: row.retry) {
-                        Image(systemName: "arrow.clockwise").foregroundStyle(HandworkStyle.warningInk)
+                        HandworkIcon("refresh-cw", size: 12).foregroundStyle(HandworkStyle.warningInk)
                     }
                     .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
                     .accessibilityLabel("重试调节" + row.name).help("未能确认亮度，点此重试")
@@ -105,8 +105,7 @@ private struct BrightnessCard: View {
         HandworkCard(padding: 16) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
-                    Image(systemName: CGDisplayIsBuiltin(row.id) != 0 ? "laptopcomputer" : "display")
-                        .font(.system(size: 21, weight: .medium))
+                    HandworkIcon(CGDisplayIsBuiltin(row.id) != 0 ? "laptop" : "monitor", size: 20, weight: .medium)
                         .frame(width: 40, height: 40)
                         .foregroundStyle(HandworkStyle.inkAccent)
                         .background(HandworkStyle.softAccent, in: HandworkStyle.shape(HandworkStyle.Radius.field))
@@ -148,7 +147,7 @@ private struct BrightnessCard: View {
                         Text("正在读取亮度…").font(HandworkStyle.caption)
                     }.foregroundStyle(HandworkStyle.textSecondary)
                 } else {
-                    HandworkStatusBanner(tone: .neutral, icon: "display.trianglebadge.exclamationmark",
+                    HandworkStatusBanner(tone: .neutral, icon: "monitor-off",
                                          message: "当前连接无法独立调节亮度")
                 }
                 if row.failed {
@@ -252,7 +251,7 @@ private struct BrightnessTrack: View {
 
     private var readout: some View {
         HStack(spacing: compact ? 4 : 6) {
-            Image(systemName: "sun.max.fill")
+            HandworkIcon("sun", size: compact ? 11 : 12.5, weight: .medium)
             Text(value, format: .percent.precision(.fractionLength(0))).monospacedDigit()
         }
         .font(.system(size: compact ? 10.5 : 12.5, weight: .medium))

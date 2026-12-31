@@ -187,7 +187,7 @@ private struct DeskCodeBlock: View {
                 pasteboard.clearContents()
                 if pasteboard.setString(code, forType: .string) { copiedAt = .now }
             } label: {
-                Image(systemName: copiedAt == nil ? "doc.on.doc" : "checkmark")
+                HandworkIcon(copiedAt == nil ? "copy" : "check", size: 12.5)
                     .foregroundStyle(copiedAt == nil ? HandworkStyle.textSecondary : HandworkStyle.inkAccent)
             }
             .buttonStyle(HandworkGhostIconButtonStyle()).controlSize(.small)
@@ -282,15 +282,15 @@ private struct DeskInlinePicture: View {
                     AsyncImage(url: url) { phase in
                         switch phase {
                         case .success(let picture): framed(picture).frame(maxWidth: 640, maxHeight: 340, alignment: .leading)
-                        case .failure: Link(destination: url) { Label("打开原图", systemImage: "arrow.up.right") }
+                        case .failure: Link(destination: url) { HandworkLabel("打开原图", icon: "arrow-up-right", size: 12) }
                         default: ProgressView().controlSize(.small)
                         }
                     }
                 } else {
-                    DeskPill(title: alt.isEmpty ? "载入远程图片" : "载入图片 · " + alt, icon: "photo") { loadRemote = true }
+                    DeskPill(title: alt.isEmpty ? "载入远程图片" : "载入图片 · " + alt, icon: "image") { loadRemote = true }
                 }
             } else {
-                Label(alt.isEmpty ? "图片不可用" : alt, systemImage: "photo").foregroundStyle(HandworkStyle.textSecondary)
+                HandworkLabel(alt.isEmpty ? "图片不可用" : alt, icon: "image", size: 12.5).foregroundStyle(HandworkStyle.textSecondary)
             }
         }
         .task(id: data) {

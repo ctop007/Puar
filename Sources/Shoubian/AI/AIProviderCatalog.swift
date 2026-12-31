@@ -336,8 +336,7 @@ struct AIProviderIconView: View {
                     .background(.white)
                     .clipShape(HandworkStyle.shape(size * 0.22))
             } else {
-                Image(systemName: "server.rack")
-                    .font(.system(size: size * 0.55))
+                HandworkIcon("server", size: size * 0.55)
                     .foregroundStyle(.secondary)
             }
         }

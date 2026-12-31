@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Shoubian
 
@@ -117,9 +119,311 @@ final class CleanerTests: XCTestCase {
         let rustEntry = try XCTUnwrap(results.first { $0.projectName == "rust_core" })
         XCTAssertEqual(rustEntry.ecosystem, .rust)
 
-        // 6. 验证 CleanerSafetyGuard 严禁删除扫描根目录、项目根目录或带 .git 的源码库本身。
+        // 6. 验证安全守卫严禁删除扫描根目录、项目根目录或带版本库的源码目录本身。
         XCTAssertFalse(CleanerSafetyGuard.canSafelyClean(target: workspaceRoot, allowedRoots: [workspaceRoot]))
         XCTAssertFalse(CleanerSafetyGuard.canSafelyClean(target: flutterProj, allowedRoots: [workspaceRoot]))
         XCTAssertTrue(CleanerSafetyGuard.canSafelyClean(target: cmakeRealBuild, allowedRoots: [workspaceRoot]))
+    }
+
+    // MARK: - 控制器排序、非空生态聚合与精准勾选测试
+
+    @MainActor
+    func testControllerSortingEcosystemSummaryAndQuickSelection() throws {
+        let suiteName = "CleanerControllerTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let fakeHome = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName, isDirectory: true)
+        let controller = CleanerController(userDefaults: defaults, homeDirectory: fakeHome, autoDetectDefaults: false)
+
+        let now = Date()
+        let projects = Self.makeSampleProjects(home: fakeHome, now: now)
+        let systemItems = Self.makeSampleSystemItems(home: fakeHome, now: now)
+        let disk = DiskVolumeSnapshot(
+            volumeName: "Macintosh HD",
+            totalBytes: 1_000_000_000_000,
+            availableBytes: 86_400_000_000
+        )
+
+        controller.loadScannedResults(
+            systemItems: systemItems,
+            projectEntries: projects,
+            scanDate: now,
+            diskSnapshot: disk
+        )
+
+        // 1. 验证默认按占用体积降序排列。
+        XCTAssertEqual(controller.projectSortOrder, .sizeDescending)
+        XCTAssertEqual(controller.filteredProjectEntries.first?.projectName, "aimoss")
+
+        // 2. 验证按闲置时长排序后，最久未活跃的项目排在最前。
+        controller.projectSortOrder = .oldestActivity
+        XCTAssertEqual(controller.filteredProjectEntries.first?.projectName, "legacy_portal")
+
+        // 3. 验证按名称排序。
+        controller.projectSortOrder = .nameAscending
+        XCTAssertEqual(controller.filteredProjectEntries.first?.projectName, "aimoss")
+
+        // 4. 验证生态汇总仅包含真实存在的非空生态，且按体积降序排列（排除 0 项目生态）。
+        let summaries = controller.availableEcosystemSummaries
+        XCTAssertEqual(summaries.map(\.ecosystem), [.flutter, .rust, .web])
+        XCTAssertFalse(summaries.contains { $0.ecosystem == .cpp })
+        XCTAssertFalse(summaries.contains { $0.ecosystem == .unity })
+
+        // 5. 验证快捷预设状态切换与单项目精准勾选。
+        XCTAssertEqual(controller.activeSelectionPreset, .recommended)
+        controller.selectInactiveProjectsOnly(olderThanDays: 7)
+        XCTAssertEqual(controller.activeSelectionPreset, .inactiveProjects7Days)
+
+        let targetProject = try XCTUnwrap(projects.first { $0.projectName == "aimoss" })
+        controller.selectOnlyProject(targetProject)
+        XCTAssertEqual(controller.activeSelectionPreset, .custom)
+        XCTAssertTrue(controller.selectedSystemItemIDs.isEmpty)
+        XCTAssertEqual(controller.selectedArtifactIDs, Set(targetProject.artifacts.map(\.id)))
+
+        controller.selectProjectBuildCachesOnly(targetProject)
+        let deps = targetProject.artifacts.filter(\.isDependencyDirectory).map(\.id)
+        for depID in deps {
+            XCTAssertFalse(controller.selectedArtifactIDs.contains(depID))
+        }
+
+        // 若环境变量指定了预览输出目录，则导出浅色/深色与不同主题色的真实界面快照供视觉审查。
+        if let outputDirPath = ProcessInfo.processInfo.environment["PUAR_CLEANER_PREVIEW_DIR"], !outputDirPath.isEmpty {
+            let outputDir = URL(fileURLWithPath: outputDirPath, isDirectory: true)
+            try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
+
+            controller.projectSortOrder = .sizeDescending
+            controller.activeTab = .overview
+            controller.applyRecommendedSafeSelection()
+
+            let originalRGB = HandworkTheme.shared.palette.rgb
+            defer { HandworkTheme.shared.select(originalRGB) }
+
+            // 1. 浅色 + 石墨主题（对齐用户截图中的外观）
+            HandworkTheme.shared.select(0x586472)
+            try Self.renderPreview(
+                view: WorkspaceCleanerView(model: controller),
+                size: CGSize(width: 980, height: 760),
+                appearanceName: .aqua,
+                to: outputDir.appendingPathComponent("cleaner-light-graphite.png")
+            )
+
+            // 2. 浅色 + 品牌松绿默认主题
+            HandworkTheme.shared.select(AccentPalette.defaultRGB)
+            try Self.renderPreview(
+                view: WorkspaceCleanerView(model: controller),
+                size: CGSize(width: 980, height: 760),
+                appearanceName: .aqua,
+                to: outputDir.appendingPathComponent("cleaner-light-pine.png")
+            )
+
+            // 3. 深色 + 品牌松绿主题
+            try Self.renderPreview(
+                view: WorkspaceCleanerView(model: controller),
+                size: CGSize(width: 980, height: 760),
+                appearanceName: .darkAqua,
+                to: outputDir.appendingPathComponent("cleaner-dark-pine.png")
+            )
+
+            // 4. 浅色 + 系统与工具视图
+            controller.activeTab = .systemJunk
+            try Self.renderPreview(
+                view: WorkspaceCleanerView(model: controller),
+                size: CGSize(width: 980, height: 760),
+                appearanceName: .aqua,
+                to: outputDir.appendingPathComponent("cleaner-system-tab.png")
+            )
+
+            // 5. 浅色 + 未扫描欢迎首屏
+            let emptyController = CleanerController(userDefaults: defaults, homeDirectory: fakeHome, autoDetectDefaults: false)
+            try Self.renderPreview(
+                view: WorkspaceCleanerView(model: emptyController),
+                size: CGSize(width: 980, height: 760),
+                appearanceName: .aqua,
+                to: outputDir.appendingPathComponent("cleaner-welcome.png")
+            )
+        }
+    }
+
+    @MainActor
+    private static func renderPreview<V: View>(
+        view: V,
+        size: CGSize,
+        appearanceName: NSAppearance.Name,
+        to url: URL
+    ) throws {
+        _ = NSApplication.shared
+        let appearance = NSAppearance(named: appearanceName)
+        let framed = VStack(alignment: .leading, spacing: 14) {
+            Text("空间清理")
+                .font(HandworkStyle.pageTitle)
+                .foregroundStyle(HandworkStyle.textPrimary)
+            view
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 17)
+        .padding(.bottom, 16)
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .background(HandworkStyle.canvas)
+        .environment(\.colorScheme, appearanceName == .darkAqua ? .dark : .light)
+
+        let hosting = NSHostingView(rootView: framed)
+        hosting.appearance = appearance
+        hosting.frame = CGRect(origin: .zero, size: size)
+
+        let window = NSWindow(
+            contentRect: CGRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = appearance
+        window.contentView = hosting
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+
+        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
+            throw NSError(domain: "CleanerPreview", code: 1)
+        }
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        guard let pngData = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "CleanerPreview", code: 2)
+        }
+        try pngData.write(to: url)
+        window.orderOut(nil)
+    }
+
+    private static func makeSampleProjects(home: URL, now: Date) -> [ProjectBuildCleanEntry] {
+        let aimossRoot = home.appendingPathComponent("projects/hezehai/flutter/aimoss", isDirectory: true)
+        let aigsmRoot = home.appendingPathComponent("projects/hezehai/rust/offline-rs/flutter_aigsm", isDirectory: true)
+        let exampleRoot = home.appendingPathComponent("projects/hezehai/rust/offline-rs/offline_translate_plugin/example", isDirectory: true)
+        let webRoot = home.appendingPathComponent("projects/studio/legacy_portal", isDirectory: true)
+        let rustRoot = home.appendingPathComponent("projects/core/whisper_engine", isDirectory: true)
+
+        return [
+            ProjectBuildCleanEntry(
+                projectName: "aimoss",
+                projectRoot: aimossRoot,
+                ecosystem: .flutter,
+                lastActiveAt: now.addingTimeInterval(-900),
+                artifacts: [
+                    ProjectArtifactDir(relativePath: ".dart_tool", url: aimossRoot.appendingPathComponent(".dart_tool"), allocatedBytes: 11_270_000_000, kindLabel: "Dart 编译与工具缓存"),
+                    ProjectArtifactDir(relativePath: "build", url: aimossRoot.appendingPathComponent("build"), allocatedBytes: 9_010_000_000, kindLabel: "编译产物缓存"),
+                    ProjectArtifactDir(relativePath: "android/.gradle", url: aimossRoot.appendingPathComponent("android/.gradle"), allocatedBytes: 84_700_000, kindLabel: "Android 宿主 Gradle 缓存"),
+                    ProjectArtifactDir(relativePath: "ios/Pods", url: aimossRoot.appendingPathComponent("ios/Pods"), allocatedBytes: 41_300_000, kindLabel: "依赖目录 · pod install 可恢复", isDependencyDirectory: true)
+                ],
+                specificBadgeTitle: "Flutter"
+            ),
+            ProjectBuildCleanEntry(
+                projectName: "flutter_aigsm",
+                projectRoot: aigsmRoot,
+                ecosystem: .flutter,
+                lastActiveAt: now.addingTimeInterval(-86_400),
+                artifacts: [
+                    ProjectArtifactDir(relativePath: "build", url: aigsmRoot.appendingPathComponent("build"), allocatedBytes: 10_810_000_000, kindLabel: "编译产物缓存"),
+                    ProjectArtifactDir(relativePath: ".dart_tool", url: aigsmRoot.appendingPathComponent(".dart_tool"), allocatedBytes: 6_030_000_000, kindLabel: "Dart 编译与工具缓存"),
+                    ProjectArtifactDir(relativePath: "ios/Pods", url: aigsmRoot.appendingPathComponent("ios/Pods"), allocatedBytes: 1_870_000_000, kindLabel: "依赖目录 · pod install 可恢复", isDependencyDirectory: true),
+                    ProjectArtifactDir(relativePath: "android/.gradle", url: aigsmRoot.appendingPathComponent("android/.gradle"), allocatedBytes: 124_600_000, kindLabel: "Android 宿主 Gradle 缓存"),
+                    ProjectArtifactDir(relativePath: "android/build", url: aigsmRoot.appendingPathComponent("android/build"), allocatedBytes: 168_000, kindLabel: "Android 工程构建产物")
+                ],
+                specificBadgeTitle: "Flutter"
+            ),
+            ProjectBuildCleanEntry(
+                projectName: "example",
+                projectRoot: exampleRoot,
+                ecosystem: .flutter,
+                lastActiveAt: now.addingTimeInterval(-18 * 3_600),
+                artifacts: [
+                    ProjectArtifactDir(relativePath: "build", url: exampleRoot.appendingPathComponent("build"), allocatedBytes: 6_640_000_000, kindLabel: "编译产物缓存"),
+                    ProjectArtifactDir(relativePath: "ios/Pods", url: exampleRoot.appendingPathComponent("ios/Pods"), allocatedBytes: 1_360_000_000, kindLabel: "依赖目录 · pod install 可恢复", isDependencyDirectory: true)
+                ],
+                specificBadgeTitle: "Flutter"
+            ),
+            ProjectBuildCleanEntry(
+                projectName: "legacy_portal",
+                projectRoot: webRoot,
+                ecosystem: .web,
+                lastActiveAt: now.addingTimeInterval(-64 * 86_400),
+                artifacts: [
+                    ProjectArtifactDir(relativePath: ".next", url: webRoot.appendingPathComponent(".next"), allocatedBytes: 1_450_000_000, kindLabel: "Next.js 编译产物缓存"),
+                    ProjectArtifactDir(relativePath: "node_modules", url: webRoot.appendingPathComponent("node_modules"), allocatedBytes: 920_000_000, kindLabel: "依赖目录 · 重新 install 可恢复", isDependencyDirectory: true)
+                ],
+                specificBadgeTitle: "Web · Node.js"
+            ),
+            ProjectBuildCleanEntry(
+                projectName: "whisper_engine",
+                projectRoot: rustRoot,
+                ecosystem: .rust,
+                lastActiveAt: now.addingTimeInterval(-12 * 86_400),
+                artifacts: [
+                    ProjectArtifactDir(relativePath: "target", url: rustRoot.appendingPathComponent("target"), allocatedBytes: 4_820_000_000, kindLabel: "Cargo 编译目标产物缓存")
+                ],
+                isCurrentRunningRepo: true,
+                specificBadgeTitle: "Rust · Cargo"
+            )
+        ]
+    }
+
+    private static func makeSampleSystemItems(home: URL, now: Date) -> [SystemJunkItem] {
+        [
+            SystemJunkItem(
+                category: .xcodeGlobal,
+                title: "Xcode 全局编译派生数据 (DerivedData)",
+                subtitle: "~/Library/Developer/Xcode/DerivedData",
+                url: home.appendingPathComponent("Library/Developer/Xcode/DerivedData"),
+                allocatedBytes: 18_420_000_000,
+                lastModified: now.addingTimeInterval(-3_600),
+                recommended: true
+            ),
+            SystemJunkItem(
+                category: .xcodeGlobal,
+                title: "Xcode 历史打包归档 (Archives)",
+                subtitle: "~/Library/Developer/Xcode/Archives",
+                url: home.appendingPathComponent("Library/Developer/Xcode/Archives"),
+                allocatedBytes: 4_120_000_000,
+                lastModified: now.addingTimeInterval(-40 * 86_400),
+                recommended: false,
+                cautionNote: "历史打包归档，请确认无需符号化后再勾选"
+            ),
+            SystemJunkItem(
+                category: .packageCaches,
+                title: "Homebrew 软件包下载缓存",
+                subtitle: "~/Library/Caches/Homebrew",
+                url: home.appendingPathComponent("Library/Caches/Homebrew"),
+                allocatedBytes: 6_350_000_000,
+                lastModified: now.addingTimeInterval(-5 * 86_400),
+                recommended: true
+            ),
+            SystemJunkItem(
+                category: .packageCaches,
+                title: "pnpm 全局存储仓库缓存 (pnpm store)",
+                subtitle: "~/Library/pnpm/store",
+                url: home.appendingPathComponent("Library/pnpm/store"),
+                allocatedBytes: 5_810_000_000,
+                lastModified: now.addingTimeInterval(-2 * 86_400),
+                recommended: true
+            ),
+            SystemJunkItem(
+                category: .appCaches,
+                title: "Chrome 浏览器缓存 (Google/Chrome)",
+                subtitle: "~/Library/Caches/Google/Chrome",
+                url: home.appendingPathComponent("Library/Caches/Google/Chrome"),
+                allocatedBytes: 2_980_000_000,
+                lastModified: now.addingTimeInterval(-600),
+                recommended: true
+            ),
+            SystemJunkItem(
+                category: .trash,
+                title: "废纸篓 (14 个待清空项)",
+                subtitle: "~/.Trash",
+                url: home.appendingPathComponent(".Trash"),
+                allocatedBytes: 3_110_000_000,
+                lastModified: now.addingTimeInterval(-10_800),
+                recommended: false,
+                cautionNote: "清空废纸篓后不可还原"
+            )
+        ]
     }
 }

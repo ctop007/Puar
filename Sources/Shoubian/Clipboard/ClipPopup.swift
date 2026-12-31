@@ -156,7 +156,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         searchWell.contentViewMargins = NSSize(width: 7, height: 0)
         let searchContent = NSView()
         searchWell.contentView = searchContent
-        searchLens.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        searchLens.image = Lucide.nsImage("search", size: 13.5, weight: .medium)
         searchLens.setAccessibilityElement(false)
         searchLens.contentTintColor = ClipPalette.secondary
         searchLens.translatesAutoresizingMaskIntoConstraints = false
@@ -173,7 +173,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
             searchWell.heightAnchor.constraint(equalToConstant: 28)
         ])
         let optionsLabel = "剪贴板选项"
-        more.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)
+        more.image = Lucide.nsImage("sliders-horizontal", size: 13.5, weight: .medium)
         more.setAccessibilityLabel(optionsLabel)
         more.toolTip = optionsLabel
         more.isBordered = false
@@ -320,7 +320,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     /// 当历史记录已关闭但列表仍有旧数据时显示醒目提示条，避免误以为新复制内容未被采集是数据错乱。
     private func configureHistoryOffBanner(in stack: NSStackView) {
         let icon = NSImageView()
-        icon.image = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: nil)
+        icon.image = Lucide.nsImage("circle-alert", size: 14, weight: .medium)
         icon.contentTintColor = .systemOrange
         icon.translatesAutoresizingMaskIntoConstraints = false
         let label = NSTextField(labelWithString: "历史已关闭，不再保存新内容")
@@ -485,7 +485,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
                 view.removeFromSuperview()
             }
             let allButton = ClipSideRailIconButton(
-                symbol: "square.grid.2x2",
+                symbol: "layout-grid",
                 accessibilityTitle: "全部片段",
                 selected: groupID == nil
             )
@@ -700,9 +700,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         else if !owner.historyEnabled { emptyLabel.stringValue = "剪贴板历史已关闭"; emptyButton.title = "启用历史…" }
         else { emptyLabel.stringValue = owner.paused ? "历史记录已暂停" : "还没有历史记录"; emptyButton.title = "查看片段" }
         count.stringValue = items.isEmpty || hasError ? "" : "\(idx + 1) / \(items.count)"
-        let arrows = isShelf && owner.edge.isHorizontal ? "← →" : "↑ ↓"
-        hint.stringValue = items.isEmpty || hasError ? "esc 关闭" : "\(arrows) 选择　空格 预览"
-        if tab == 0 && owner.historyEnabled && owner.paused && !items.isEmpty { hint.stringValue = "已暂停记录" }
+        updateHint()
         actionHint.title = owner.canOfferPaste ? "↵  粘贴到\(owner.destination)" : "↵  复制并返回"
         actionHint.isHidden = items.isEmpty || hasError
         let listHeight = items.prefix(owner.caretVisibleCount).reduce(CGFloat.zero) { $0 + ClipCell.height(for: $1) + table.intercellSpacing.height }
@@ -758,6 +756,21 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         let item = items[table.selectedRow]
         selection[tab] = item.id
         count.stringValue = "\(table.selectedRow + 1) / \(items.count)"
+        updateHint()
+    }
+
+    private func updateHint() {
+        let hasError = !owner.status.isEmpty
+        let arrows = isShelf && owner.edge.isHorizontal ? "← →" : "↑ ↓"
+        if items.isEmpty || hasError {
+            hint.stringValue = "esc 关闭"
+        } else if tab == 0 && owner.historyEnabled && owner.paused {
+            hint.stringValue = "已暂停记录"
+        } else if selected?.isImage == true && owner.onPinImage != nil {
+            hint.stringValue = "\(arrows) 选择　空格 预览　⌘P 贴图"
+        } else {
+            hint.stringValue = "\(arrows) 选择　空格 预览"
+        }
     }
     func controlTextDidChange(_ obj: Notification) {
         queries[tab] = search.stringValue
@@ -791,6 +804,12 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     func handle(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if let previewPanel, event.window === previewPanel || event.keyCode == 53 || event.keyCode == 49 {
+            if mods.intersection([.command, .control, .option, .shift]) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "p",
+               let selected, selected.isImage, owner.onPinImage != nil {
+                owner.pinFromPopup(selected)
+                return true
+            }
             switch event.keyCode {
             case 49, 53:
                 closePreview(restoreFocus: true)
@@ -823,6 +842,10 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
             case "c" where window.firstResponder === resultsView:
                 guard let selected else { return false }
                 owner.accept(selected, copyOnly: true)
+                return true
+            case "p" where window.firstResponder === resultsView:
+                guard let selected, selected.isImage, owner.onPinImage != nil else { return false }
+                owner.pinFromPopup(selected)
                 return true
             case "[": return cycleGroup(by: -1)
             case "]": return cycleGroup(by: 1)
@@ -930,6 +953,7 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         selection[tab] = item.id
         shelf.selected = item.id
         count.stringValue = "\(index + 1) / \(items.count)"
+        updateHint()
         if takeFocus { window.makeFirstResponder(shelfHost) }
     }
 
@@ -1081,6 +1105,11 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
         let copy = menu.addItem(withTitle: item.isImage ? "复制图片" : "复制原文", action: #selector(copyItem(_:)), keyEquivalent: "c")
         copy.target = self
         copy.representedObject = item
+        if item.isImage, owner.onPinImage != nil {
+            let pin = menu.addItem(withTitle: "贴图到桌面", action: #selector(pinItem(_:)), keyEquivalent: "p")
+            pin.target = self
+            pin.representedObject = item
+        }
         if let singleLine = item.singleLineText {
             let action = menu.addItem(withTitle: "压缩为单行并复制", action: #selector(copyItem(_:)), keyEquivalent: "")
             action.target = self
@@ -1138,6 +1167,10 @@ final class ClipPopup: NSObject, NSTableViewDelegate, NSTableViewDataSource, NSS
     @objc private func copyItem(_ sender: NSMenuItem) {
         guard let item = sender.representedObject as? ClipItem else { return }
         owner.accept(item, copyOnly: true)
+    }
+    @objc private func pinItem(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? ClipItem else { return }
+        owner.pinFromPopup(item)
     }
     @objc private func translate(_ sender: NSMenuItem) {
         if let item = sender.representedObject as? ClipItem { owner.transfer(item, todo: false) }
@@ -1250,8 +1283,7 @@ private final class ClipIcon: NSImageView {
         } else {
             isThumbnail = false
             contentTintColor = kind.ink
-            symbolConfiguration = .init(pointSize: 12.5, weight: .medium)
-            image = NSImage(systemSymbolName: kind.symbol, accessibilityDescription: nil)
+            image = Lucide.nsImage(kind.symbol, size: 13, weight: .medium)
             imageScaling = .scaleNone
         }
         needsDisplay = true
@@ -1318,7 +1350,7 @@ final class ClipCell: NSTableCellView {
         metadata.textColor = ClipRow.detailInk
         metadata.alignment = .right
         let actionsLabel = "所选记录的更多操作"
-        more.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
+        more.image = Lucide.nsImage("ellipsis", size: 14, weight: .medium)
         more.contentTintColor = ClipPalette.accentInk
         more.setAccessibilityLabel(actionsLabel)
         more.toolTip = actionsLabel + "（⌃↩）"
@@ -1460,8 +1492,12 @@ private final class ClipSideRailIconButton: NSButton {
         isBordered = false
         wantsLayer = true
         imagePosition = .imageOnly
-        let config = NSImage.SymbolConfiguration(pointSize: 13.5, weight: selected ? .semibold : .regular)
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: accessibilityTitle)?.withSymbolConfiguration(config)
+        image = Lucide.nsImage(
+            symbol,
+            size: 13.5,
+            weight: selected ? .semibold : .regular,
+            accessibilityDescription: accessibilityTitle
+        )
         setAccessibilityLabel(accessibilityTitle)
         setAccessibilityValue(selected ? "已选中" : "")
         translatesAutoresizingMaskIntoConstraints = false

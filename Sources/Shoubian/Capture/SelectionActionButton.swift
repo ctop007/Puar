@@ -373,8 +373,7 @@ private struct SelectionActionIconView: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         Button(action: onTap) {
-            Image(systemName: "character.bubble.fill")
-                .font(.system(size: 14, weight: .semibold))
+            HandworkIcon("languages", size: 14, weight: .semibold)
                 .foregroundStyle(HandworkStyle.inkAccent)
                 .frame(width: SelectionActionButton.buttonSize.width, height: SelectionActionButton.buttonSize.height)
                 .background(hovered ? HandworkStyle.softAccent : HandworkStyle.surfaceElevated, in: shape)
