@@ -74,4 +74,27 @@ final class ProxyAndShortcutTests: XCTestCase {
         XCTAssertNil(ToolAction.clipboard.initial)
         XCTAssertTrue(KeyChord(code: UInt32(kVK_ANSI_A), modifiers: UInt32(controlKey | optionKey), label: "a").sameBinding(ToolAction.capture.initial!))
     }
+    func testFunctionKeysCanBeRecordedAlone() throws {
+        func event(keyCode: UInt16, flags: NSEvent.ModifierFlags = [], chars: String = "") throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                            timestamp: 0, windowNumber: 0, context: nil,
+                                            characters: chars, charactersIgnoringModifiers: chars,
+                                            isARepeat: false, keyCode: keyCode))
+        }
+        // 纯 F4 可直接录制
+        let f4 = try XCTUnwrap(KeyChord(event: event(keyCode: 118)))
+        XCTAssertEqual(f4.code, 118)
+        XCTAssertEqual(f4.modifiers, 0)
+        XCTAssertEqual(f4.display, "F4")
+        // ⇧F4 也支持（shift 计入修饰键）
+        let shiftF4 = try XCTUnwrap(KeyChord(event: event(keyCode: 118, flags: .shift)))
+        XCTAssertEqual(shiftF4.modifiers, UInt32(shiftKey))
+        XCTAssertEqual(shiftF4.display, "⇧F4")
+        // 普通字母不加修饰键仍然拒绝，避免裸键占用系统输入
+        let letter = try event(keyCode: 0, chars: "a")
+        XCTAssertNil(KeyChord(event: letter))
+        // 普通字母加 ⌘ 照旧可用
+        let cmdA = try XCTUnwrap(KeyChord(event: event(keyCode: 0, flags: .command, chars: "a")))
+        XCTAssertEqual(cmdA.display, "⌘A")
+    }
 }
