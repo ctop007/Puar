@@ -456,7 +456,7 @@ struct SettingsView: View {
                         ChordRecorder(handle: { event in
                             if event.keyCode == 53 { stopRecording(); return }
                             guard let chord = KeyChord(event: event) else {
-                                keys.errors[action] = "请同时按住 ⌃、⌥ 或 ⌘"
+                                keys.errors[action] = "请按住 ⌃、⌥、⌘ 组合键，或直接按 F1–F20"
                                 return
                             }
                             accept(chord, for: action)
@@ -915,7 +915,7 @@ private struct ChordRecorder: NSViewRepresentable {
         @objc private func resigned() { detached?() }
     }
     func makeNSView(context:Context) -> Input {
-        let field = Input(labelWithString: "请按组合键…")
+        let field = Input(labelWithString: "组合键或 F 键…")
         field.alignment = .center
         field.font = .systemFont(ofSize: 12, weight: .semibold)
         field.textColor = HandworkStyle.nsInkAccent

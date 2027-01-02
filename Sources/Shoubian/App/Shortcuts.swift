@@ -87,11 +87,13 @@ struct KeyChord: Codable, Equatable {
         if flags.contains(.command) { mask |= UInt32(cmdKey) }
         if flags.contains(.control) { mask |= UInt32(controlKey) }
         if flags.contains(.option) { mask |= UInt32(optionKey) }
-        guard mask != 0 else { return nil }
+        let functionNames: [UInt16:String] = [122:"F1",120:"F2",99:"F3",118:"F4",96:"F5",97:"F6",98:"F7",100:"F8",101:"F9",109:"F10",103:"F11",111:"F12",105:"F13",107:"F14",113:"F15",106:"F16",64:"F17",79:"F18",80:"F19",90:"F20"]
+        // 功能键允许单独使用；其他按键仍必须搭配 ⌃/⌥/⌘，避免裸键占用全系统输入。
+        guard mask != 0 || functionNames[event.keyCode] != nil else { return nil }
         if flags.contains(.shift) { mask |= UInt32(shiftKey) }
         let raw = event.characters(byApplyingModifiers: []) ?? ""
         let names: [UInt16:String] = [49:"空格",36:"↩",48:"⇥",51:"⌫",123:"←",124:"→",125:"↓",126:"↑"]
-        guard let text = names[event.keyCode] ?? (raw.isEmpty ? nil : raw.uppercased()) else { return nil }
+        guard let text = functionNames[event.keyCode] ?? names[event.keyCode] ?? (raw.isEmpty ? nil : raw.uppercased()) else { return nil }
         self.init(code: UInt32(event.keyCode), modifiers: mask, label: text)
     }
 }
